@@ -2,14 +2,25 @@ import { Server } from "socket.io";
 import type { PlayerInput, ClientMessage, ServerMessage } from "../../shared/protocol.ts";
 import { Game } from "../../shared/game/Game.ts";
 import type { PlayerInputs, Team } from "../../shared/game/game/PlayerData.ts";
+import { createServer } from "node:http";
+import { handleProfileRequest } from "./api/profile.ts";
 
-const io = new Server(3000, {
+const httpServer = createServer((req, res) => {
+    void handleProfileRequest(req, res);
+});
+
+const io = new Server(httpServer, {
     cors: {
         origin: "http://localhost:5173"
     }
 });
 
-console.log("Socket.io server listening on port 3000");
+const PORT = 3000;
+
+httpServer.listen(PORT, () => {
+    console.log(`HTTP and Socket.io server listening on port ${PORT}`);
+});
+
 const TICK_RATE = 60;
 const BROADCAST_INTERVAL = 50;
 
