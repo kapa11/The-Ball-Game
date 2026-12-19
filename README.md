@@ -1,6 +1,6 @@
 # ⚽ The Ball Game
 
-> A fast-paced, top-down 2D physics soccer game built from scratch in TypeScript, powered by PixiJS for rendering and a headless, zero-dependency physics simulation engine with an authoritative Node.js multiplayer server.
+> A fast-paced, top-down 2D physics soccer game built from scratch in TypeScript, powered by PixiJS for rendering, a headless zero-dependency physics engine, Neon Auth + PostgreSQL (Drizzle ORM) player profiles, and a server-authoritative Node.js / Socket.IO multiplayer backend with private rooms.
 
 ![The Ball Game Pitch](docs/gameplay.png)
 
@@ -8,13 +8,13 @@
 
 ## 🎯 What is This?
 
-**The Ball Game** is an arcade-style, physics-driven 2D soccer game inspired by classic multiplayer browser games like HaxBall. 
+**The Ball Game (TBG)** is an arcade-style, physics-driven 2D soccer game inspired by classic multiplayer browser games like HaxBall.
 
 Instead of slapping together a quick prototype inside a monolithic rendering loop, this project is built from first principles:
 - **Custom 2D Vector Math & Physics**: Circle-circle elastic collisions, player-player body collisions, momentum conservation with restitution, directional impulse kicking, and line-segment pitch boundary reflections.
-- **Strict Separation of Concerns**: Game logic and physics know **nothing** about PixiJS, canvases, or the DOM. The entire simulation runs headless inside [`shared/game/`](shared/game/) and communicates via immutable state snapshots.
-- **Server-Authoritative Multiplayer**: The Node.js server owns the official simulation tick (60 Hz) and streams world snapshots (20 Hz) over Socket.io. The client is a thin visual renderer that captures local inputs and displays server snapshots.
-- **Club Authentication & Session Flow**: Players sign up or sign in through a pitch-themed landing interface powered by **Neon Auth** (`@neondatabase/auth` / Better Auth) before stepping onto the pitch, with automatic session persistence and sign-out controls.
+- **Strict Separation of Concerns**: Game logic and physics know **nothing** about PixiJS, canvases, or the DOM. The entire simulation runs headless inside [`shared/game/`](shared/game/) and communicates via flat state snapshots.
+- **Server-Authoritative Rooms & Matches**: `RoomManager` manages private password-protected lobbies (team switching, ready states, host ownership, 30-second disconnect grace windows), while `MatchManager` owns per-match UUIDs, 60 Hz physics ticks, kick latching, 20 Hz + immediate kick snapshot broadcasts, and immutable match archives.
+- **End-to-End Accounts & Player Profiles**: Powered by **Neon Auth** (`@neondatabase/auth` / Better Auth) with server-side JWKS JWT verification (`jose`), **Neon PostgreSQL**, and **Drizzle ORM**. Stable database `players.id` UUIDs are bound to both HTTP APIs and Socket.IO connections.
 
 ---
 
@@ -23,194 +23,136 @@ Instead of slapping together a quick prototype inside a monolithic rendering loo
 | Checkpoint | Status | Description |
 |---|:---:|---|
 | **Checkpoint 1** | ✅ | **Core Physics & Kinematics**: Player acceleration/deceleration, ball friction, circle collisions with de-penetration, momentum-conserving impulse resolution, and edge-triggered kicking. |
-| **Checkpoint 2** | ✅ | **Pitch & Match Rules**: FIFA-scaled pitch geometry, goal net detection, score tracking, match timer, and match lifecycle states (`PLAYING` $\to$ `GOAL_SCORED` $\to$ `RESETTING` $\to$ `FINISHED`). |
+| **Checkpoint 2** | ✅ | **Pitch & Match Rules**: FIFA-scaled pitch geometry, goal net detection, score tracking, match timer, and match lifecycle states (`PLAYING` → `GOAL_SCORED` → `RESETTING` → `FINISHED`). |
 | **Checkpoint 3** | ✅ | **Headless Architecture Split**: Simulation completely divorced from PixiJS. Introduction of `PhysicsBody`, `SimulationSnapshot`, decoupled `PlayerInput`, and dedicated renderers. |
-| **Checkpoint 4** | ✅ | **Authoritative Multiplayer & Shared Simulation**: Full migration of headless simulation to `shared/game/`, authoritative 60 Hz server loop, 20 Hz snapshot broadcasting, dynamic multi-client sprite management, browser blur/tab-switch input flush, and multi-tab local testing. |
-| **Checkpoint 5** | ✅ | **Neon Auth & Player Accounts**: Integrated `@neondatabase/auth` (Better Auth) with a dark, football-themed Vanilla TypeScript Sign In / Sign Up landing UI, client-side validation, session persistence (`auth.getSession()`), and in-game HUD sign-out. |
-| **Milestone 1** | 🎯 *(Up Next)* | **Online Server Hosting**: Deploy Node.js server to a public host and point client connection to remote address for cross-device play. |
-| **Milestones 2–5** | 📋 *(Planned)* | **Real-Network Verification, Movement Quality (Interpolation/Prediction), Lobbies/Rooms, and Frontend Polish**. |
+| **Checkpoint 4** | ✅ | **Authoritative Multiplayer & Shared Simulation**: Full migration of headless simulation to `shared/game/`, authoritative 60 Hz server loop, 20 Hz snapshot broadcasting, and browser blur/tab-switch input flush. |
+| **Checkpoint 5** | ✅ | **Neon Auth & Landing UI**: Integrated `@neondatabase/auth` with a dark, football-themed Vanilla TypeScript Sign In / Sign Up UI, client-side validation, and session persistence. |
+| **Checkpoint 6** | ✅ | **Database Schema & End-to-End Player Profiles**: Neon PostgreSQL + Drizzle ORM schema (`players`, `matches`, `match_players`) and migrations, server-side JWKS JWT validation (`jose`), `GET/POST /api/me` profile API, and `ProfileSetupUI`. |
+| **Checkpoint 7** | ✅ | **Authenticated Socket.IO & `MatchManager`**: Socket.IO handshake auth binding stable `players.id` UUIDs, explicit per-match `MatchManager` lifecycle (`WAITING` → `PLAYING` → `COMPLETED`/`ABANDONED`), immutable archives, kick latching + immediate kick broadcasts, and authoritative client sprite reconciliation. |
+| **Checkpoint 8** | ✅ | **Private Room Management & Graceful Departure**: Server-authoritative `RoomManager` (Room Name + salted `scrypt` password, team switching, ready states, host-only start, 30s reconnect grace), persistent `SocketClient` across Dashboard → Lobby → Game, unified **Leave Match** teardown, and 22 automated server unit tests. |
+| **M5 — Durable Matches & History** | 🎯 *(Up Next)* | Persist match creation, participants, and idempotent final scores to PostgreSQL; add match history/detail APIs and end-of-match results UI. |
+| **M6–M8** | 📋 *(Planned)* | **OCI Deployment & Real-Network Verification, Netcode Tuning (Interpolation/Prediction), and Frontend Polish**. |
 
 ---
 
 ## 🏗️ Architecture & Simulation Pipeline
 
-The engine cleanly separates responsibilities into **Authentication Gate (Neon Auth)**, **Shared Simulation (Model)**, **PixiJS Renderers (View)**, **Socket.io (Transport)**, and **Authoritative Server (Controller)**.
+The application cleanly separates responsibilities across **Authentication & Profiles**, **Persistent SocketClient**, **Private Room Management (`RoomManager`)**, **Match Lifecycle (`MatchManager`)**, **Headless Simulation (`shared/game/`)**, and **PixiJS Rendering (`GameClient`)**.
 
 ```
   [Browser Client]
-  ┌───────────────────────────────────────────────┐
-  │ 1. Session Bootstrap (main.ts)                │
-  │    auth.getSession() ──► AuthUI (Sign In/Up)  │
-  │           │ (Authenticated)                   │
-  │           ▼                                   │
-  │ 2. Game Initialization (startGame)            │
-  └───────────┬───────────────────────────────────┘
-              │
-              ▼
-  [Authenticated GameClient]                  [Node.js Authoritative Server]
-  ┌─────────────────────┐                   ┌─────────────────────────────┐
-  │  Keyboard / Input   │                   │                             │
-  │         │           │                   │    Fixed Tick Loop (60 Hz)  │
-  │         ▼           │                   │              │              │
-  │  PlayerInputReader  │                   │              ▼              │
-  │         │           │                   │     Game.update(dt, inputs) │
-  │   PlayerInput DTO   │                   │      - Player Movement      │
-  │         │           │                   │      - Player/Player Coll.  │
-  │         ▼           │                   │      - Player/Ball Coll.    │
-  │  Socket.io Client   │──(Input Stream)──►│      - Wall Bounces         │
-  │                     │                   │      - Goal Detection       │
-  │                     │                   │      - Match Lifecycle      │
-  │                     │◄─(State Broadcast)│              │              │
-  │  Socket.io Listener │   (every 50 ms)   │       GameSnapshot DTO      │
-  │         │           │                   │                             │
-  │   latestSnapshot    │                   └─────────────────────────────┘
-  │         │           │
-  │         ▼           │
-  │    GameClient       │
-  │    .update()        │
-  │   ┌─────┴─────┐     │
-  │   ▼           ▼     │
-  │ [Players]   [Ball]  │
-  │ (PixiJS Renderers)  │
-  └─────────────────────┘
+  ┌─────────────────────────────────────────────────────────────────────┐
+  │ 1. Bootstrap (main.ts)                                              │
+  │    auth.getSession() ──► GET /api/me ──► AuthUI / ProfileSetupUI    │
+  │                                  │ (Verified PlayerProfile)         │
+  │                                  ▼                                  │
+  │ 2. DashboardUI ──► Persistent SocketClient (Neon Auth Bearer JWT)   │
+  │      │ Create / Join Private Room (Room Name + Room Password)       │
+  │      ▼                                                              │
+  │ 3. RoomLobbyUI (Real-time roster, RED/BLUE teams, Ready, Host)      │
+  │      │ Host clicks Start Match (room:startMatch)                    │
+  │      ▼                                                              │
+  │ 4. GameClient (PixiJS 8 renderer + Input + Leave Match teardown)    │
+  └──────────────────────────┬──────────────────────────────────────────┘
+                             │ Persistent Authenticated Socket.IO
+                             ▼
+  [Node.js Authoritative Server]                   [Neon PostgreSQL]
+  ┌─────────────────────────────────────────┐      ┌───────────────────┐
+  │ HTTP API (/api/me)                      │─────►│ players           │
+  │   - JWKS JWT validation (jose)          │      │ matches           │
+  │                                         │      │ match_players     │
+  │ Socket.IO Handshake (io.use)            │      └───────────────────┘
+  │   - Verifies JWT & binds players.id     │
+  │                                         │
+  │ RoomManager (room:<roomId> channels)    │
+  │   - Private rooms, scrypt passwords     │
+  │   - Host, teams, ready, 30s grace       │
+  │                                         │
+  │ MatchManager (<matchId> channels)       │
+  │   - Per-match 60 Hz Game.update()       │
+  │   - Kick latching & immediate broadcast │
+  │   - 20 Hz state snapshots & archives    │
+  └─────────────────────────────────────────┘
 ```
 
-### 1. Authoritative Server Tick (`server/src/index.ts`)
-The server owns the single source of truth for the game world:
-- **60 Hz Fixed Simulation**: Advances the simulation at a fixed `TICK_RATE = 60` ($dt = 1/60\text{ s}$), ensuring completely consistent numerical integration regardless of client frame rates.
-- **20 Hz Snapshot Broadcast**: Throttles network updates to a `BROADCAST_INTERVAL = 50\text{ ms}` to conserve bandwidth while providing frequent state synchronization.
-- **Session & Team Balancing**: Assigns connecting sockets alternating teams (`RED` on the left half, `BLUE` on the right half) and cleans up players upon disconnect.
+### 1. Authentication & Player Profiles (`server/src/auth/`, `server/src/api/`, `client/src/auth/`)
+- **Server-Side JWKS Validation (`server/src/auth/neonAuth.ts`)**: Verifies Neon Auth `EdDSA` JWTs against `${NEON_AUTH_URL}/.well-known/jwks.json` using `jose` (`createRemoteJWKSet` + `jwtVerify`) with strict issuer and audience checks.
+- **Profile API (`server/src/api/profile.ts`)**: `GET /api/me` and `POST /api/me` derive `userId` strictly from the verified JWT (never trusting client-supplied IDs), enforce username/display name validation, and return proper HTTP status codes (`400` invalid JSON, `401` unauthorized, `404` missing profile, `409` duplicate username including Drizzle-wrapped `23505`, `413` oversized body).
+- **Client Flow (`AuthUI.ts`, `ProfileSetupUI.ts`, `main.ts`)**: Supports Sign Up (auto-creating the player profile), Sign In (loading the database profile or prompting `ProfileSetupUI` on `404`), and session restoration on page load.
 
-### 2. Shared Multi-Player Simulation (`shared/game/`)
-The headless simulation lives in `shared/game/` with zero browser or server framework dependencies:
-- **Multi-Player Kinematics**: Maintains an internal `Map<string, PlayerData>` with team tags and body states.
-- **Player-Player Collisions**: Iterates through all player pairs and resolves mutual elastic collisions and penetration.
-- **Kickoff & Spawn Placement**: Spawns players directly at team-specific coordinates upon join and resets them after goals.
+### 2. Private Room Management (`server/src/room/RoomManager.ts`)
+- **Private Rooms Only**: Rooms are created and joined strictly by **Room Name** (unique, case-insensitive) and **Room Password** (hashed with salted `scrypt` and verified with `timingSafeEqual`). There is no public matchmaking or separate room code.
+- **Real-Time Lobby Synchronization**: Server broadcasts authoritative `room:state` updates to `room:<roomId>` on join, leave, team switch (`RED`/`BLUE`), ready toggle, host reassignment, and disconnect/reconnect.
+- **Host-Only Start Validation**: Only the room host can start a match, and only when at least 2 players are connected, all players are ready, and both `RED` and `BLUE` teams have at least one player.
+- **Disconnect Grace Window vs. Voluntary Departure**:
+  - Unexpected disconnects preserve room membership, team, and ready state for **30 seconds** (`reconnectGraceMs`), automatically restoring the player on reconnect.
+  - Clicking **Leave Match** (available in both the lobby and active gameplay) or signing out sends `room:leave`, immediately removing room and match membership without invoking the grace window.
 
-### 3. The Shared Network Protocol (`shared/protocol.ts`)
-A shared contract ensures type safety across both client and server:
-```typescript
-export type PlayerInput = {
-    up: boolean;
-    down: boolean;
-    left: boolean;
-    right: boolean;
-    kick: boolean;
-};
+### 3. Authoritative `MatchManager` (`server/src/match/MatchManager.ts`)
+- **Explicit Match Lifecycle**: Each match has a UUID (`crypto.randomUUID()`), tracks `WAITING` → `PLAYING` → `COMPLETED` / `ABANDONED`, records `createdAt`/`startedAt`/`endedAt` and final `redScore`/`blueScore`, and runs its 60 Hz tick loop **only** while `PLAYING`.
+- **Kick Latching & Immediate Broadcast**: Rising-edge kick inputs are latched in `updatePlayerInput()` so subsequent `kick: false` packets cannot overwrite an unconsumed kick before the next physics tick, consumed exactly once per tick, and broadcast immediately (bypassing the 50 ms throttle without duplicate snapshots).
+- **M5-Ready Immutable Archives**: Completed and abandoned matches are stored as runtime-frozen `MatchArchiveRecord` snapshots (with isolated `Date` clones) in `finishedMatches` until released via `releaseFinishedMatch(matchId)`.
 
-export type ClientMessage = {
-    type: "input";
-} & PlayerInput;
-
-export type NetworkPlayer = {
-    id: string;
-    team: "RED" | "BLUE";
-    x: number;
-    y: number;
-    vx: number;
-    vy: number;
-};
-
-export type GameSnapshot = {
-    players: NetworkPlayer[];
-    ball: { x: number; y: number; vx: number; vy: number };
-    score: { left: number; right: number };
-    timer: number;
-    phase: MatchPhase;
-};
-
-export type ServerMessage =
-    | { type: "welcome"; playerId: string }
-    | { type: "state"; snapshot: GameSnapshot };
-```
-
-### 4. Authentication Gate & Session Bootstrap (`client/src/auth/`)
-Before initializing the PixiJS canvas or opening a Socket.io connection, the client runs an authentication gate powered by `@neondatabase/auth` (Better Auth):
-- **Session Persistence (`main.ts`)**: On page load, `auth.getSession()` checks for an active session. Authenticated players transition directly to the pitch with a top-right HUD badge and `Sign Out` button (`auth.signOut()`).
-- **Vanilla TypeScript Landing UI (`AuthUI.ts`)**: Unauthenticated visitors are greeted by a dark, football-pitch-themed landing page (`TBG` branding, tactical SVG pitch lines, Sign In and Sign Up views, password visibility toggles, and client-side form validation) completely decoupled from PixiJS.
-- **Zero Input Contention**: Because `GameClient` (and its `window` keyboard listeners) is only instantiated after authentication succeeds, typing `W`, `A`, `S`, `D`, or `Space` inside form fields never triggers game inputs.
-
-### 5. Thin Client Presentation (`client/src/GameClient.ts`)
-- **Pure Renderer**: The client no longer advances a local physics simulation; it simply renders the latest authoritative server snapshot (`this.latestSnapshot`).
-- **Dynamic Entity Lifecycle**: When a new player ID appears in a snapshot, a new `PlayerRenderer` is created and added to the stage; when `playerLeft` fires, the renderer is removed and destroyed.
-- **Input Sampling & Blur Protection**: Samples keyboard inputs every frame and streams them over the socket. When the browser tab loses focus or visibility changes, all input buffers are flushed immediately to prevent ghost inputs.
+### 4. Persistent `SocketClient` & Thin `GameClient` (`client/src/network/`, `client/src/GameClient.ts`)
+- **Single Authenticated Connection**: `SocketClient` connects with `getSessionToken()` upon entering the Dashboard and stays alive across **Dashboard → Lobby → Game**, disconnecting cleanly on Sign Out.
+- **Authoritative Sprite Reconciliation**: On every frame, `GameClient.update()` reconciles `playerRenderers` against `latestSnapshot.players` using stable database player IDs—creating sprites for new players, syncing active players, and destroying sprites absent from the authoritative snapshot (preventing ghost players).
+- **Clean Teardown**: Leaving a match or receiving `matchCompleted` / `matchAbandoned` runs an idempotent teardown that removes the PixiJS ticker, destroys `GameClient`, `Input` DOM listeners, and the PixiJS `Application`, and returns cleanly to the Dashboard or Lobby.
 
 ---
 
 ## 🔬 Physics & Mechanics Under the Hood
 
 ### 1. Ball Friction & Decay
-
-The ball maintains velocity across frames rather than moving on constant player push. Friction is modeled as exponential velocity decay:
+The ball maintains velocity across frames with exponential velocity decay and an $\epsilon$-threshold to zero micro-drift:
 
 $$
 \vec{v}_{\text{next}} = \vec{v} \cdot (1 - \mu \cdot dt)
 $$
 
-To prevent floating-point micro-drift where the ball crawls at infinitesimal speeds, an $\epsilon$-threshold zeroes the velocity when $|\vec{v}|^2 < \epsilon^2$.
-
 ### 2. Circle-Circle Collision & Positional De-penetration
-
-When detecting whether two circular bodies (player-ball or player-player) collide, calculating square roots ($\sqrt{\Delta x^2 + \Delta y^2}$) every frame is costly. We check distance squared against radius sum squared first:
-
-$$
-\Delta x^2 + \Delta y^2 \le (r_1 + r_2)^2
-$$
-
-If overlapping:
-
-1. **De-penetration**: Calculate true overlap and shift both bodies apart along the collision normal $\hat{n}$ by half the overlap to resolve physical intersection:
+Distance squared is checked against $(r_1 + r_2)^2$ before taking square roots. On overlap, both bodies are separated along the collision normal $\hat{n}$ and resolved via momentum-conserving impulse:
 
 $$
-\vec{x}_{\text{correction}} = \hat{n} \cdot \frac{\text{overlap}}{2}
-$$
-
-2. **Impulse Resolution**: Conserves momentum based on Newton's third law and the coefficient of restitution $e$:
-
-$$
+\vec{x}_{\text{correction}} = \hat{n} \cdot \frac{\text{overlap}}{2}, \qquad
 J = \frac{-(1 + e)(\vec{u}_1 - \vec{u}_2) \cdot \hat{n}}{\frac{1}{m_1} + \frac{1}{m_2}}
 $$
 
-Because the player is significantly heavier than the ball ($m_{\text{player}} \gg m_{\text{ball}}$), the ball absorbs the vast majority of the impulse velocity while the player barely flinches. Between two players ($m_1 = m_2$), the impulse is shared equally.
-
 ### 3. Kicking as an Instantaneous Impulse
-
-Kicking is not a sustained force; it's a discrete impulse.
-
-- **Edge-triggered detection**: Requires spacebar to transition from *unpressed* $\to$ *pressed* (preventing kick spamming by holding the key).
-- **Proximity validation**: Allowed only when the distance between player and ball is within kick range.
-- **Directional Impulse**: Injects an instantaneous velocity boost along the line connecting player center to ball center:
+Edge-triggered spacebar detection (latched and consumed once per server tick) applies a directional impulse when within kick range:
 
 $$
 \Delta \vec{v}_{\text{ball}} = \frac{\text{Impulse}}{m_{\text{ball}}}
 $$
 
 ### 4. Wall & Goal Boundary Physics
-
-- Field boundaries are decomposed into mathematical `LineSegment` primitives.
-- Wall collisions find the closest point on the line segment, project the collision normal, de-penetrate the ball, and reflect the velocity vector $\vec{v}' = \vec{v} - 2(\vec{v} \cdot \hat{n})\hat{n}$ scaled by wall restitution.
-- Goal posts are modeled as circular pegs rather than sharp rectangular boxes to yield natural, curved deflections.
+Field boundaries are decomposed into `LineSegment` primitives with closest-point reflection $\vec{v}' = \vec{v} - 2(\vec{v} \cdot \hat{n})\hat{n}$ scaled by wall restitution, and circular goal posts for natural deflections.
 
 ---
 
-## ⏱️ Match Lifecycle & State Machine
+## ⏱️ Match Lifecycle & State Machines
 
-The authoritative game runs a finite state machine on the server inside `Game.update()`:
+### MatchManager Lifecycle (`server/src/match/MatchManager.ts`)
+```mermaid
+stateDiagram-v2
+    [*] --> WAITING: createMatch()
+    WAITING --> PLAYING: startMatch()
+    WAITING --> ABANDONED: All players leave
+    PLAYING --> COMPLETED: matchTime >= matchDuration
+    PLAYING --> ABANDONED: All players disconnect
+    COMPLETED --> [*]: Archive & cleanup
+    ABANDONED --> [*]: Archive & cleanup
+```
 
+### In-Match Simulation State Machine (`shared/game/Game.ts`)
 ```mermaid
 stateDiagram-v2
     [*] --> PLAYING
     PLAYING --> GOAL_SCORED: Ball crosses goal line
-    PLAYING --> FINISHED: matchTime >= MATCH_DURATION
-    GOAL_SCORED --> RESETTING: goalPauseTime >= GOAL_PAUSE_DURATION
+    PLAYING --> FINISHED: matchTime >= matchDuration
+    GOAL_SCORED --> RESETTING: goalPauseTime >= goalPauseDuration
     RESETTING --> PLAYING: Reset ball & players to team kickoff spots
     FINISHED --> [*]
 ```
-
-- **`PLAYING`**: Server integrates physics, multi-player collisions, and player movement.
-- **`GOAL_SCORED`**: Physics freezes immediately. Velocities are zeroed across all players and the ball to prevent accidental ricochets or double-goal triggers. Score is awarded to the opposing side.
-- **`RESETTING`**: Positions snap back to team kickoff coordinates, timers reset, and play resumes.
-- **`FINISHED`**: Match concludes once the match timer expires.
 
 ---
 
@@ -220,55 +162,71 @@ stateDiagram-v2
 The-Ball-Game/
 ├── client/
 │   ├── index.html
-│   ├── .env.local                 # VITE_NEON_AUTH_URL configuration (gitignored)
-│   ├── package.json               # PixiJS v8, Socket.io-client, @neondatabase/auth, Vite, TypeScript
+│   ├── .env.local                     # VITE_NEON_AUTH_URL, optional VITE_API_URL (gitignored)
+│   ├── package.json                   # PixiJS v8, Socket.io-client, @neondatabase/auth, Vite, TS
 │   ├── tsconfig.json
-│   ├── public/                    # Favicons and SVG assets
 │   └── src/
-│       ├── main.ts                # Session bootstrap, AuthUI gate & Pixi render loop
-│       ├── style.css              # Dark football-pitch auth UI & HUD styles
-│       ├── GameClient.ts          # Orchestrator: streams input & renders server snapshots
+│       ├── main.ts                    # Bootstrap, routing (Auth/Profile/Dashboard/Lobby/Game) & teardown
+│       ├── style.css                  # Dark football-pitch UI, Dashboard, Lobby & HUD styles
+│       ├── GameClient.ts              # Thin PixiJS renderer + authoritative sprite reconciliation
+│       ├── api/
+│       │   └── profile.ts             # GET/POST /api/me client helpers & ProfileApiError
 │       ├── auth/
-│       │   ├── auth.ts            # Neon Auth client initialization (createAuthClient)
-│       │   └── AuthUI.ts          # Vanilla TS Sign In / Sign Up landing component
+│       │   ├── auth.ts                # Neon Auth client & getSessionToken()
+│       │   ├── AuthUI.ts              # Sign In / Sign Up UI with backend profile integration
+│       │   └── ProfileSetupUI.ts      # Post-auth player profile creation screen & helpers
+│       ├── dashboard/
+│       │   └── DashboardUI.ts         # Clubhouse dashboard header & room actions container
+│       ├── lobby/
+│       │   └── RoomLobbyUI.ts         # Server-authoritative private room lobby UI
+│       ├── network/
+│       │   └── SocketClient.ts        # Persistent authenticated Socket.IO client wrapper
+│       ├── rooms/
+│       │   ├── RoomActionsPanel.ts    # Create Room & Join Room (Name + Password) forms
+│       │   └── roomTypes.ts           # Shared room protocol type re-exports
 │       ├── input/
-│       │   ├── Input.ts           # DOM keyboard listener + blur/visibility flush
-│       │   ├── PlayerInput.ts     # Re-export from shared protocol
-│       │   └── PlayerInputReader.ts # Samples Input into PlayerInput
+│       │   ├── Input.ts               # DOM keyboard listener + blur/visibility flush + destroy()
+│       │   ├── PlayerInput.ts         # Re-export from shared protocol
+│       │   └── PlayerInputReader.ts   # Samples Input into PlayerInput
 │       └── render/
-│           ├── BallRenderer.ts    # PixiJS ball visual sync
-│           ├── FieldRenderer.ts   # PixiJS pitch lines, markings & goal nets
-│           └── PlayerRenderer.ts  # PixiJS player visual sync
+│           ├── BallRenderer.ts        # PixiJS ball visual sync
+│           ├── FieldRenderer.ts       # PixiJS pitch lines, markings & goal nets
+│           └── PlayerRenderer.ts      # PixiJS player visual sync
 ├── server/
-│   ├── package.json               # Socket.io, tsx, TypeScript
+│   ├── .env                           # DATABASE_URL, NEON_AUTH_URL (gitignored)
+│   ├── drizzle.config.ts              # Drizzle Kit PostgreSQL configuration
+│   ├── drizzle/                       # Version-controlled SQL migrations
+│   ├── package.json                   # Socket.io, Drizzle ORM, pg, jose, @neondatabase/auth, tsx, TS
 │   ├── tsconfig.json
 │   └── src/
-│       └── index.ts               # Authoritative 60 Hz game loop & Socket.io server
+│       ├── index.ts                   # HTTP + authenticated Socket.IO server, RoomManager & MatchManager wiring
+│       ├── api/
+│       │   ├── profile.ts             # GET/POST /api/me player profile endpoints
+│       │   ├── profileErrors.ts       # PG 23505, JSON, and payload-size error helpers
+│       │   └── profileErrorHandling.test.ts
+│       ├── auth/
+│       │   └── neonAuth.ts            # JWKS JWT session validation (jose)
+│       ├── db/
+│       │   ├── client.ts              # Bounded pg Pool (Neon scale-to-zero tuned) & Drizzle client
+│       │   ├── health.ts              # DB connectivity check
+│       │   └── schema.ts              # players, matches, match_players Drizzle schema
+│       ├── match/
+│       │   ├── MatchManager.ts        # Authoritative match lifecycle, kick latching & immutable archives
+│       │   └── MatchManager.test.ts   # MatchManager unit tests (12 tests)
+│       └── room/
+│           ├── RoomManager.ts         # Private rooms, scrypt passwords, teams, ready & 30s grace window
+│           └── RoomManager.test.ts    # RoomManager unit tests (8 tests)
 ├── shared/
-│   ├── package.json               # ES module package definition
-│   ├── protocol.ts                # Shared network protocol types (DTOs & events)
-│   └── game/                      # Headless multi-player simulation
-│       ├── Game.ts                # Match simulation & physics orchestrator
-│       ├── game/
-│       │   ├── GameState.ts       # Match state enum (PLAYING, GOAL_SCORED, etc.)
-│       │   ├── GoalDetector.ts    # Geometric goal line detection
-│       │   ├── MatchState.ts      # Score counters and timers
-│       │   ├── PlayerData.ts      # Team types & player body metadata
-│       │   └── SimulationSnapshot.ts # Flat DTO contract between sim & view
-│       ├── math/
-│       │   └── Vector2.ts         # Custom 2D vector class
-│       ├── objects/
-│       │   ├── Ball.ts            # Ball physics state & friction
-│       │   ├── Field.ts           # Pitch dimensions & boundary segment geometry
-│       │   └── Player.ts          # Player physics state & movement kinematics
-│       └── physics/
-│           ├── PhysicsBody.ts     # Base class (position, velocity, radius, mass)
-│           ├── Collision.ts       # Collision contact data
-│           ├── CollisionSystem.ts # Generic body & boundary resolution
-│           ├── boundary/          # LineSegment & boundary shapes
-│           └── geometry/          # Closest-point algorithms
+│   ├── package.json                   # ES module package definition
+│   ├── protocol.ts                    # Shared network protocol DTOs (inputs, snapshots, rooms, matches)
+│   └── game/                          # Headless multi-player simulation
+│       ├── Game.ts                    # Match simulation & physics orchestrator
+│       ├── game/                      # GameState, GoalDetector, MatchState, PlayerData, SimulationSnapshot
+│       ├── math/                      # Vector2
+│       ├── objects/                   # Ball, Field, Player
+│       └── physics/                   # PhysicsBody, Collision, CollisionSystem, boundary/, geometry/
 └── docs/
-    └── gameplay.png               # In-game pitch screenshot
+    └── gameplay.png                   # In-game pitch screenshot
 ```
 
 ---
@@ -277,7 +235,7 @@ The-Ball-Game/
 
 | Action | Key(s) |
 |---|---|
-| **Move** | `W`, `A`, `S`, `D` or Arrow Keys |
+| **Move** | `W`, `A`, `S`, `D` |
 | **Kick** | `Spacebar` (when near the ball) |
 
 ---
@@ -285,100 +243,93 @@ The-Ball-Game/
 ## 🚀 Getting Started
 
 ### Prerequisites
-- [Node.js](https://nodejs.org/) (v18 or higher recommended)
-- `npm` or `pnpm`
+- [Node.js](https://nodejs.org/) (v20+ recommended)
+- `npm`
+- A Neon PostgreSQL database with Neon Auth enabled
 
-### Installation & Run
+### 1. Configure Environment Variables
 
-1. **Clone the repository:**
-   ```bash
-   git clone https://github.com/your-username/The-Ball-Game.git
-   cd The-Ball-Game
-   ```
+Create `server/.env`:
+```env
+DATABASE_URL=postgresql://...
+NEON_AUTH_URL=https://your-neon-auth-endpoint/neondb/auth
+```
 
-2. **Start the Authoritative Server:**
-   ```bash
-   cd server
-   npm install
-   npm run dev
-   ```
-   The server starts on `http://localhost:3000` and initializes the 60 Hz simulation loop.
+Create `client/.env.local`:
+```env
+VITE_NEON_AUTH_URL=https://your-neon-auth-endpoint/neondb/auth
+VITE_API_URL=http://localhost:3000
+```
 
-3. **Configure & Start the Game Client:**
-   In a separate terminal:
-   ```bash
-   cd client
-   npm install
-   ```
-   Create a `client/.env.local` file with your Neon Auth URL:
-   ```env
-   VITE_NEON_AUTH_URL=https://your-neon-auth-endpoint/auth
-   ```
-   Then start the Vite dev server:
-   ```bash
-   npm run dev
-   ```
-   Open `http://localhost:5173` in your browser, sign up or sign in through the **TBG** authentication screen, and step onto the pitch!
+### 2. Install Dependencies & Run Migrations
 
-4. **Test Multiplayer:**
-   Open a second browser window (or incognito/private window to test a separate account) to `http://localhost:5173`. Window 1 connects as **RED**, and Window 2 connects as **BLUE**. Both clients will see each other moving, colliding, and kicking the ball in real time!
+```bash
+cd server
+npm install
+npm run db:migrate
+```
+
+In a second terminal:
+```bash
+cd client
+npm install
+```
+
+### 3. Run Locally
+
+Terminal 1 (`server/`):
+```bash
+npm run dev
+```
+
+Terminal 2 (`client/`):
+```bash
+npm run dev
+```
+
+Open `http://localhost:5173`, sign up or sign in, complete your player profile, and enter the Dashboard.
+
+### 4. Two-Browser Local Multiplayer Test
+1. **Browser 1 (Account A):** On the Dashboard, submit **Create a Room** with a Room Name, Room Password, and Max Players.
+2. **Browser 2 (Incognito / Account B):** On the Dashboard, submit **Join a Room** using the exact Room Name and Room Password.
+3. Both players switch teams if desired and click **Mark Ready**.
+4. The host clicks **Start Match** — both browsers transition into the same authoritative PixiJS match.
+5. Clicking **Leave Match** cleanly removes the departing player from both the room and simulation and returns them to the Dashboard while the other player remains unaffected.
+
+### 5. Run Verification Checks & Tests
+
+```bash
+# Server TypeScript check
+./server/node_modules/.bin/tsc --noEmit -p server/tsconfig.json
+
+# Server unit tests (RoomManager, MatchManager, Profile error handling)
+node ./server/node_modules/tsx/dist/cli.mjs --test server/src/room/RoomManager.test.ts server/src/match/MatchManager.test.ts server/src/api/profileErrorHandling.test.ts
+
+# Client production build (tsc + Vite)
+npm --prefix client run build
+```
 
 ---
 
 ## 💡 Engineering Insights & Lessons Learned
 
-- **Decoupled Simulation Enables Authoritative Servers**: Because `shared/game/` has zero dependencies on PixiJS or DOM globals, the exact same simulation runs directly on the Node.js server inside a `setInterval` tick loop without polyfills or mocks.
-- **Decoupling Tick Rate from Broadcast Rate**: Simulating physics at 60 Hz provides numerical stability for ball integration and high-speed bounces, while broadcasting snapshots at 20 Hz (50 ms) keeps network bandwidth minimal without degrading visual fluidity.
-- **Gating Canvas & Input Listeners Behind Auth**: Delaying `new GameClient(app)` until after `auth.getSession()` or `AuthUI` completes ensures that DOM keyboard listeners (`W`, `A`, `S`, `D`, `Spacebar`) are never active while a user is typing credentials into HTML form inputs.
-- **Handling the "Stuck Key" Browser Bug**: In browser-based games, switching tabs or clicking outside the window prevents `keyup` events from firing, leaving movement keys permanently pressed. Adding `window.blur` and `document.visibilitychange` listeners to flush all key states eliminates runaway inputs during multi-tab testing.
-- **Dynamic Client Lifecycle**: Treating the client as a pure consumer of server snapshots means the client doesn't need complex connection-state synchronization; it simply reconciles its visual display list (`playerRenderers`) against the player IDs present in each broadcast.
+- **JWKS Verification vs. Cookie Proxying**: Neon Auth's client adapter replaces `session.data.session.token` with a signed `EdDSA` JWT (`set-auth-jwt`). Verifying that JWT locally against `${NEON_AUTH_URL}/.well-known/jwks.json` via `jose` eliminates unnecessary per-request round-trips to the auth server and works seamlessly for both HTTP APIs and Socket.IO handshakes.
+- **Separating `RoomManager` from `MatchManager`**: Keeping lobby/room ownership (passwords, host transfer, ready states, 30s reconnect grace) decoupled from live simulation (`MatchManager` ticks, physics, and immutable archives) makes both layers independently testable and prepares clean lifecycle hooks for M5 database persistence.
+- **Kick Latching & Immediate Broadcasts**: Edge-triggered 1-frame kicks from high-refresh-rate clients can be overwritten by the next frame's `kick: false` before a 60 Hz server tick fires. Latching rising-edge kicks on the server, consuming them once per tick, and bypassing the 20 Hz broadcast throttle on kick ticks eliminates dropped kicks and cuts visual kick latency.
+- **Snapshot-Authoritative Sprite Reconciliation**: Relying on a separate `playerLeft` event to delete PixiJS sprites created a race condition where the next `requestAnimationFrame` re-spawned the departed player from the cached `latestSnapshot`. Reconciling `playerRenderers` strictly against `latestSnapshot.players` on every frame eliminates ghost sprites across all departure paths.
 
 ---
 
 ## 🗺️ Roadmap & Upcoming Milestones
 
-### Completed Milestones
-- [x] **2D Vector & Kinematic Physics System**: Continuous movement, deceleration, max speed cap, and custom vector math.
-- [x] **Momentum Conservation & Elastic Collisions**: Circle-circle body physics, restitution, and impulse kick mechanics.
-- [x] **FIFA-Proportional Pitch & Match Rules**: Field line geometry, cylindrical goal posts, and match state lifecycle.
-- [x] **Decoupled Headless Simulation (Checkpoint 3)**: Extracted rendering out of simulation; pure state snapshot contracts.
-- [x] **Shared Simulation Architecture**: Migrated headless simulation into `shared/game/` with zero DOM/Pixi dependencies.
-- [x] **Shared Network Protocol**: Strongly-typed DTOs and network messages in `shared/protocol.ts`.
-- [x] **Authoritative 60 Hz Game Tick on Node.js (Checkpoint 4)**: Fixed timestep simulation running on server.
-- [x] **20 Hz Network Snapshot Broadcast & Dynamic Renderers**: Client dynamic player renderer lifecycle.
-- [x] **Browser Focus & Input Flush**: Cleared stuck keys on `window.blur` and `document.visibilitychange`.
-- [x] **Local Multi-Tab Multiplayer**: Verified real-time two-tab local play across teams.
-- [x] **Neon Auth & Landing UI (Checkpoint 5)**: Integrated `@neondatabase/auth` (Better Auth) with Vanilla TypeScript Sign In / Sign Up screens, form validation, session persistence, and sign-out HUD.
+### Completed
+- [x] **Core 2D Physics & Pitch Rules (Checkpoints 1–2)**: Kinematics, elastic collisions, directional kicks, goal detection, and match state machine.
+- [x] **Headless Shared Simulation & Authoritative 60 Hz Server (Checkpoints 3–4)**: `shared/game/`, `shared/protocol.ts`, 60 Hz server tick, 20 Hz snapshots, and browser focus input flush.
+- [x] **Neon Auth, PostgreSQL Schema & Player Profiles (Checkpoints 5–6)**: Drizzle schema & migrations (`players`, `matches`, `match_players`), JWKS validation, `GET/POST /api/me`, and `AuthUI` / `ProfileSetupUI`.
+- [x] **Authenticated Socket.IO & `MatchManager` (Checkpoint 7)**: Verified `players.id` bound to sockets, explicit match lifecycle, immutable archives, kick latching, and authoritative sprite reconciliation.
+- [x] **Private Rooms & Graceful Departure (Checkpoint 8)**: `RoomManager` (name + salted `scrypt` password, host transfer, ready/team sync, 30s reconnect grace), persistent `SocketClient`, unified **Leave Match** teardown, and 22 passing unit tests.
 
----
-
-### Upcoming Milestones
-
-#### 1. Host the Server Online *(Up Next)*
-- Deploy the Node.js + Socket.io server to a publicly accessible host.
-- Switch the client connection from local testing (`io("http://localhost:3000")`) to the public server URL.
-- **Outcome**: Players on different physical computers and networks can connect and play together.
-
-#### 2. Test Real-World Online Multiplayer
-- Verify connection stability, handshake resilience, and latency across distinct internet connections.
-- Ensure strict input isolation (each player's inputs affect only their own character).
-- Confirm state synchronization consistency across remote browser sessions.
-- Gracefully handle client disconnects and reconnects without disrupting match state.
-
-#### 3. Improve Movement Quality & Netcode Tuning
-- **Snapshot Interpolation**: Buffer snapshots and interpolate positions to eliminate visual jitter between 20 Hz network broadcasts.
-- **Client-Side Prediction**: Implement local prediction with server reconciliation if input latency warrants it.
-- **Stale-Input Timeouts**: Server-side safety checks to drop stale or missed input packets.
-- **Empirical Update Rate Tuning**: Calibrate physics tick rate vs. network broadcast frequency based on real-world latency measurements.
-
-#### 4. Build the Lobby & Team System
-- **Room Creation & Matchmaking**: Allow players to create, browse, and join specific match rooms.
-- **Team Assignment & Multi-Player Teams**: Support 2v2 and 3v3 team formats with balanced player switching.
-- **Match Readiness**: Ready-up system and pre-match countdown timer.
-- **Kickoff Restrictions**: Constrain players to their respective pitch halves and enforce center circle rules before kickoff.
-
-#### 5. Game Polish & Visual Presentation
-- **Frontend Menus**: Start screen, room browser, and match loading screens.
-- **Celebrations & FX**: Goal scored banners, dynamic camera shake, and celebratory animations.
-- **Instant Replay**: Circular frame queue recording the last 3 seconds of gameplay before a goal.
-- **In-Game HUD**: Integrated scoreboard, player nameplates, and ping indicators.
+### Up Next
+- [ ] **M5 — Durable Matches, Results, and History**: Persist match creation, participants, and idempotent final scores to Neon PostgreSQL via `MatchManager` hooks; expose paginated match history and match detail endpoints; add in-game score/timer HUD, end-of-match results screen, and profile match history UI.
+- [ ] **M6 — OCI Deployment & Real-Network Verification**: Deploy the Node.js + Socket.IO backend behind TLS/WSS on Oracle Cloud Infrastructure and verify cross-network multiplayer.
+- [ ] **M8 — Netcode, UX & Operational Hardening**: Snapshot interpolation, empirical latency tuning, input rate/size hardening, and end-to-end browser tests.
