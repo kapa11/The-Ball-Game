@@ -1,0 +1,276 @@
+import { io, type Socket } from "socket.io-client";
+import type {
+    CreateRoomRequest,
+    JoinRoomRequest,
+    MatchAbandonedPayload,
+    MatchJoinedPayload,
+    MatchSummaryPayload,
+    PlayerInput,
+    RoomActionAck,
+    RoomMatchStartingPayload,
+    RoomStatePayload,
+    ServerMessage,
+    SimpleActionAck,
+} from "../../../shared/protocol.ts";
+import { getSessionToken } from "../auth/auth";
+
+const SERVER_URL = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
+const ACK_TIMEOUT_MS = 10_000;
+
+export class SocketClient {
+    private socket: Socket | null = null;
+    private playerId: string | null = null;
+
+    public connect(): Socket {
+        if (this.socket) {
+            if (!this.socket.connected) {
+                this.socket.connect();
+            }
+            return this.socket;
+        }
+
+        const socket = io(SERVER_URL, {
+            auth: (cb) => {
+                void getSessionToken()
+                    .then((token) => cb({ token }))
+                    .catch(() => cb({ token: null }));
+            },
+        });
+
+        socket.on("connect", () => {
+            console.log("Connected to server:", socket.id);
+        });
+
+        socket.on("connect_error", (error) => {
+            console.error("Game server connection rejected:", error.message);
+        });
+
+        socket.on("message", (message: ServerMessage) => {
+            if (message.type === "welcome") {
+                this.playerId = message.playerId;
+            }
+        });
+
+        this.socket = socket;
+        return socket;
+    }
+
+    public disconnect(): void {
+        if (this.socket) {
+            this.socket.removeAllListeners();
+            this.socket.disconnect();
+            this.socket = null;
+        }
+        this.playerId = null;
+    }
+
+    public getSocket(): Socket {
+        return this.connect();
+    }
+
+    public isConnected(): boolean {
+        return this.socket?.connected === true;
+    }
+
+    public getPlayerId(): string | null {
+        return this.playerId;
+    }
+
+    public async createRoom(input: CreateRoomRequest): Promise<RoomStatePayload> {
+        const res = await this.emitWithAck<RoomActionAck>("room:create", input);
+        if (!res.ok) {
+            throw new Error(res.error);
+        }
+        return res.room;
+    }
+
+    public async joinRoom(input: JoinRoomRequest): Promise<RoomStatePayload> {
+        const res = await this.emitWithAck<RoomActionAck>("room:join", input);
+        if (!res.ok) {
+            throw new Error(res.error);
+        }
+        return res.room;
+    }
+
+    public async leaveRoom(timeoutMs = ACK_TIMEOUT_MS): Promise<void> {
+        const res = await this.emitWithAck<SimpleActionAck>(
+            "room:leave",
+            undefined,
+            timeoutMs
+        );
+        if (!res.ok) {
+            throw new Error(res.error);
+        }
+    }
+
+    public async setReady(isReady: boolean): Promise<RoomStatePayload> {
+        const res = await this.emitWithAck<RoomActionAck>("room:ready", {
+            isReady,
+        });
+        if (!res.ok) {
+            throw new Error(res.error);
+        }
+        return res.room;
+    }
+
+    public async switchTeam(team: "RED" | "BLUE"): Promise<RoomStatePayload> {
+        const res = await this.emitWithAck<RoomActionAck>("room:switchTeam", {
+            team,
+        });
+        if (!res.ok) {
+            throw new Error(res.error);
+        }
+        return res.room;
+    }
+
+    public async startMatch(): Promise<void> {
+        const res = await this.emitWithAck<SimpleActionAck>("room:startMatch");
+        if (!res.ok) {
+            throw new Error(res.error);
+        }
+    }
+
+    public sendInput(input: PlayerInput): void {
+        if (!this.socket?.connected) {
+            return;
+        }
+        this.socket.emit("message", {
+            type: "input",
+            ...input,
+        });
+    }
+
+    public onRoomState(listener: (room: RoomStatePayload) => void): () => void {
+        const socket = this.connect();
+        socket.on("room:state", listener);
+        return () => socket.off("room:state", listener);
+    }
+
+    public onMatchStarting(
+        listener: (payload: RoomMatchStartingPayload) => void
+    ): () => void {
+        const socket = this.connect();
+        socket.on("room:matchStarting", listener);
+        return () => socket.off("room:matchStarting", listener);
+    }
+
+    public onMessage(listener: (message: ServerMessage) => void): () => void {
+        const socket = this.connect();
+        socket.on("message", listener);
+        return () => socket.off("message", listener);
+    }
+
+    public onMatchJoined(listener: (data: MatchJoinedPayload) => void): () => void {
+        const socket = this.connect();
+        socket.on("matchJoined", listener);
+        return () => socket.off("matchJoined", listener);
+    }
+
+    public onMatchStarted(listener: (data: MatchSummaryPayload) => void): () => void {
+        const socket = this.connect();
+        socket.on("matchStarted", listener);
+        return () => socket.off("matchStarted", listener);
+    }
+
+    public onMatchCompleted(
+        listener: (data: MatchSummaryPayload) => void
+    ): () => void {
+        const socket = this.connect();
+        socket.on("matchCompleted", listener);
+        return () => socket.off("matchCompleted", listener);
+    }
+
+    public onMatchAbandoned(
+        listener: (data: MatchAbandonedPayload) => void
+    ): () => void {
+        const socket = this.connect();
+        socket.on("matchAbandoned", listener);
+        return () => socket.off("matchAbandoned", listener);
+    }
+
+    public onPlayerJoined(
+        listener: (data: { matchId?: string; playerId: string; team?: string }) => void
+    ): () => void {
+        const socket = this.connect();
+        socket.on("playerJoined", listener);
+        return () => socket.off("playerJoined", listener);
+    }
+
+    public onPlayerLeft(
+        listener: (data: { matchId?: string; playerId: string }) => void
+    ): () => void {
+        const socket = this.connect();
+        socket.on("playerLeft", listener);
+        return () => socket.off("playerLeft", listener);
+    }
+
+    public onDisconnect(listener: (reason: string) => void): () => void {
+        const socket = this.connect();
+        socket.on("disconnect", listener);
+        return () => socket.off("disconnect", listener);
+    }
+
+    private async emitWithAck<T>(
+        event: string,
+        payload?: unknown,
+        timeoutMs = ACK_TIMEOUT_MS
+    ): Promise<T> {
+        const socket = this.connect();
+
+        if (!socket.connected) {
+            await this.waitForConnection(socket, timeoutMs);
+        }
+
+        return new Promise<T>((resolve, reject) => {
+            const timeout = window.setTimeout(() => {
+                reject(new Error("Server request timed out. Please try again."));
+            }, timeoutMs);
+
+            const handleAck = (response: T) => {
+                window.clearTimeout(timeout);
+                resolve(response);
+            };
+
+            if (payload === undefined) {
+                socket.emit(event, handleAck);
+            } else {
+                socket.emit(event, payload, handleAck);
+            }
+        });
+    }
+
+    private waitForConnection(
+        socket: Socket,
+        timeoutMs = ACK_TIMEOUT_MS
+    ): Promise<void> {
+        if (socket.connected) {
+            return Promise.resolve();
+        }
+
+        return new Promise<void>((resolve, reject) => {
+            const timeout = window.setTimeout(() => {
+                cleanup();
+                reject(new Error("Could not connect to the game server."));
+            }, timeoutMs);
+
+            const onConnect = () => {
+                cleanup();
+                resolve();
+            };
+
+            const onConnectError = (err: Error) => {
+                cleanup();
+                reject(new Error(err.message || "Failed to connect to the game server."));
+            };
+
+            const cleanup = () => {
+                window.clearTimeout(timeout);
+                socket.off("connect", onConnect);
+                socket.off("connect_error", onConnectError);
+            };
+
+            socket.once("connect", onConnect);
+            socket.once("connect_error", onConnectError);
+        });
+    }
+}

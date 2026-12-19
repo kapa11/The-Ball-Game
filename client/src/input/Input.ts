@@ -1,27 +1,42 @@
 export class Input {
     private keys: Record<string, boolean> = {};
     private previousKeys: Record<string, boolean> = {};
+    private destroyed = false;
+
+    private readonly handleKeyDown = (e: KeyboardEvent): void => {
+        this.keys[e.code] = true;
+    };
+
+    private readonly handleKeyUp = (e: KeyboardEvent): void => {
+        this.keys[e.code] = false;
+    };
+
+    private readonly handleBlur = (): void => {
+        this.clearKeys();
+    };
+
+    private readonly handleVisibilityChange = (): void => {
+        if (document.hidden) {
+            this.clearKeys();
+        }
+    };
 
     constructor() {
-        window.addEventListener("keydown", (e) => {
-            this.keys[e.code] = true;
-        });
+        window.addEventListener("keydown", this.handleKeyDown);
+        window.addEventListener("keyup", this.handleKeyUp);
+        window.addEventListener("blur", this.handleBlur);
+        document.addEventListener("visibilitychange", this.handleVisibilityChange);
+    }
 
-        window.addEventListener("keyup", (e) => {
-            this.keys[e.code] = false;
-        });
+    public destroy(): void {
+        if (this.destroyed) return;
+        this.destroyed = true;
 
-        // Release all keys when the browser window loses focus.
-        window.addEventListener("blur", () => {
-            this.clearKeys();
-        });
-
-        // Also release keys when switching to another browser tab.
-        document.addEventListener("visibilitychange", () => {
-            if (document.hidden) {
-                this.clearKeys();
-            }
-        });
+        window.removeEventListener("keydown", this.handleKeyDown);
+        window.removeEventListener("keyup", this.handleKeyUp);
+        window.removeEventListener("blur", this.handleBlur);
+        document.removeEventListener("visibilitychange", this.handleVisibilityChange);
+        this.clearKeys();
     }
 
     private clearKeys(): void {

@@ -1,9 +1,16 @@
 import { Application } from "pixi.js";
-import { io, Socket } from "socket.io-client";
 
-import type { PlayerInput, ServerMessage } from "../../shared/protocol.ts";
+import type {
+    MatchAbandonedPayload,
+    MatchJoinedPayload,
+    MatchStatus,
+    MatchSummaryPayload,
+    PlayerInput,
+    ServerMessage,
+} from "../../shared/protocol.ts";
 import type { SimulationSnapshot } from "../../shared/game/game/SimulationSnapshot.ts";
 
+import type { SocketClient } from "./network/SocketClient";
 import { Input } from "./input/Input";
 import { PlayerInputReader } from "./input/PlayerInputReader";
 
@@ -11,8 +18,23 @@ import { FieldRenderer } from "./render/FieldRenderer";
 import { PlayerRenderer } from "./render/PlayerRenderer";
 import { BallRenderer } from "./render/BallRenderer";
 
+export interface GameClientCallbacks {
+    onMatchEnded?: (info: {
+        matchId: string;
+        status: "COMPLETED" | "ABANDONED";
+        redScore: number;
+        blueScore: number;
+        reason?: string;
+    }) => void;
+}
+
 export class GameClient {
     private readonly app: Application;
+    private readonly socketClient: SocketClient;
+    private readonly callbacks: GameClientCallbacks;
+    private readonly unsubscribers: (() => void)[] = [];
+    private destroyed = false;
+    private matchEndedNotified = false;
 
     readonly input: Input;
     readonly playerInputReader: PlayerInputReader;
@@ -21,59 +43,85 @@ export class GameClient {
     readonly playerRenderers = new Map<string, PlayerRenderer>();
     readonly ballRenderer: BallRenderer;
 
-    readonly socket: Socket;
-
     private latestSnapshot: SimulationSnapshot | null = null;
     private playerId: string | null = null;
+    private matchId: string | null = null;
+    private matchStatus: MatchStatus = "WAITING";
 
-    constructor(app: Application) {
+    constructor(
+        app: Application,
+        socketClient: SocketClient,
+        initialMatchId?: string,
+        callbacks: GameClientCallbacks = {}
+    ) {
         this.app = app;
+        this.socketClient = socketClient;
+        this.callbacks = callbacks;
+        this.playerId = socketClient.getPlayerId();
+        this.matchId = initialMatchId ?? null;
+        this.matchStatus = initialMatchId ? "PLAYING" : "WAITING";
 
-        // Connect to the game server.
-        this.socket = io("http://localhost:3000");
+        // Reuse the persistent authenticated Socket.IO connection.
+        this.unsubscribers.push(
+            this.socketClient.onDisconnect(() => {
+                this.matchStatus = "WAITING";
+            }),
+            this.socketClient.onMessage((message: ServerMessage) => {
+                if (message.type === "welcome") {
+                    this.playerId = message.playerId;
+                    console.log("Assigned player ID:", this.playerId);
+                }
 
-        this.socket.on("connect", () => {
-            console.log("Connected to server:", this.socket.id);
-        });
-
-        // Receive messages from the server.
-        this.socket.on("message", (message: ServerMessage) => {
-            if (message.type === "welcome") {
-                this.playerId = message.playerId;
-                console.log("Assigned player ID:", this.playerId);
-            }
-
-            if (message.type === "state") {
-                this.latestSnapshot = message.snapshot;
-
+                if (message.type === "state") {
+                    this.latestSnapshot = message.snapshot;
+                }
+            }),
+            this.socketClient.onMatchJoined((data: MatchJoinedPayload) => {
+                this.matchId = data.matchId;
+                this.matchStatus = data.status;
                 console.log(
-                    "Players:",
-                    message.snapshot.players.map(p => ({
-                        id: p.id,
-                        x: p.x,
-                        y: p.y
-                    })),
-                    "Ball:",
-                    message.snapshot.ball
+                    `Joined match ${this.matchId} as ${data.team} (${data.status})`
                 );
-            }
-        });
-
-        this.socket.on("playerJoined", (data) => {
-            console.log("Player joined:", data.playerId);
-        });
-
-        this.socket.on("playerLeft", (data) => {
-            console.log("Player left:", data.playerId);
-
-            const renderer = this.playerRenderers.get(data.playerId);
-
-            if (renderer) {
-                this.app.stage.removeChild(renderer);
-                renderer.destroy();
-                this.playerRenderers.delete(data.playerId);
-            }
-        });
+            }),
+            this.socketClient.onMatchStarted((data: MatchSummaryPayload) => {
+                this.matchId = data.matchId;
+                this.matchStatus = data.status;
+                console.log(`Match started: ${this.matchId}`);
+            }),
+            this.socketClient.onMatchCompleted((data: MatchSummaryPayload) => {
+                if (this.destroyed) return;
+                this.matchStatus = data.status;
+                console.log(
+                    `Match completed: ${data.matchId} (RED ${data.redScore} - BLUE ${data.blueScore})`
+                );
+                this.notifyMatchEnded({
+                    matchId: data.matchId,
+                    status: "COMPLETED",
+                    redScore: data.redScore,
+                    blueScore: data.blueScore,
+                });
+            }),
+            this.socketClient.onMatchAbandoned((data: MatchAbandonedPayload) => {
+                if (this.destroyed) return;
+                this.matchStatus = data.status;
+                console.log(
+                    `Match abandoned: ${data.matchId} (${data.reason})`
+                );
+                this.notifyMatchEnded({
+                    matchId: data.matchId,
+                    status: "ABANDONED",
+                    redScore: data.redScore,
+                    blueScore: data.blueScore,
+                    reason: data.reason,
+                });
+            }),
+            this.socketClient.onPlayerJoined((data) => {
+                console.log("Player joined:", data.playerId);
+            }),
+            this.socketClient.onPlayerLeft((data) => {
+                console.log("Player left:", data.playerId);
+            })
+        );
 
         // Set up input.
         this.input = new Input();
@@ -87,6 +135,44 @@ export class GameClient {
         this.app.stage.addChild(this.ballRenderer);
     }
 
+    public destroy(): void {
+        if (this.destroyed) return;
+        this.destroyed = true;
+        this.matchStatus = "WAITING";
+        this.latestSnapshot = null;
+
+        for (const unsubscribe of this.unsubscribers) {
+            unsubscribe();
+        }
+        this.unsubscribers.length = 0;
+
+        this.input.destroy();
+
+        for (const renderer of this.playerRenderers.values()) {
+            this.app.stage.removeChild(renderer);
+            renderer.destroy();
+        }
+        this.playerRenderers.clear();
+
+        this.app.stage.removeChild(this.ballRenderer);
+        this.ballRenderer.destroy();
+
+        this.app.stage.removeChild(this.fieldRenderer);
+        this.fieldRenderer.destroy();
+    }
+
+    private notifyMatchEnded(info: {
+        matchId: string;
+        status: "COMPLETED" | "ABANDONED";
+        redScore: number;
+        blueScore: number;
+        reason?: string;
+    }): void {
+        if (this.matchEndedNotified) return;
+        this.matchEndedNotified = true;
+        this.callbacks.onMatchEnded?.(info);
+    }
+
     private addPlayerRenderer(playerId: string): PlayerRenderer {
         const renderer = new PlayerRenderer();
 
@@ -97,19 +183,25 @@ export class GameClient {
     }
 
     update(_dt: number) {
-        // Read keyboard input and send it to the server.
+        if (this.destroyed) {
+            return;
+        }
+
+        // Read keyboard input and send it to the server while the match is active.
         const playerInput: PlayerInput = this.playerInputReader.read();
 
-        this.socket.emit("message", {
-            type: "input",
-            ...playerInput
-        });
+        if (this.socketClient.isConnected() && this.matchStatus === "PLAYING") {
+            this.socketClient.sendInput(playerInput);
+        }
 
-        // Render only the latest authoritative server snapshot.
+        // Reconcile rendered sprites against the latest authoritative server snapshot.
         if (this.latestSnapshot !== null) {
             const snapshot = this.latestSnapshot;
+            const activePlayerIds = new Set<string>();
 
             for (const player of snapshot.players) {
+                activePlayerIds.add(player.id);
+
                 let renderer = this.playerRenderers.get(player.id);
 
                 if (!renderer) {
@@ -117,6 +209,14 @@ export class GameClient {
                 }
 
                 renderer.sync(player);
+            }
+
+            for (const [playerId, renderer] of this.playerRenderers) {
+                if (!activePlayerIds.has(playerId)) {
+                    this.app.stage.removeChild(renderer);
+                    renderer.destroy();
+                    this.playerRenderers.delete(playerId);
+                }
             }
 
             this.ballRenderer.sync(snapshot.ball);

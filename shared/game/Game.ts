@@ -10,6 +10,11 @@ import { GameState } from "./game/GameState.ts";
 import type { PlayerInput } from "../protocol.ts";
 import type { PlayerData, PlayerInputs, Team } from "./game/PlayerData.ts";
 
+export interface GameOptions {
+    matchDuration?: number;
+    goalPauseDuration?: number;
+}
+
 export class Game {
 
     readonly field: Field;
@@ -17,13 +22,19 @@ export class Game {
     readonly ball: Ball;
     readonly matchState: MatchState;
 
+    private readonly matchDuration: number;
+    private readonly goalPauseDuration: number;
+
     static readonly PLAYER_BALL_RESTITUTION = 0.2;
     static readonly WALL_RESTITUTION = 0.6;
 
     static readonly MATCH_DURATION = 2000; // seconds
     static readonly GOAL_PAUSE_DURATION = 4; // seconds
 
-    constructor() {
+    constructor(options?: GameOptions) {
+        this.matchDuration = options?.matchDuration ?? Game.MATCH_DURATION;
+        this.goalPauseDuration = options?.goalPauseDuration ?? Game.GOAL_PAUSE_DURATION;
+
         // Create game objects
         this.field = new Field();
         //this.player = new Player();
@@ -68,6 +79,18 @@ export class Game {
             team,
             body: player
         });
+    }
+
+    removePlayer(id: string): void {
+        this.players.delete(id);
+    }
+
+    resetForKickoff(): void {
+        this.matchState.scoreLeft = 0;
+        this.matchState.scoreRight = 0;
+        this.matchState.matchTime = 0;
+        this.matchState.goalPauseTime = 0;
+        this.resetAfterGoal();
     }
 
     private checkKick(player: Player, input: PlayerInput) {
@@ -204,7 +227,7 @@ export class Game {
                 this.handleGoal(goal);
             }
 
-            if (this.matchState.matchTime >= Game.MATCH_DURATION) {
+            if (this.matchState.matchTime >= this.matchDuration) {
                 this.matchState.state = GameState.FINISHED;
             }
         }
@@ -212,7 +235,7 @@ export class Game {
         else if (this.matchState.state === GameState.GOAL_SCORED) {
              this.matchState.goalPauseTime += dt;
 
-            if (this.matchState.goalPauseTime >= Game.GOAL_PAUSE_DURATION) {
+            if (this.matchState.goalPauseTime >= this.goalPauseDuration) {
                 this.matchState.state = GameState.RESETTING;
             }
         }

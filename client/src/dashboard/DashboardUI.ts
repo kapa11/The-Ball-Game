@@ -30,8 +30,8 @@ export class DashboardUI {
         container: HTMLElement,
         user: AuthenticatedUser,
         callbacks: {
-            onCreateRoom: (input: CreateRoomInput) => void;
-            onJoinRoom: (input: JoinRoomInput) => void;
+            onCreateRoom: (input: CreateRoomInput) => Promise<void>;
+            onJoinRoom: (input: JoinRoomInput) => Promise<void>;
             onSignOut: () => void;
         }
     ) {
@@ -128,7 +128,7 @@ export class DashboardUI {
                                 Welcome to the pitch, <span class="tbg-text-accent">${escapeHtml(displayName)}</span>
                             </h1>
                             <p class="tbg-welcome-subtitle">
-                                Host a private match room for your squad or enter a room code to join a friend's lobby.
+                                Host a private match room for your squad or enter a room name and password to join a friend's lobby.
                             </p>
                         </div>
                     </section>

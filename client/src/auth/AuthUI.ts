@@ -1,12 +1,24 @@
 import { auth } from "./auth";
+import {
+    createMyProfile,
+    getMyProfile,
+    ProfileApiError,
+} from "../api/profile";
+import {
+    buildAuthenticatedUser,
+    MAX_DISPLAY_NAME_LENGTH,
+    validateProfileInput,
+    type AuthenticatedUser,
+    type ProfileSetupContext,
+} from "./ProfileSetupUI";
+
+export type { AuthenticatedUser, ProfileSetupContext };
 
 type AuthMode = "signin" | "signup";
 
-export interface AuthenticatedUser {
-    id: string;
-    name: string;
-    email: string;
-    username?: string;
+export interface AuthUICallbacks {
+    onSuccess: (user: AuthenticatedUser) => void;
+    onProfileSetupRequired: (context: ProfileSetupContext) => void;
 }
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -17,16 +29,19 @@ export class AuthUI {
     private rootEl: HTMLElement | null = null;
     private mode: AuthMode = "signin";
     private isLoading = false;
-    private onSuccess: (user: AuthenticatedUser) => void;
+    private callbacks: AuthUICallbacks;
 
-    constructor(container: HTMLElement, onSuccess: (user: AuthenticatedUser) => void) {
+    constructor(container: HTMLElement, callbacks: AuthUICallbacks) {
         this.container = container;
-        this.onSuccess = onSuccess;
+        this.callbacks = callbacks;
     }
 
-    public mount(initialMode: AuthMode = "signin"): void {
+    public mount(initialMode: AuthMode = "signin", initialError?: string): void {
         this.mode = initialMode;
         this.render();
+        if (initialError) {
+            this.showError(initialError);
+        }
     }
 
     public destroy(): void {
@@ -191,6 +206,7 @@ export class AuthUI {
                                 name="displayName"
                                 type="text"
                                 autocomplete="name"
+                                maxlength="${MAX_DISPLAY_NAME_LENGTH}"
                                 placeholder="Alex Hunter"
                                 required
                             />
@@ -206,7 +222,8 @@ export class AuthUI {
                                 name="username"
                                 type="text"
                                 autocomplete="username"
-                                placeholder="alex10"
+                                maxlength="24"
+                                placeholder="alex_10"
                                 required
                             />
                         </div>
@@ -408,17 +425,49 @@ export class AuthUI {
             }
 
             if (response.data?.user) {
-                const userRecord = response.data.user as Record<string, unknown>;
-                this.onSuccess({
-                    id: response.data.user.id,
-                    name: response.data.user.name,
-                    email: response.data.user.email,
-                    username:
-                        typeof userRecord.username === "string"
-                            ? userRecord.username
-                            : undefined,
-                });
-                return;
+                const sessionEmail = response.data.user.email;
+                const sessionName = response.data.user.name;
+
+                try {
+                    const profile = await getMyProfile();
+                    this.callbacks.onSuccess(
+                        buildAuthenticatedUser(profile, sessionEmail)
+                    );
+                    return;
+                } catch (profileErr) {
+                    if (profileErr instanceof ProfileApiError) {
+                        if (profileErr.status === 404) {
+                            this.callbacks.onProfileSetupRequired({
+                                email: sessionEmail,
+                                displayName: sessionName,
+                            });
+                            return;
+                        }
+
+                        if (profileErr.status === 401) {
+                            this.showError(
+                                "Your session could not be verified. Please sign in again."
+                            );
+                            this.setLoadingState(false);
+                            return;
+                        }
+
+                        this.showError(
+                            profileErr.message ||
+                                "Signed in, but failed to load your player profile. Please try again."
+                        );
+                        this.setLoadingState(false);
+                        return;
+                    }
+
+                    const message =
+                        profileErr instanceof Error
+                            ? profileErr.message
+                            : "Signed in, but failed to load your player profile. Please try again.";
+                    this.showError(message);
+                    this.setLoadingState(false);
+                    return;
+                }
             }
 
             this.showError("Unable to complete sign-in. Please try again.");
@@ -449,10 +498,9 @@ export class AuthUI {
             return;
         }
 
-        if (username.length < 3 || !/^[a-zA-Z0-9_.-]+$/.test(username)) {
-            this.showError(
-                "Username must be at least 3 characters and contain only letters, numbers, underscores, dots, or hyphens."
-            );
+        const profileValidationError = validateProfileInput(displayName, username);
+        if (profileValidationError) {
+            this.showError(profileValidationError);
             return;
         }
 
@@ -476,22 +524,11 @@ export class AuthUI {
         this.setLoadingState(true);
 
         try {
-            // Preserve the collected username alongside standard Better Auth fields
-            // using the SDK's user registration payload / metadata support.
-            const signUpPayload = {
+            const response = await auth.signUp.email({
                 name: displayName,
                 email,
                 password,
-                username,
-                data: {
-                    username,
-                    displayName,
-                },
-            };
-
-            const response = await auth.signUp.email(
-                signUpPayload as Parameters<typeof auth.signUp.email>[0]
-            );
+            });
 
             if (response.error) {
                 this.showError(
@@ -501,25 +538,81 @@ export class AuthUI {
                 return;
             }
 
-            try {
-                localStorage.setItem(`tbg_username_${email.toLowerCase()}`, username);
-            } catch {
-                // Ignore storage quota / privacy mode errors
-            }
-
-            if (response.data?.user) {
-                this.onSuccess({
-                    id: response.data.user.id,
-                    name: response.data.user.name || displayName,
-                    email: response.data.user.email,
-                    username,
-                });
+            if (!response.data?.user) {
+                this.setLoadingState(false);
+                this.switchMode("signin");
+                this.showError(
+                    "Account created, but session could not be initialized. Please sign in."
+                );
                 return;
             }
 
-            this.showError("Account created, but session could not be initialized. Please sign in.");
-            this.setLoadingState(false);
-            this.switchMode("signin");
+            const sessionEmail = response.data.user.email;
+
+            try {
+                const profile = await createMyProfile({
+                    username,
+                    displayName,
+                });
+                this.callbacks.onSuccess(
+                    buildAuthenticatedUser(profile, sessionEmail)
+                );
+                return;
+            } catch (profileErr) {
+                if (profileErr instanceof ProfileApiError) {
+                    if (profileErr.status === 401) {
+                        this.setLoadingState(false);
+                        this.switchMode("signin");
+                        this.showError(
+                            "Account created, but your session could not be verified. Please sign in to finish setting up your profile."
+                        );
+                        return;
+                    }
+
+                    if (
+                        profileErr.status === 409 &&
+                        profileErr.message.toLowerCase().includes("already exists")
+                    ) {
+                        try {
+                            const existingProfile = await getMyProfile();
+                            this.callbacks.onSuccess(
+                                buildAuthenticatedUser(existingProfile, sessionEmail)
+                            );
+                            return;
+                        } catch {
+                            // Fall through to profile setup with error
+                        }
+                    }
+
+                    const errorMessage =
+                        profileErr.status === 409
+                            ? profileErr.message ||
+                              "That username is already taken. Please choose another."
+                            : profileErr.message ||
+                              "Account created, but we could not create your player profile. Please try again.";
+
+                    this.callbacks.onProfileSetupRequired({
+                        email: sessionEmail,
+                        displayName,
+                        username,
+                        initialError: errorMessage,
+                    });
+                    return;
+                }
+
+                const message =
+                    profileErr instanceof Error
+                        ? profileErr.message
+                        : "Account created, but a network error occurred while saving your player profile. Please try again.";
+
+                this.callbacks.onProfileSetupRequired({
+                    email: sessionEmail,
+                    displayName,
+                    username,
+                    initialError: message,
+                });
+                return;
+            }
         } catch (err) {
             const message =
                 err instanceof Error

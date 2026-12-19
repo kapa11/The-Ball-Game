@@ -3,17 +3,17 @@ import type {
     JoinRoomInput,
     MaxPlayersOption,
 } from "./roomTypes";
-import { normalizeRoomCode } from "./mockRoomSession";
 
 const ALLOWED_MAX_PLAYERS: readonly MaxPlayersOption[] = [2, 4, 6];
 
 export class RoomActionsPanel {
-    private readonly onCreateRoom: (input: CreateRoomInput) => void;
-    private readonly onJoinRoom: (input: JoinRoomInput) => void;
+    private readonly onCreateRoom: (input: CreateRoomInput) => Promise<void>;
+    private readonly onJoinRoom: (input: JoinRoomInput) => Promise<void>;
+    private isBusy = false;
 
     constructor(
-        onCreateRoom: (input: CreateRoomInput) => void,
-        onJoinRoom: (input: JoinRoomInput) => void
+        onCreateRoom: (input: CreateRoomInput) => Promise<void>,
+        onJoinRoom: (input: JoinRoomInput) => Promise<void>
     ) {
         this.onCreateRoom = onCreateRoom;
         this.onJoinRoom = onJoinRoom;
@@ -37,7 +37,7 @@ export class RoomActionsPanel {
                     </div>
 
                     <p class="tbg-panel-description">
-                        Set up a private pitch, configure match capacity, and share your unique room code with friends.
+                        Set up a private pitch, choose a room name and password, and invite friends to join your lobby.
                     </p>
 
                     <form class="tbg-form" id="tbg-create-room-form" novalidate>
@@ -49,9 +49,7 @@ export class RoomActionsPanel {
                         </div>
 
                         <div class="tbg-field">
-                            <label class="tbg-label" for="tbg-room-name">
-                                Room Name <span class="tbg-label-optional">(Optional)</span>
-                            </label>
+                            <label class="tbg-label" for="tbg-room-name">Room Name</label>
                             <div class="tbg-input-wrapper">
                                 <input
                                     class="tbg-input"
@@ -59,7 +57,9 @@ export class RoomActionsPanel {
                                     name="roomName"
                                     type="text"
                                     maxlength="36"
+                                    autocomplete="off"
                                     placeholder="Champions Arena"
+                                    required
                                 />
                             </div>
                         </div>
@@ -100,7 +100,7 @@ export class RoomActionsPanel {
                             </div>
                         </div>
 
-                        <button type="submit" class="tbg-submit-btn">
+                        <button type="submit" class="tbg-submit-btn" id="tbg-create-submit-btn">
                             <span>Create Room</span>
                         </button>
                     </form>
@@ -115,13 +115,13 @@ export class RoomActionsPanel {
                             </svg>
                         </div>
                         <div>
-                            <span class="tbg-panel-eyebrow">Enter Code</span>
+                            <span class="tbg-panel-eyebrow">Private Lobby</span>
                             <h2 class="tbg-panel-title">Join a Room</h2>
                         </div>
                     </div>
 
                     <p class="tbg-panel-description">
-                        Have an invite from a friend? Enter the 6-character room code and room password to join the lobby.
+                        Have an invite from a friend? Enter the room name and room password to join their private lobby.
                     </p>
 
                     <form class="tbg-form" id="tbg-join-room-form" novalidate>
@@ -133,17 +133,16 @@ export class RoomActionsPanel {
                         </div>
 
                         <div class="tbg-field">
-                            <label class="tbg-label" for="tbg-join-code">Room Code</label>
+                            <label class="tbg-label" for="tbg-join-name">Room Name</label>
                             <div class="tbg-input-wrapper">
                                 <input
-                                    class="tbg-input tbg-input--code"
-                                    id="tbg-join-code"
-                                    name="roomCode"
+                                    class="tbg-input"
+                                    id="tbg-join-name"
+                                    name="roomName"
                                     type="text"
-                                    maxlength="8"
+                                    maxlength="36"
                                     autocomplete="off"
-                                    spellcheck="false"
-                                    placeholder="E.G. K9X4P2"
+                                    placeholder="Champions Arena"
                                     required
                                 />
                             </div>
@@ -172,7 +171,7 @@ export class RoomActionsPanel {
                             </div>
                         </div>
 
-                        <button type="submit" class="tbg-submit-btn tbg-submit-btn--secondary">
+                        <button type="submit" class="tbg-submit-btn tbg-submit-btn--secondary" id="tbg-join-submit-btn">
                             <span>Join Room</span>
                         </button>
                     </form>
@@ -184,7 +183,6 @@ export class RoomActionsPanel {
     public bindEvents(root: HTMLElement): void {
         const createForm = root.querySelector<HTMLFormElement>("#tbg-create-room-form");
         const joinForm = root.querySelector<HTMLFormElement>("#tbg-join-room-form");
-        const codeInput = root.querySelector<HTMLInputElement>("#tbg-join-code");
         const toggleButtons = root.querySelectorAll<HTMLButtonElement>("[data-toggle-password]");
 
         toggleButtons.forEach((btn) => {
@@ -201,24 +199,22 @@ export class RoomActionsPanel {
             });
         });
 
-        codeInput?.addEventListener("input", () => {
-            const caret = codeInput.selectionStart ?? codeInput.value.length;
-            codeInput.value = normalizeRoomCode(codeInput.value);
-            codeInput.setSelectionRange(caret, caret);
-        });
-
         createForm?.addEventListener("submit", (e) => {
             e.preventDefault();
-            this.handleCreateSubmit(root, createForm);
+            void this.handleCreateSubmit(root, createForm);
         });
 
         joinForm?.addEventListener("submit", (e) => {
             e.preventDefault();
-            this.handleJoinSubmit(root, joinForm);
+            void this.handleJoinSubmit(root, joinForm);
         });
     }
 
-    private handleCreateSubmit(root: HTMLElement, form: HTMLFormElement): void {
+    private async handleCreateSubmit(
+        root: HTMLElement,
+        form: HTMLFormElement
+    ): Promise<void> {
+        if (this.isBusy) return;
         this.setBannerError(root, "create", null);
 
         const formData = new FormData(form);
@@ -226,20 +222,20 @@ export class RoomActionsPanel {
         const password = String(formData.get("password") ?? "").trim();
         const rawMax = Number(formData.get("maxPlayers") ?? 4);
 
-        if (roomName.length > 36) {
+        if (roomName.length < 3 || roomName.length > 36) {
             this.setBannerError(
                 root,
                 "create",
-                "Room name must be 36 characters or fewer."
+                "Room name must be between 3 and 36 characters."
             );
             return;
         }
 
-        if (!password || password.length < 3) {
+        if (password.length < 3 || password.length > 32) {
             this.setBannerError(
                 root,
                 "create",
-                "Please set a room password (at least 3 characters) for your private room."
+                "Room password must be between 3 and 32 characters."
             );
             return;
         }
@@ -250,32 +246,36 @@ export class RoomActionsPanel {
             ? (rawMax as MaxPlayersOption)
             : 4;
 
-        this.onCreateRoom({
-            roomName: roomName || undefined,
-            password,
-            maxPlayers,
-        });
+        this.setSubmitting(root, "create", true);
+        try {
+            await this.onCreateRoom({
+                roomName,
+                password,
+                maxPlayers,
+            });
+        } catch (err) {
+            this.setBannerError(
+                root,
+                "create",
+                err instanceof Error ? err.message : "Unable to create room."
+            );
+            this.setSubmitting(root, "create", false);
+        }
     }
 
-    private handleJoinSubmit(root: HTMLElement, form: HTMLFormElement): void {
+    private async handleJoinSubmit(
+        root: HTMLElement,
+        form: HTMLFormElement
+    ): Promise<void> {
+        if (this.isBusy) return;
         this.setBannerError(root, "join", null);
 
         const formData = new FormData(form);
-        const rawCode = String(formData.get("roomCode") ?? "");
-        const roomCode = normalizeRoomCode(rawCode);
+        const roomName = String(formData.get("roomName") ?? "").trim();
         const password = String(formData.get("password") ?? "").trim();
 
-        if (!roomCode) {
-            this.setBannerError(root, "join", "Please enter a room code.");
-            return;
-        }
-
-        if (roomCode.length < 4 || roomCode.length > 8) {
-            this.setBannerError(
-                root,
-                "join",
-                "Room code must be between 4 and 8 alphanumeric characters."
-            );
+        if (!roomName) {
+            this.setBannerError(root, "join", "Please enter the room name.");
             return;
         }
 
@@ -288,10 +288,47 @@ export class RoomActionsPanel {
             return;
         }
 
-        this.onJoinRoom({
-            roomCode,
-            password,
-        });
+        this.setSubmitting(root, "join", true);
+        try {
+            await this.onJoinRoom({
+                roomName,
+                password,
+            });
+        } catch (err) {
+            this.setBannerError(
+                root,
+                "join",
+                err instanceof Error ? err.message : "Unable to join room."
+            );
+            this.setSubmitting(root, "join", false);
+        }
+    }
+
+    private setSubmitting(
+        root: HTMLElement,
+        target: "create" | "join",
+        loading: boolean
+    ): void {
+        this.isBusy = loading;
+
+        const createBtn = root.querySelector<HTMLButtonElement>("#tbg-create-submit-btn");
+        const joinBtn = root.querySelector<HTMLButtonElement>("#tbg-join-submit-btn");
+
+        if (createBtn) {
+            createBtn.disabled = loading;
+            createBtn.innerHTML =
+                loading && target === "create"
+                    ? `<span class="tbg-btn-spinner" aria-hidden="true"></span><span>Creating...</span>`
+                    : `<span>Create Room</span>`;
+        }
+
+        if (joinBtn) {
+            joinBtn.disabled = loading;
+            joinBtn.innerHTML =
+                loading && target === "join"
+                    ? `<span class="tbg-btn-spinner" aria-hidden="true"></span><span>Joining...</span>`
+                    : `<span>Join Room</span>`;
+        }
     }
 
     private setBannerError(

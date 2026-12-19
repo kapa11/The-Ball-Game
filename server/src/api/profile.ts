@@ -4,6 +4,11 @@ import { eq } from "drizzle-orm";
 import { db } from "../db/client.ts";
 import { players } from "../db/schema.ts";
 import { validateSession } from "../auth/neonAuth.ts";
+import {
+    extractPgErrorCode,
+    InvalidJsonError,
+    PayloadTooLargeError,
+} from "./profileErrors.ts";
 
 const ALLOWED_ORIGIN = "http://localhost:5173";
 
@@ -54,13 +59,17 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
         size += buffer.length;
 
         if (size > 10_000) {
-            throw new Error("Request body too large");
+            throw new PayloadTooLargeError();
         }
 
         chunks.push(buffer);
     }
 
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    try {
+        return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    } catch {
+        throw new InvalidJsonError();
+    }
 }
 
 export async function handleProfileRequest(
@@ -208,20 +217,53 @@ export async function handleProfileRequest(
         });
 
     } catch (error) {
-        // PostgreSQL unique constraint violation.
-        if (
-            typeof error === "object" &&
-            error !== null &&
-            "code" in error &&
-            error.code === "23505"
-        ) {
+        if (error instanceof PayloadTooLargeError) {
+            sendJson(res, 413, {
+                error: "Request body too large",
+            });
+            return;
+        }
+
+        if (error instanceof InvalidJsonError || error instanceof SyntaxError) {
+            sendJson(res, 400, {
+                error: "Invalid JSON in request body",
+            });
+            return;
+        }
+
+        // PostgreSQL unique constraint violation (top-level or wrapped in DrizzleQueryError.cause).
+        if (extractPgErrorCode(error) === "23505") {
             sendJson(res, 409, {
                 error: "Username is already taken",
             });
             return;
         }
 
-        console.error("Profile API error:", error);
+        const err = error as Error & {
+            code?: string;
+            cause?: Error & {
+                code?: string;
+                detail?: string;
+                syscall?: string;
+                errno?: number;
+            };
+        };
+
+        console.error("Profile API error:", {
+            name: err?.name ?? "UnknownError",
+            code: err?.code ?? null,
+            message: err instanceof Error ? err.message : String(error),
+            cause: err?.cause
+                ? {
+                      name: err.cause.name,
+                      code: err.cause.code ?? null,
+                      message: err.cause.message,
+                      detail: err.cause.detail ?? null,
+                      syscall: err.cause.syscall ?? null,
+                      errno: err.cause.errno ?? null,
+                  }
+                : null,
+        });
 
         sendJson(res, 500, {
             error: "Internal server error",

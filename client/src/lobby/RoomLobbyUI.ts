@@ -1,7 +1,11 @@
 import { auth } from "../auth/auth";
 import type { AuthenticatedUser } from "../auth/AuthUI";
-import type { ClientRoomSession } from "../rooms/mockRoomSession";
-import type { RoomPlayer, RoomSessionState, RoomTeam } from "../rooms/roomTypes";
+import type { SocketClient } from "../network/SocketClient";
+import type {
+    RoomPlayer,
+    RoomSessionState,
+    RoomTeam,
+} from "../rooms/roomTypes";
 
 function escapeHtml(value: string): string {
     return value
@@ -23,35 +27,72 @@ export class RoomLobbyUI {
     private readonly container: HTMLElement;
     private rootEl: HTMLElement | null = null;
     private readonly user: AuthenticatedUser;
-    private readonly session: ClientRoomSession;
-    private readonly onStartMatch: (state: RoomSessionState) => void;
-    private readonly onLeaveRoom: () => void;
+    private readonly socketClient: SocketClient;
+    private state: RoomSessionState;
+    private errorMessage: string | null = null;
+    private readonly onMatchStarting: (
+        state: RoomSessionState,
+        matchId: string
+    ) => void;
+    private readonly onLeaveMatch: () => void;
     private readonly onSignOut: () => void;
+    private isLeaving = false;
     private copyFeedbackTimeout: number | null = null;
+    private unsubRoomState: (() => void) | null = null;
+    private unsubMatchStarting: (() => void) | null = null;
 
     constructor(
         container: HTMLElement,
         user: AuthenticatedUser,
-        session: ClientRoomSession,
+        socketClient: SocketClient,
+        initialState: RoomSessionState,
         callbacks: {
-            onStartMatch: (state: RoomSessionState) => void;
-            onLeaveRoom: () => void;
+            onMatchStarting: (state: RoomSessionState, matchId: string) => void;
+            onLeaveMatch: () => void;
             onSignOut: () => void;
         }
     ) {
         this.container = container;
         this.user = user;
-        this.session = session;
-        this.onStartMatch = callbacks.onStartMatch;
-        this.onLeaveRoom = callbacks.onLeaveRoom;
+        this.socketClient = socketClient;
+        this.state = initialState;
+        this.onMatchStarting = callbacks.onMatchStarting;
+        this.onLeaveMatch = callbacks.onLeaveMatch;
         this.onSignOut = callbacks.onSignOut;
     }
 
     public mount(): void {
+        this.unsubRoomState = this.socketClient.onRoomState((nextState) => {
+            if (nextState.roomId !== this.state.roomId) {
+                return;
+            }
+            this.state = nextState;
+            this.errorMessage = null;
+            this.render();
+        });
+
+        this.unsubMatchStarting = this.socketClient.onMatchStarting(
+            ({ room, matchId }) => {
+                if (room.roomId !== this.state.roomId) {
+                    return;
+                }
+                this.state = room;
+                this.onMatchStarting(room, matchId);
+            }
+        );
+
         this.render();
     }
 
     public destroy(): void {
+        if (this.unsubRoomState) {
+            this.unsubRoomState();
+            this.unsubRoomState = null;
+        }
+        if (this.unsubMatchStarting) {
+            this.unsubMatchStarting();
+            this.unsubMatchStarting = null;
+        }
         if (this.copyFeedbackTimeout !== null) {
             window.clearTimeout(this.copyFeedbackTimeout);
             this.copyFeedbackTimeout = null;
@@ -62,17 +103,74 @@ export class RoomLobbyUI {
         }
     }
 
+    private getCurrentPlayerId(): string {
+        return this.socketClient.getPlayerId() ?? this.user.playerId;
+    }
+
+    private getStartEligibility(
+        state: RoomSessionState,
+        isHost: boolean
+    ): { allowed: boolean; reason?: string } {
+        if (!isHost) {
+            return {
+                allowed: false,
+                reason: "Waiting for the room host to start the match.",
+            };
+        }
+
+        if (state.status !== "LOBBY") {
+            return {
+                allowed: false,
+                reason: "Match is already in progress.",
+            };
+        }
+
+        if (state.players.length < 2) {
+            return {
+                allowed: false,
+                reason: "At least 2 players are required to start the match.",
+            };
+        }
+
+        if (state.players.some((p) => !p.connected)) {
+            return {
+                allowed: false,
+                reason: "Waiting for disconnected players to reconnect.",
+            };
+        }
+
+        if (state.players.some((p) => !p.isReady)) {
+            return {
+                allowed: false,
+                reason: "All players in the lobby must mark themselves Ready before kickoff.",
+            };
+        }
+
+        const redCount = state.players.filter((p) => p.team === "RED").length;
+        const blueCount = state.players.filter((p) => p.team === "BLUE").length;
+        if (redCount < 1 || blueCount < 1) {
+            return {
+                allowed: false,
+                reason: "Both Red and Blue squads must have at least one player.",
+            };
+        }
+
+        return { allowed: true };
+    }
+
     private render(): void {
         if (this.rootEl) {
             this.rootEl.remove();
         }
 
-        const state = this.session.getState();
-        const currentUserId = this.session.getCurrentUserId();
-        const isHost = this.session.isCurrentUserHost();
-        const startCheck = this.session.canStartMatch();
+        const state = this.state;
+        const currentPlayerId = this.getCurrentPlayerId();
+        const isHost = state.hostPlayerId === currentPlayerId;
+        const startCheck = this.getStartEligibility(state, isHost);
 
-        const currentPlayer = state.players.find((p) => p.id === currentUserId);
+        const currentPlayer = state.players.find(
+            (p) => p.playerId === currentPlayerId
+        );
         const redPlayers = state.players.filter((p) => p.team === "RED");
         const bluePlayers = state.players.filter((p) => p.team === "BLUE");
         const maxPerTeam = state.maxPlayers / 2;
@@ -156,28 +254,37 @@ export class RoomLobbyUI {
 
                         <div class="tbg-room-code-box">
                             <div class="tbg-room-code-meta">
-                                <span class="tbg-room-code-label">Room Code</span>
-                                <strong class="tbg-room-code-value" id="tbg-room-code-value">${escapeHtml(state.code)}</strong>
+                                <span class="tbg-room-code-label">Room Name</span>
+                                <strong class="tbg-room-code-value" id="tbg-room-name-value">${escapeHtml(state.name)}</strong>
                             </div>
                             <button
                                 type="button"
                                 class="tbg-copy-code-btn"
-                                id="tbg-copy-code-btn"
-                                aria-label="Copy room code"
+                                id="tbg-copy-name-btn"
+                                aria-label="Copy room name"
                             >
                                 <svg class="tbg-copy-icon" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
                                     <path d="M7 3.5A1.5 1.5 0 018.5 2h3.879a1.5 1.5 0 011.06.44l3.122 3.12A1.5 1.5 0 0117 6.622V12.5a1.5 1.5 0 01-1.5 1.5h-1v-3.379a3 3 0 00-.879-2.121L10.5 5.379A3 3 0 008.379 4.5H7v-1z" />
                                     <path d="M4.5 6A1.5 1.5 0 003 7.5v9A1.5 1.5 0 004.5 18h7a1.5 1.5 0 001.5-1.5v-5.879a1.5 1.5 0 00-.44-1.06L9.44 6.439A1.5 1.5 0 008.378 6H4.5z" />
                                 </svg>
-                                <span id="tbg-copy-code-label">Copy Code</span>
+                                <span id="tbg-copy-name-label">Copy Name</span>
                             </button>
                         </div>
                     </section>
 
+                    <div class="tbg-error-banner" id="tbg-lobby-error" role="alert" ${
+                        this.errorMessage ? "" : "hidden"
+                    }>
+                        <svg class="tbg-error-icon" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                            <path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-8-5a.75.75 0 01.75.75v4.5a.75.75 0 01-1.5 0v-4.5A.75.75 0 0110 5zm0 10a1 1 0 100-2 1 1 0 000 2z" clip-rule="evenodd" />
+                        </svg>
+                        <span id="tbg-lobby-error-text">${escapeHtml(this.errorMessage ?? "")}</span>
+                    </div>
+
                     <!-- Teams Grid (RED vs BLUE) -->
                     <section class="tbg-teams-grid">
-                        ${this.renderTeamColumn("RED", "Red Squad", redPlayers, maxPerTeam, currentUserId)}
-                        ${this.renderTeamColumn("BLUE", "Blue Squad", bluePlayers, maxPerTeam, currentUserId)}
+                        ${this.renderTeamColumn("RED", "Red Squad", redPlayers, maxPerTeam, currentPlayerId)}
+                        ${this.renderTeamColumn("BLUE", "Blue Squad", bluePlayers, maxPerTeam, currentPlayerId)}
                     </section>
 
                     <!-- Lobby Controls Footer -->
@@ -186,9 +293,9 @@ export class RoomLobbyUI {
                             <button
                                 type="button"
                                 class="tbg-btn-outline tbg-btn-outline--danger"
-                                id="tbg-leave-room-btn"
+                                id="tbg-leave-match-btn"
                             >
-                                Leave Room
+                                Leave Match
                             </button>
                             <span class="tbg-lobby-status-hint">
                                 ${escapeHtml(
@@ -243,7 +350,7 @@ export class RoomLobbyUI {
         this.container.appendChild(screen);
         this.rootEl = screen;
 
-        this.bindEvents(screen, state);
+        this.bindEvents(screen, state, currentPlayer);
     }
 
     private renderTeamColumn(
@@ -251,16 +358,27 @@ export class RoomLobbyUI {
         title: string,
         players: RoomPlayer[],
         maxPerTeam: number,
-        currentUserId: string
+        currentPlayerId: string
     ): string {
-        const isCurrentTeam = players.some((p) => p.id === currentUserId);
+        const isCurrentTeam = players.some((p) => p.playerId === currentPlayerId);
         const isFull = players.length >= maxPerTeam;
         const emptySlotsCount = Math.max(0, maxPerTeam - players.length);
 
         const playerRows = players
             .map((player) => {
-                const isMe = player.id === currentUserId;
+                const isMe = player.playerId === currentPlayerId;
                 const handle = player.username ? `@${player.username}` : "";
+                const statusLabel = !player.connected
+                    ? "Reconnecting..."
+                    : player.isReady
+                      ? "Ready"
+                      : "Not Ready";
+                const statusClass = !player.connected
+                    ? "tbg-ready-pill--unready"
+                    : player.isReady
+                      ? "tbg-ready-pill--ready"
+                      : "tbg-ready-pill--unready";
+
                 return `
                     <li class="tbg-player-slot tbg-player-slot--occupied ${
                         isMe ? "tbg-player-slot--me" : ""
@@ -269,7 +387,7 @@ export class RoomLobbyUI {
                             <span class="tbg-player-team-dot tbg-player-team-dot--${team.toLowerCase()}"></span>
                             <div class="tbg-player-names">
                                 <div class="tbg-player-name-row">
-                                    <span class="tbg-player-name">${escapeHtml(player.name)}</span>
+                                    <span class="tbg-player-name">${escapeHtml(player.displayName)}</span>
                                     ${
                                         isMe
                                             ? '<span class="tbg-role-tag tbg-role-tag--you">You</span>'
@@ -289,12 +407,8 @@ export class RoomLobbyUI {
                             </div>
                         </div>
 
-                        <span class="tbg-ready-pill ${
-                            player.isReady
-                                ? "tbg-ready-pill--ready"
-                                : "tbg-ready-pill--unready"
-                        }">
-                            ${player.isReady ? "Ready" : "Not Ready"}
+                        <span class="tbg-ready-pill ${statusClass}">
+                            ${statusLabel}
                         </span>
                     </li>
                 `;
@@ -346,10 +460,24 @@ export class RoomLobbyUI {
         `;
     }
 
-    private bindEvents(screen: HTMLElement, state: RoomSessionState): void {
-        const copyBtn = screen.querySelector<HTMLButtonElement>("#tbg-copy-code-btn");
-        const copyLabel = screen.querySelector<HTMLElement>("#tbg-copy-code-label");
-        const leaveBtn = screen.querySelector<HTMLButtonElement>("#tbg-leave-room-btn");
+    private showLobbyError(message: string): void {
+        this.errorMessage = message;
+        if (!this.rootEl) return;
+        const banner = this.rootEl.querySelector<HTMLElement>("#tbg-lobby-error");
+        const text = this.rootEl.querySelector<HTMLElement>("#tbg-lobby-error-text");
+        if (!banner || !text) return;
+        text.textContent = message;
+        banner.hidden = false;
+    }
+
+    private bindEvents(
+        screen: HTMLElement,
+        state: RoomSessionState,
+        currentPlayer: RoomPlayer | undefined
+    ): void {
+        const copyBtn = screen.querySelector<HTMLButtonElement>("#tbg-copy-name-btn");
+        const copyLabel = screen.querySelector<HTMLElement>("#tbg-copy-name-label");
+        const leaveBtn = screen.querySelector<HTMLButtonElement>("#tbg-leave-match-btn");
         const readyBtn = screen.querySelector<HTMLButtonElement>("#tbg-toggle-ready-btn");
         const startBtn = screen.querySelector<HTMLButtonElement>("#tbg-start-match-btn");
         const signOutBtn = screen.querySelector<HTMLButtonElement>("#tbg-lobby-signout");
@@ -357,7 +485,7 @@ export class RoomLobbyUI {
 
         copyBtn?.addEventListener("click", async () => {
             try {
-                await navigator.clipboard.writeText(state.code);
+                await navigator.clipboard.writeText(state.name);
                 if (copyLabel) {
                     copyLabel.textContent = "Copied!";
                 }
@@ -368,46 +496,93 @@ export class RoomLobbyUI {
                 }
                 this.copyFeedbackTimeout = window.setTimeout(() => {
                     if (copyLabel) {
-                        copyLabel.textContent = "Copy Code";
+                        copyLabel.textContent = "Copy Name";
                     }
                     copyBtn.classList.remove("tbg-copy-code-btn--copied");
                 }, 1800);
             } catch {
-                // Fallback if clipboard API is blocked
                 if (copyLabel) {
-                    copyLabel.textContent = state.code;
+                    copyLabel.textContent = state.name;
                 }
             }
         });
 
         teamSwitchBtns.forEach((btn) => {
-            btn.addEventListener("click", () => {
+            btn.addEventListener("click", async () => {
                 const targetTeam = btn.getAttribute("data-switch-team") as RoomTeam | null;
                 if (!targetTeam) return;
-                this.session.switchTeam(targetTeam);
-                this.render();
+                btn.disabled = true;
+                try {
+                    const updated = await this.socketClient.switchTeam(targetTeam);
+                    this.state = updated;
+                    this.errorMessage = null;
+                    this.render();
+                } catch (err) {
+                    this.showLobbyError(
+                        err instanceof Error ? err.message : "Unable to switch teams."
+                    );
+                    btn.disabled = false;
+                }
             });
         });
 
-        readyBtn?.addEventListener("click", () => {
-            this.session.toggleReady();
-            this.render();
+        readyBtn?.addEventListener("click", async () => {
+            const nextReady = !(currentPlayer?.isReady ?? false);
+            readyBtn.disabled = true;
+            try {
+                const updated = await this.socketClient.setReady(nextReady);
+                this.state = updated;
+                this.errorMessage = null;
+                this.render();
+            } catch (err) {
+                this.showLobbyError(
+                    err instanceof Error ? err.message : "Unable to update ready status."
+                );
+                readyBtn.disabled = false;
+            }
         });
 
-        startBtn?.addEventListener("click", () => {
-            const check = this.session.canStartMatch();
-            if (!check.allowed) return;
-            this.onStartMatch(this.session.getState());
+        startBtn?.addEventListener("click", async () => {
+            startBtn.disabled = true;
+            try {
+                await this.socketClient.startMatch();
+            } catch (err) {
+                this.showLobbyError(
+                    err instanceof Error ? err.message : "Unable to start match."
+                );
+                startBtn.disabled = false;
+            }
         });
 
-        leaveBtn?.addEventListener("click", () => {
-            this.onLeaveRoom();
+        leaveBtn?.addEventListener("click", async () => {
+            if (this.isLeaving) return;
+            this.isLeaving = true;
+            leaveBtn.disabled = true;
+            leaveBtn.textContent = "Leaving...";
+
+            try {
+                await this.socketClient.leaveRoom();
+                this.onLeaveMatch();
+            } catch (err) {
+                this.isLeaving = false;
+                leaveBtn.disabled = false;
+                leaveBtn.textContent = "Leave Match";
+                this.showLobbyError(
+                    err instanceof Error
+                        ? err.message
+                        : "Unable to leave match. Please try again."
+                );
+            }
         });
 
         signOutBtn?.addEventListener("click", async () => {
+            if (this.isLeaving) return;
+            this.isLeaving = true;
             signOutBtn.disabled = true;
             signOutBtn.textContent = "Signing out...";
             try {
+                await this.socketClient.leaveRoom(3_000).catch(() => {});
+                this.socketClient.disconnect();
                 await auth.signOut();
             } finally {
                 this.onSignOut();

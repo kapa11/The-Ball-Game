@@ -1,17 +1,138 @@
 import { Server } from "socket.io";
-import type { PlayerInput, ClientMessage, ServerMessage } from "../../shared/protocol.ts";
-import { Game } from "../../shared/game/Game.ts";
-import type { PlayerInputs, Team } from "../../shared/game/game/PlayerData.ts";
+import { eq } from "drizzle-orm";
+import type {
+    ClientMessage,
+    MatchAbandonedPayload,
+    MatchJoinedPayload,
+    RoomActionAck,
+    RoomMatchStartingPayload,
+    SimpleActionAck,
+} from "../../shared/protocol.ts";
 import { createServer } from "node:http";
 import { handleProfileRequest } from "./api/profile.ts";
+import { validateSession } from "./auth/neonAuth.ts";
+import { db } from "./db/client.ts";
+import { players as playersTable } from "./db/schema.ts";
+import {
+    MatchManager,
+    type AuthenticatedPlayerIdentity,
+} from "./match/MatchManager.ts";
+import { RoomManager } from "./room/RoomManager.ts";
+
+interface SocketData {
+    player?: AuthenticatedPlayerIdentity;
+}
 
 const httpServer = createServer((req, res) => {
     void handleProfileRequest(req, res);
 });
 
-const io = new Server(httpServer, {
+const io = new Server<
+    Record<string, (...args: never[]) => void>,
+    Record<string, (...args: unknown[]) => void>,
+    Record<string, (...args: unknown[]) => void>,
+    SocketData
+>(httpServer, {
     cors: {
         origin: "http://localhost:5173"
+    }
+});
+
+function extractSocketToken(
+    auth: Record<string, unknown> | undefined,
+    authorizationHeader: string | undefined
+): string | null {
+    if (typeof auth?.token === "string") {
+        const trimmed = auth.token.trim();
+        if (trimmed.length > 0) {
+            return trimmed;
+        }
+    }
+
+    if (typeof authorizationHeader === "string" && authorizationHeader.startsWith("Bearer ")) {
+        const trimmed = authorizationHeader.slice(7).trim();
+        if (trimmed.length > 0) {
+            return trimmed;
+        }
+    }
+
+    return null;
+}
+
+io.use(async (socket, next) => {
+    try {
+        const token = extractSocketToken(
+            socket.handshake.auth as Record<string, unknown> | undefined,
+            socket.handshake.headers.authorization
+        );
+
+        if (!token) {
+            next(new Error("Authentication required"));
+            return;
+        }
+
+        const authenticatedUser = await validateSession(
+            token,
+            socket.handshake.headers.origin ?? ""
+        );
+
+        if (!authenticatedUser) {
+            next(new Error("Invalid or expired session"));
+            return;
+        }
+
+        const [profile] = await db
+            .select({
+                id: playersTable.id,
+                userId: playersTable.userId,
+                username: playersTable.username,
+                displayName: playersTable.displayName,
+            })
+            .from(playersTable)
+            .where(eq(playersTable.userId, authenticatedUser.id))
+            .limit(1);
+
+        if (!profile) {
+            next(new Error("Player profile not found"));
+            return;
+        }
+
+        socket.data.player = {
+            playerId: profile.id,
+            userId: profile.userId,
+            username: profile.username,
+            displayName: profile.displayName,
+        };
+
+        next();
+    } catch (error) {
+        const err = error as Error & {
+            code?: string;
+            cause?: Error & {
+                code?: string;
+                detail?: string;
+                syscall?: string;
+                errno?: number;
+            };
+        };
+
+        console.error("Socket.IO authentication error:", {
+            name: err?.name ?? "UnknownError",
+            code: err?.code ?? null,
+            message: err instanceof Error ? err.message : String(error),
+            cause: err?.cause
+                ? {
+                      name: err.cause.name,
+                      code: err.cause.code ?? null,
+                      message: err.cause.message,
+                      detail: err.cause.detail ?? null,
+                      syscall: err.cause.syscall ?? null,
+                      errno: err.cause.errno ?? null,
+                  }
+                : null,
+            stack: err?.stack ?? null,
+        });
+        next(new Error("Authentication failed"));
     }
 });
 
@@ -24,113 +145,451 @@ httpServer.listen(PORT, () => {
 const TICK_RATE = 60;
 const BROADCAST_INTERVAL = 50;
 
-let lastBroadcastTime = 0;
+const activeSocketsByPlayerId = new Map<string, string>();
 
-setInterval(() => {
-    const dt = 1 / TICK_RATE;
+function roomChannel(roomId: string): string {
+    return `room:${roomId}`;
+}
 
-    // Advance the authoritative simulation.
-    const snapshot = game.update(dt, inputs);
+const roomManager = new RoomManager({
+    hooks: {
+        onRoomUpdated: (room) => {
+            io.to(roomChannel(room.roomId)).emit("room:state", room);
+        },
+        onRoomDeleted: (roomId) => {
+            console.log(`Room deleted: ${roomId}`);
+            io.in(roomChannel(roomId)).socketsLeave(roomChannel(roomId));
+        },
+    },
+});
 
-    // Broadcast snapshots at approximately 20 Hz.
-    const now = Date.now();
+const matchManager = new MatchManager({
+    tickRate: TICK_RATE,
+    broadcastIntervalMs: BROADCAST_INTERVAL,
+    hooks: {
+        onMatchCreated: (summary) => {
+            console.log(`Match created: ${summary.matchId} (${summary.status})`);
+        },
+        onPlayerJoined: (matchId, participant) => {
+            console.log(
+                `Player ${participant.playerId} (${participant.username}) joined match ${matchId} on team ${participant.team}`
+            );
+            io.to(matchId).emit("playerJoined", {
+                matchId,
+                playerId: participant.playerId,
+                team: participant.team,
+            });
+        },
+        onPlayerLeft: (matchId, participant) => {
+            console.log(
+                `Player ${participant.playerId} left match ${matchId}`
+            );
+            io.to(matchId).emit("playerLeft", {
+                matchId,
+                playerId: participant.playerId,
+            });
+        },
+        onMatchStarted: (summary) => {
+            console.log(
+                `Match started: ${summary.matchId} (${summary.players.length} players)`
+            );
+            io.to(summary.matchId).emit("matchStarted", summary);
+        },
+        onMatchSnapshot: (matchId, snapshot) => {
+            io.to(matchId).emit("message", {
+                type: "state",
+                snapshot,
+            });
+        },
+        onMatchCompleted: (summary) => {
+            console.log(
+                `Match completed: ${summary.matchId} (RED ${summary.redScore} - BLUE ${summary.blueScore})`
+            );
+            io.to(summary.matchId).emit("matchCompleted", summary);
+            io.in(summary.matchId).socketsLeave(summary.matchId);
+            roomManager.handleMatchEnded(summary.matchId);
+        },
+        onMatchAbandoned: (summary, reason) => {
+            console.log(
+                `Match abandoned: ${summary.matchId} (${reason})`
+            );
+            const payload: MatchAbandonedPayload = {
+                ...summary,
+                reason,
+            };
+            io.to(summary.matchId).emit("matchAbandoned", payload);
+            io.in(summary.matchId).socketsLeave(summary.matchId);
+            roomManager.handleMatchEnded(summary.matchId);
+        },
+    },
+});
 
-    if (now - lastBroadcastTime >= BROADCAST_INTERVAL) {
-        io.emit("message", {
-            type: "state",
-            snapshot
-        });
-
-        lastBroadcastTime = now;
+function safeAck<T>(ack: unknown, response: T): void {
+    if (typeof ack === "function") {
+        (ack as (res: T) => void)(response);
     }
-}, 1000 / TICK_RATE);
+}
 
-type PlayerData = {
-    input: PlayerInput;
-};
+io.on("connection", async (socket) => {
+    const authenticatedPlayer = socket.data.player;
 
-const players = new Map<string, PlayerData>();
-const game = new Game();
-const inputs: PlayerInputs = new Map<string, PlayerInput>();
+    if (!authenticatedPlayer) {
+        socket.disconnect(true);
+        return;
+    }
 
-io.on("connection", (socket) => {
-    console.log("Client connected:", socket.id);
+    const playerId = authenticatedPlayer.playerId;
 
-    const playerId = socket.id;
-    const team: Team = players.size % 2 === 0 ? "RED" : "BLUE";
-
-    game.addPlayer(playerId, team);
-
-    inputs.set(playerId, {
-        up: false,
-        down: false,
-        left: false,
-        right: false,
-        kick: false
+    console.log("Client connected:", {
+        socketId: socket.id,
+        playerId,
+        username: authenticatedPlayer.username,
     });
 
-    console.log(`Player joined: ${playerId}`);
+    const previousSocketId = activeSocketsByPlayerId.get(playerId);
+    activeSocketsByPlayerId.set(playerId, socket.id);
 
-    players.set(playerId, {
-        input: {
-            up: false,
-            down: false,
-            left: false,
-            right: false,
-            kick: false
+    if (previousSocketId && previousSocketId !== socket.id) {
+        io.sockets.sockets.get(previousSocketId)?.disconnect(true);
+    }
+
+    socket.on("room:create", async (payload: unknown, ack?: unknown) => {
+        if (activeSocketsByPlayerId.get(playerId) !== socket.id) {
+            safeAck<RoomActionAck>(ack, { ok: false, error: "Stale connection" });
+            return;
+        }
+
+        if (typeof payload !== "object" || payload === null) {
+            safeAck<RoomActionAck>(ack, { ok: false, error: "Invalid room payload" });
+            return;
+        }
+
+        const data = payload as Record<string, unknown>;
+
+        try {
+            const room = roomManager.createRoom(authenticatedPlayer, {
+                roomName: typeof data.roomName === "string" ? data.roomName : "",
+                password: typeof data.password === "string" ? data.password : "",
+                maxPlayers:
+                    typeof data.maxPlayers === "number" ? data.maxPlayers : Number(data.maxPlayers),
+            });
+
+            await socket.join(roomChannel(room.roomId));
+
+            if (!socket.connected || activeSocketsByPlayerId.get(playerId) !== socket.id) {
+                return;
+            }
+
+            console.log(
+                `Room created: "${room.name}" (${room.roomId}) by ${authenticatedPlayer.username}`
+            );
+
+            safeAck<RoomActionAck>(ack, { ok: true, room });
+        } catch (error) {
+            safeAck<RoomActionAck>(ack, {
+                ok: false,
+                error:
+                    error instanceof Error ? error.message : "Unable to create room",
+            });
         }
     });
-    console.log(`Total connected players: ${players.size}`);
 
-    io.emit("playerJoined", {
-        playerId
+    socket.on("room:join", async (payload: unknown, ack?: unknown) => {
+        if (activeSocketsByPlayerId.get(playerId) !== socket.id) {
+            safeAck<RoomActionAck>(ack, { ok: false, error: "Stale connection" });
+            return;
+        }
+
+        if (typeof payload !== "object" || payload === null) {
+            safeAck<RoomActionAck>(ack, { ok: false, error: "Invalid join payload" });
+            return;
+        }
+
+        const data = payload as Record<string, unknown>;
+
+        try {
+            const room = roomManager.joinRoom(authenticatedPlayer, {
+                roomName: typeof data.roomName === "string" ? data.roomName : "",
+                password: typeof data.password === "string" ? data.password : "",
+            });
+
+            await socket.join(roomChannel(room.roomId));
+
+            if (!socket.connected || activeSocketsByPlayerId.get(playerId) !== socket.id) {
+                return;
+            }
+
+            console.log(
+                `Player ${authenticatedPlayer.username} joined room "${room.name}" (${room.roomId})`
+            );
+
+            safeAck<RoomActionAck>(ack, { ok: true, room });
+        } catch (error) {
+            safeAck<RoomActionAck>(ack, {
+                ok: false,
+                error:
+                    error instanceof Error ? error.message : "Unable to join room",
+            });
+        }
     });
 
-    socket.emit("message", {
-        type: "welcome",
-        playerId
+    socket.on("room:leave", async (ack?: unknown) => {
+        if (activeSocketsByPlayerId.get(playerId) !== socket.id) {
+            safeAck<SimpleActionAck>(ack, { ok: false, error: "Stale connection" });
+            return;
+        }
+
+        const currentRoom = roomManager.getPlayerRoom(playerId);
+        const activeMatchId = matchManager.getPlayerMatchId(playerId);
+
+        // Leave Socket.IO rooms BEFORE broadcasting departure updates so only
+        // remaining participants receive the updated room/match state.
+        if (currentRoom) {
+            await socket.leave(roomChannel(currentRoom.roomId));
+        }
+
+        if (activeMatchId) {
+            await socket.leave(activeMatchId);
+        }
+
+        if (activeSocketsByPlayerId.get(playerId) !== socket.id) {
+            safeAck<SimpleActionAck>(ack, { ok: false, error: "Stale connection" });
+            return;
+        }
+
+        if (currentRoom) {
+            roomManager.leaveRoom(playerId);
+        }
+
+        if (activeMatchId) {
+            matchManager.removePlayer(playerId);
+        }
+
+        safeAck<SimpleActionAck>(ack, { ok: true });
+    });
+
+    socket.on("room:ready", (payload: unknown, ack?: unknown) => {
+        if (activeSocketsByPlayerId.get(playerId) !== socket.id) {
+            safeAck<RoomActionAck>(ack, { ok: false, error: "Stale connection" });
+            return;
+        }
+
+        const isReady =
+            typeof payload === "object" && payload !== null && "isReady" in payload
+                ? (payload as { isReady: unknown }).isReady === true
+                : false;
+
+        try {
+            const room = roomManager.setReady(playerId, isReady);
+            safeAck<RoomActionAck>(ack, { ok: true, room });
+        } catch (error) {
+            safeAck<RoomActionAck>(ack, {
+                ok: false,
+                error:
+                    error instanceof Error
+                        ? error.message
+                        : "Unable to update ready status",
+            });
+        }
+    });
+
+    socket.on("room:switchTeam", (payload: unknown, ack?: unknown) => {
+        if (activeSocketsByPlayerId.get(playerId) !== socket.id) {
+            safeAck<RoomActionAck>(ack, { ok: false, error: "Stale connection" });
+            return;
+        }
+
+        const team =
+            typeof payload === "object" && payload !== null && "team" in payload
+                ? (payload as { team: unknown }).team
+                : null;
+
+        if (team !== "RED" && team !== "BLUE") {
+            safeAck<RoomActionAck>(ack, { ok: false, error: "Invalid team" });
+            return;
+        }
+
+        try {
+            const room = roomManager.switchTeam(playerId, team);
+            safeAck<RoomActionAck>(ack, { ok: true, room });
+        } catch (error) {
+            safeAck<RoomActionAck>(ack, {
+                ok: false,
+                error:
+                    error instanceof Error
+                        ? error.message
+                        : "Unable to switch team",
+            });
+        }
+    });
+
+    socket.on("room:startMatch", async (ack?: unknown) => {
+        if (activeSocketsByPlayerId.get(playerId) !== socket.id) {
+            safeAck<SimpleActionAck>(ack, { ok: false, error: "Stale connection" });
+            return;
+        }
+
+        let createdMatchId: string | null = null;
+
+        try {
+            const prepared = roomManager.prepareMatchStart(playerId);
+            const createdMatch = matchManager.createMatch();
+            createdMatchId = createdMatch.matchId;
+
+            for (const participant of prepared.participants) {
+                matchManager.addPlayer(
+                    createdMatch.matchId,
+                    participant,
+                    participant.team
+                );
+            }
+
+            const updatedRoom = roomManager.markMatchStarted(
+                prepared.roomId,
+                createdMatch.matchId
+            );
+
+            // Ensure every connected room participant joins the Socket.IO match room
+            // before broadcasting room:matchStarting and matchStarted.
+            for (const participant of prepared.participants) {
+                const memberSocketId = activeSocketsByPlayerId.get(
+                    participant.playerId
+                );
+                if (!memberSocketId) continue;
+
+                const memberSocket = io.sockets.sockets.get(memberSocketId);
+                if (!memberSocket) continue;
+
+                await memberSocket.join(createdMatch.matchId);
+
+                const matchSummary = matchManager.getMatchSummary(
+                    createdMatch.matchId
+                );
+                if (matchSummary) {
+                    const joinedPayload: MatchJoinedPayload = {
+                        matchId: createdMatch.matchId,
+                        status: matchSummary.status,
+                        team: participant.team,
+                        players: matchSummary.players,
+                    };
+                    memberSocket.emit("matchJoined", joinedPayload);
+                }
+            }
+
+            const startingPayload: RoomMatchStartingPayload = {
+                room: updatedRoom,
+                matchId: createdMatch.matchId,
+            };
+            io.to(roomChannel(prepared.roomId)).emit(
+                "room:matchStarting",
+                startingPayload
+            );
+
+            matchManager.startMatch(createdMatch.matchId);
+            safeAck<SimpleActionAck>(ack, { ok: true });
+        } catch (error) {
+            if (createdMatchId) {
+                matchManager.abandonMatch(
+                    createdMatchId,
+                    "Match initialization failed"
+                );
+                matchManager.releaseFinishedMatch(createdMatchId);
+            }
+
+            safeAck<SimpleActionAck>(ack, {
+                ok: false,
+                error:
+                    error instanceof Error
+                        ? error.message
+                        : "Unable to start match",
+            });
+        }
     });
 
     socket.on("message", (message: ClientMessage) => {
-        if (message?.type !== "input") {
+        if (activeSocketsByPlayerId.get(playerId) !== socket.id) {
             return;
         }
 
-        const player = players.get(playerId);
-
-        if (!player) {
+        if (
+            typeof message !== "object" ||
+            message === null ||
+            message.type !== "input"
+        ) {
             return;
         }
 
-        player.input = {
+        matchManager.updatePlayerInput(playerId, {
             up: message.up === true,
             down: message.down === true,
             left: message.left === true,
             right: message.right === true,
-            kick: message.kick === true
-        };
-
-        inputs.set(playerId, player.input);
-
-        if (message.up || message.down || message.left || message.right || message.kick) {
-            console.log("Input received:", playerId, player.input);
-        }
-    });
-
-
-    socket.on("disconnect", (reason) => {
-    
-        console.log(`Player disconnected: ${playerId}`);
-        console.log(`Reason: ${reason}`);
-
-        players.delete(playerId);
-        game.players.delete(playerId);
-        inputs.delete(playerId);
-
-        console.log(`Total connected players: ${players.size}`);
-
-        io.emit("playerLeft", {
-            playerId
+            kick: message.kick === true,
         });
     });
+
+    socket.on("disconnect", (reason) => {
+        console.log(`Socket disconnected: ${socket.id} (playerId: ${playerId})`);
+        console.log(`Reason: ${reason}`);
+
+        if (activeSocketsByPlayerId.get(playerId) !== socket.id) {
+            return;
+        }
+
+        activeSocketsByPlayerId.delete(playerId);
+        roomManager.handlePlayerDisconnect(playerId);
+        matchManager.removePlayer(playerId);
+    });
+
+    // Always greet the authenticated client with their stable database player ID.
+    socket.emit("message", {
+        type: "welcome",
+        playerId,
+    });
+
+    // Restore room / active match membership if reconnecting within the grace window.
+    const restoredRoom = roomManager.handlePlayerReconnect(authenticatedPlayer);
+    if (restoredRoom) {
+        await socket.join(roomChannel(restoredRoom.roomId));
+
+        if (!socket.connected || activeSocketsByPlayerId.get(playerId) !== socket.id) {
+            return;
+        }
+
+        socket.emit("room:state", restoredRoom);
+
+        if (restoredRoom.status === "IN_MATCH" && restoredRoom.matchId) {
+            try {
+                const { match, participant } = matchManager.addPlayer(
+                    restoredRoom.matchId,
+                    authenticatedPlayer
+                );
+
+                await socket.join(match.matchId);
+
+                if (!socket.connected || activeSocketsByPlayerId.get(playerId) !== socket.id) {
+                    return;
+                }
+
+                const joinedPayload: MatchJoinedPayload = {
+                    matchId: match.matchId,
+                    status: match.status,
+                    team: participant.team,
+                    players: match.players,
+                };
+                socket.emit("matchJoined", joinedPayload);
+
+                const startingPayload: RoomMatchStartingPayload = {
+                    room: restoredRoom,
+                    matchId: match.matchId,
+                };
+                socket.emit("room:matchStarting", startingPayload);
+            } catch (error) {
+                console.error(
+                    "Failed to reattach player to active match:",
+                    error instanceof Error ? error.message : String(error)
+                );
+            }
+        }
+    }
 });
