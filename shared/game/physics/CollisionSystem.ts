@@ -55,30 +55,34 @@ export class CollisionSystem {
             bodyB.velocity = bodyB.velocity.add(impulse.scale(1 / bodyB.mass));
     }
 
-    static resolveBallBoundaryCollision(ball: Ball, boundary: Boundary, restitution: number): void {
+    static resolveBodyBoundaryCollision(body: PhysicsBody, boundary: Boundary, restitution: number): void {
         for (const shape of boundary.shapes) {
 
             let collision: Collision | null = null;
 
             if (shape instanceof LineSegment) {
-                collision = this.checkLineSegmentCollision(ball, shape);
+                collision = this.checkLineSegmentCollision(body, shape);
             }
 
             if (collision !== null) {
-                this.resolveBallCollision(ball, collision, restitution);
+                this.resolveBoundaryCollision(body, collision, restitution);
             }
         }
     }
 
-    private static checkLineSegmentCollision(ball: Ball, segment: LineSegment): Collision | null {
+    static resolveBallBoundaryCollision(ball: Ball, boundary: Boundary, restitution: number): void {
+        this.resolveBodyBoundaryCollision(ball, boundary, restitution);
+    }
 
-        const closestPoint = closestPointOnLineSegment(ball.physicsPosition,segment);
+    private static checkLineSegmentCollision(body: PhysicsBody, segment: LineSegment): Collision | null {
 
-        const distanceVector = ball.physicsPosition.sub(closestPoint);
+        const closestPoint = closestPointOnLineSegment(body.physicsPosition, segment);
+
+        const distanceVector = body.physicsPosition.sub(closestPoint);
 
         const distanceSquared = distanceVector.lengthSq();
 
-        if (distanceSquared > Ball.BALL_RADIUS * Ball.BALL_RADIUS) {
+        if (distanceSquared > body.radius * body.radius) {
             return null;
         }
 
@@ -90,21 +94,21 @@ export class CollisionSystem {
 
         const normal = distanceVector.normalize();
 
-        const penetration = Ball.BALL_RADIUS - distance;
+        const penetration = body.radius - distance;
 
         return new Collision(segment, closestPoint, normal, penetration);
     }
 
-    private static resolveBallCollision(ball: Ball, collision: Collision, restitution: number): void {
+    private static resolveBoundaryCollision(body: PhysicsBody, collision: Collision, restitution: number): void {
 
         // De-penetration
-        ball.physicsPosition = ball.physicsPosition.add(collision.normal.scale(collision.penetration));
+        body.physicsPosition = body.physicsPosition.add(collision.normal.scale(collision.penetration));
 
         // Collision response
-        const velocityAlongNormal = ball.velocity.dot(collision.normal);
+        const velocityAlongNormal = body.velocity.dot(collision.normal);
 
         if (velocityAlongNormal < 0) {
-            ball.velocity = ball.velocity.sub(collision.normal.scale((1 + restitution)*velocityAlongNormal));
+            body.velocity = body.velocity.sub(collision.normal.scale((1 + restitution) * velocityAlongNormal));
         }
     }
 

@@ -1,4 +1,4 @@
-import { Application } from "pixi.js";
+import { Application, Container } from "pixi.js";
 
 import type {
     MatchAbandonedPayload,
@@ -17,6 +17,7 @@ import { PlayerInputReader } from "./input/PlayerInputReader";
 import { FieldRenderer } from "./render/FieldRenderer";
 import { PlayerRenderer } from "./render/PlayerRenderer";
 import { BallRenderer } from "./render/BallRenderer";
+import { StadiumRenderer } from "./render/stadium/StadiumRenderer";
 
 export interface GameClientCallbacks {
     onMatchEnded?: (info: {
@@ -39,6 +40,9 @@ export class GameClient {
     readonly input: Input;
     readonly playerInputReader: PlayerInputReader;
 
+    readonly worldContainer: Container;
+    readonly entitiesLayer: Container;
+    readonly stadiumRenderer: StadiumRenderer;
     readonly fieldRenderer: FieldRenderer;
     readonly playerRenderers = new Map<string, PlayerRenderer>();
     readonly ballRenderer: BallRenderer;
@@ -127,12 +131,33 @@ export class GameClient {
         this.input = new Input();
         this.playerInputReader = new PlayerInputReader(this.input);
 
-        // Set up renderers.
+        // Set up layered world container (stadium background -> pitch -> entities -> lighting).
+        this.worldContainer = new Container();
+        this.entitiesLayer = new Container();
+        this.stadiumRenderer = new StadiumRenderer();
         this.fieldRenderer = new FieldRenderer();
         this.ballRenderer = new BallRenderer();
 
-        this.app.stage.addChild(this.fieldRenderer);
-        this.app.stage.addChild(this.ballRenderer);
+        this.entitiesLayer.addChild(this.ballRenderer);
+
+        this.worldContainer.addChild(this.stadiumRenderer.backgroundLayer);
+        this.worldContainer.addChild(this.fieldRenderer);
+        this.worldContainer.addChild(this.entitiesLayer);
+        this.worldContainer.addChild(this.stadiumRenderer.lightingOverlay);
+
+        // Scale and center the stadium + pitch symmetrically in the canvas without altering physics coordinates.
+        const m = this.stadiumRenderer.metrics;
+        const scale = Math.min(
+            this.app.screen.width / m.worldWidth,
+            this.app.screen.height / m.worldHeight
+        );
+        this.worldContainer.scale.set(scale);
+        this.worldContainer.position.set(
+            this.app.screen.width / 2 - m.pitchCenterX * scale,
+            this.app.screen.height / 2 - m.pitchCenterY * scale
+        );
+
+        this.app.stage.addChild(this.worldContainer);
     }
 
     public destroy(): void {
@@ -149,16 +174,23 @@ export class GameClient {
         this.input.destroy();
 
         for (const renderer of this.playerRenderers.values()) {
-            this.app.stage.removeChild(renderer);
+            this.entitiesLayer.removeChild(renderer);
             renderer.destroy();
         }
         this.playerRenderers.clear();
 
-        this.app.stage.removeChild(this.ballRenderer);
+        this.entitiesLayer.removeChild(this.ballRenderer);
         this.ballRenderer.destroy();
 
-        this.app.stage.removeChild(this.fieldRenderer);
+        this.worldContainer.removeChild(this.fieldRenderer);
         this.fieldRenderer.destroy();
+
+        this.worldContainer.removeChild(this.stadiumRenderer.backgroundLayer);
+        this.worldContainer.removeChild(this.stadiumRenderer.lightingOverlay);
+        this.stadiumRenderer.destroy();
+
+        this.app.stage.removeChild(this.worldContainer);
+        this.worldContainer.destroy({ children: true });
     }
 
     private notifyMatchEnded(info: {
@@ -177,12 +209,12 @@ export class GameClient {
         const renderer = new PlayerRenderer();
 
         this.playerRenderers.set(playerId, renderer);
-        this.app.stage.addChild(renderer);
+        this.entitiesLayer.addChild(renderer);
 
         return renderer;
     }
 
-    update(_dt: number) {
+    update(dt: number) {
         if (this.destroyed) {
             return;
         }
@@ -213,7 +245,7 @@ export class GameClient {
 
             for (const [playerId, renderer] of this.playerRenderers) {
                 if (!activePlayerIds.has(playerId)) {
-                    this.app.stage.removeChild(renderer);
+                    this.entitiesLayer.removeChild(renderer);
                     renderer.destroy();
                     this.playerRenderers.delete(playerId);
                 }
@@ -221,6 +253,9 @@ export class GameClient {
 
             this.ballRenderer.sync(snapshot.ball);
         }
+
+        // Update stadium crowd waves, floodlight pulses, and decoupled audio event hooks.
+        this.stadiumRenderer.update(dt, this.latestSnapshot);
 
         this.playerInputReader.endFrame();
     }

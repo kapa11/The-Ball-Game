@@ -3,39 +3,25 @@ import { eq } from "drizzle-orm";
 
 import { db } from "../db/client.ts";
 import { players } from "../db/schema.ts";
-import { validateSession } from "../auth/neonAuth.ts";
+import {
+    AuthConfigurationError,
+    AuthServiceUnavailableError,
+    validateSession,
+} from "../auth/neonAuth.ts";
+import {
+    getBearerToken,
+    handleCors,
+    logSafeApiError,
+    sendJson,
+} from "./http.ts";
 import {
     extractPgErrorCode,
     InvalidJsonError,
     PayloadTooLargeError,
 } from "./profileErrors.ts";
 
-const ALLOWED_ORIGIN = "http://localhost:5173";
-
-function sendJson(
-    res: ServerResponse,
-    status: number,
-    data: object
-) {
-    res.writeHead(status, {
-        "Content-Type": "application/json",
-    });
-
-    res.end(JSON.stringify(data));
-}
-
-function getSessionToken(req: IncomingMessage): string | null {
-    const authorization = req.headers.authorization;
-
-    if (!authorization?.startsWith("Bearer ")) {
-        return null;
-    }
-
-    return authorization.slice(7).trim() || null;
-}
-
 async function authenticate(req: IncomingMessage) {
-    const token = getSessionToken(req);
+    const token = getBearerToken(req);
 
     if (!token) {
         return null;
@@ -76,31 +62,7 @@ export async function handleProfileRequest(
     req: IncomingMessage,
     res: ServerResponse
 ): Promise<void> {
-    const origin = req.headers.origin;
-
-    if (origin && origin !== ALLOWED_ORIGIN) {
-        sendJson(res, 403, { error: "Origin not allowed" });
-        return;
-    }
-
-    if (origin) {
-        res.setHeader("Access-Control-Allow-Origin", origin);
-        res.setHeader("Vary", "Origin");
-    }
-
-    res.setHeader(
-        "Access-Control-Allow-Methods",
-        "GET, POST, OPTIONS"
-    );
-
-    res.setHeader(
-        "Access-Control-Allow-Headers",
-        "Content-Type, Authorization"
-    );
-
-    if (req.method === "OPTIONS") {
-        res.writeHead(204);
-        res.end();
+    if (handleCors(req, res, "GET, POST, OPTIONS")) {
         return;
     }
 
@@ -217,6 +179,22 @@ export async function handleProfileRequest(
         });
 
     } catch (error) {
+        if (error instanceof AuthServiceUnavailableError) {
+            logSafeApiError("Profile API auth service unavailable:", error);
+            sendJson(res, 503, {
+                error: "Authentication service temporarily unavailable. Please try again.",
+            });
+            return;
+        }
+
+        if (error instanceof AuthConfigurationError) {
+            logSafeApiError("Profile API auth configuration error:", error);
+            sendJson(res, 500, {
+                error: "Authentication service is misconfigured",
+            });
+            return;
+        }
+
         if (error instanceof PayloadTooLargeError) {
             sendJson(res, 413, {
                 error: "Request body too large",
@@ -239,31 +217,7 @@ export async function handleProfileRequest(
             return;
         }
 
-        const err = error as Error & {
-            code?: string;
-            cause?: Error & {
-                code?: string;
-                detail?: string;
-                syscall?: string;
-                errno?: number;
-            };
-        };
-
-        console.error("Profile API error:", {
-            name: err?.name ?? "UnknownError",
-            code: err?.code ?? null,
-            message: err instanceof Error ? err.message : String(error),
-            cause: err?.cause
-                ? {
-                      name: err.cause.name,
-                      code: err.cause.code ?? null,
-                      message: err.cause.message,
-                      detail: err.cause.detail ?? null,
-                      syscall: err.cause.syscall ?? null,
-                      errno: err.cause.errno ?? null,
-                  }
-                : null,
-        });
+        logSafeApiError("Profile API error:", error);
 
         sendJson(res, 500, {
             error: "Internal server error",

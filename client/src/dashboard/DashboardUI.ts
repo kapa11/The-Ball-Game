@@ -2,6 +2,7 @@ import { auth } from "../auth/auth";
 import type { AuthenticatedUser } from "../auth/AuthUI";
 import { RoomActionsPanel } from "../rooms/RoomActionsPanel";
 import type { CreateRoomInput, JoinRoomInput } from "../rooms/roomTypes";
+import { MatchHistoryPanel } from "../matches/MatchHistoryPanel";
 
 function escapeHtml(value: string): string {
     return value
@@ -24,6 +25,7 @@ export class DashboardUI {
     private rootEl: HTMLElement | null = null;
     private readonly user: AuthenticatedUser;
     private readonly roomActionsPanel: RoomActionsPanel;
+    private readonly matchHistoryPanel: MatchHistoryPanel;
     private readonly onSignOut: () => void;
 
     constructor(
@@ -32,6 +34,7 @@ export class DashboardUI {
         callbacks: {
             onCreateRoom: (input: CreateRoomInput) => Promise<void>;
             onJoinRoom: (input: JoinRoomInput) => Promise<void>;
+            onSelectMatch: (matchId: string) => void;
             onSignOut: () => void;
         }
     ) {
@@ -42,6 +45,10 @@ export class DashboardUI {
             callbacks.onCreateRoom,
             callbacks.onJoinRoom
         );
+        this.matchHistoryPanel = new MatchHistoryPanel(
+            user.playerId,
+            callbacks.onSelectMatch
+        );
     }
 
     public mount(): void {
@@ -49,6 +56,7 @@ export class DashboardUI {
     }
 
     public destroy(): void {
+        this.matchHistoryPanel.destroy();
         if (this.rootEl) {
             this.rootEl.remove();
             this.rootEl = null;
@@ -135,6 +143,9 @@ export class DashboardUI {
 
                     <!-- Create / Join Room Cards -->
                     ${this.roomActionsPanel.getMarkup()}
+
+                    <!-- Match History Section -->
+                    ${this.matchHistoryPanel.getMarkup()}
                 </main>
             </div>
         `;
@@ -143,6 +154,7 @@ export class DashboardUI {
         this.rootEl = screen;
 
         this.roomActionsPanel.bindEvents(screen);
+        this.matchHistoryPanel.bindAndLoad(screen);
 
         const signOutBtn = screen.querySelector<HTMLButtonElement>(
             "#tbg-dashboard-signout"

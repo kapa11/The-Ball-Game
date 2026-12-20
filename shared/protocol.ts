@@ -136,6 +136,53 @@ export type SimpleActionAck =
     | { ok: true }
     | { ok: false; error: string };
 
+export type MatchHistoryParticipant = {
+    playerId: string;
+    username: string;
+    displayName: string;
+    team: "RED" | "BLUE";
+};
+
+export type MatchHistoryItem = {
+    matchId: string;
+    status: MatchStatus;
+    redScore: number;
+    blueScore: number;
+    playerTeam: "RED" | "BLUE";
+    createdAt: string;
+    startedAt: string | null;
+    endedAt: string | null;
+    participants: MatchHistoryParticipant[];
+};
+
+export type MatchHistoryResponse = {
+    matches: MatchHistoryItem[];
+    pagination: {
+        limit: number;
+        offset: number;
+        total: number;
+        hasMore: boolean;
+    };
+};
+
+export type MatchDetailParticipant = MatchHistoryParticipant & {
+    joinedAt: string;
+    leftAt: string | null;
+};
+
+export type MatchDetailResponse = {
+    match: {
+        matchId: string;
+        status: MatchStatus;
+        redScore: number;
+        blueScore: number;
+        createdAt: string;
+        startedAt: string | null;
+        endedAt: string | null;
+        participants: MatchDetailParticipant[];
+    };
+};
+
 export type ServerMessage =
     | {
           type: "welcome";

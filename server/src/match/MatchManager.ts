@@ -271,6 +271,7 @@ export class MatchManager {
 
         const existingParticipant = match.participants.get(player.playerId);
         if (existingParticipant) {
+            const wasDisconnected = !existingParticipant.connected;
             existingParticipant.connected = true;
             existingParticipant.leftAt = null;
             existingParticipant.username = player.username;
@@ -287,6 +288,13 @@ export class MatchManager {
             this.playerToMatchId.set(player.playerId, matchId);
 
             const summary = this.toSummary(match);
+            if (wasDisconnected) {
+                this.hooks.onPlayerJoined?.(
+                    matchId,
+                    { ...existingParticipant },
+                    summary
+                );
+            }
             return { match: summary, participant: { ...existingParticipant } };
         }
 

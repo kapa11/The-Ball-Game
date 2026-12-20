@@ -11,6 +11,11 @@ import {
 import { getMyProfile, ProfileApiError } from "./api/profile";
 import { DashboardUI } from "./dashboard/DashboardUI";
 import { RoomLobbyUI } from "./lobby/RoomLobbyUI";
+import { MatchDetailUI } from "./matches/MatchDetailUI";
+import {
+    MatchResultsUI,
+    type MatchResultsFallback,
+} from "./matches/MatchResultsUI";
 import { SocketClient } from "./network/SocketClient";
 import type { RoomSessionState } from "./rooms/roomTypes";
 
@@ -38,12 +43,10 @@ async function startGame(
 
     appContainer.innerHTML = "";
 
-    let latestRoomState: RoomSessionState | null = room;
     let tornDown = false;
     let isLeaving = false;
     let app: Application | null = null;
     let gameClient: GameClient | null = null;
-    let unsubRoomState: (() => void) | null = null;
 
     // Top-right session HUD bar (Room Name + User + Leave Match + Sign Out)
     const hud = document.createElement("div");
@@ -77,11 +80,6 @@ async function startGame(
         if (tornDown) return;
         tornDown = true;
 
-        if (unsubRoomState) {
-            unsubRoomState();
-            unsubRoomState = null;
-        }
-
         if (app) {
             app.ticker.remove(onTick);
         }
@@ -99,12 +97,6 @@ async function startGame(
         hud.remove();
         gameStarted = false;
     };
-
-    unsubRoomState = socketClient.onRoomState((nextRoom) => {
-        if (nextRoom.roomId === room.roomId) {
-            latestRoomState = nextRoom;
-        }
-    });
 
     leaveBtn?.addEventListener("click", async () => {
         if (isLeaving || tornDown) return;
@@ -171,25 +163,10 @@ async function startGame(
     document.body.appendChild(app.canvas);
 
     gameClient = new GameClient(app, socketClient, matchId, {
-        onMatchEnded: () => {
+        onMatchEnded: (info) => {
             if (tornDown) return;
-            const postMatchRoom = latestRoomState;
-            const stillInLobby =
-                postMatchRoom !== null &&
-                postMatchRoom.status === "LOBBY" &&
-                postMatchRoom.players.some(
-                    (p) =>
-                        p.playerId ===
-                        (socketClient.getPlayerId() ?? user.playerId)
-                );
-
             teardownGame();
-
-            if (stillInLobby && postMatchRoom) {
-                showRoomLobby(user, postMatchRoom);
-            } else {
-                showDashboard(user);
-            }
+            showMatchResults(user, info);
         },
     });
 
@@ -269,6 +246,11 @@ function showDashboard(user: AuthenticatedUser): void {
             dashboardUI.destroy();
             showRoomLobby(user, roomState);
         },
+        onSelectMatch: (matchId) => {
+            cleanupDashboardListeners();
+            dashboardUI.destroy();
+            showMatchDetail(user, matchId);
+        },
         onSignOut: () => {
             cleanupDashboardListeners();
             socketClient.disconnect();
@@ -328,6 +310,48 @@ function showRoomLobby(
     );
 
     lobbyUI.mount();
+}
+
+function showMatchResults(
+    user: AuthenticatedUser,
+    info: MatchResultsFallback
+): void {
+    appContainer.innerHTML = "";
+
+    const resultsUI = new MatchResultsUI(appContainer, user, info, {
+        onReturnToDashboard: async () => {
+            // If the player is still in the post-match room lobby, leave cleanly so they land on Dashboard.
+            await socketClient.leaveRoom(3_000).catch(() => {});
+            resultsUI.destroy();
+            showDashboard(user);
+        },
+        onSignOut: async () => {
+            await socketClient.leaveRoom(3_000).catch(() => {});
+            resultsUI.destroy();
+            socketClient.disconnect();
+            showAuthScreen();
+        },
+    });
+
+    resultsUI.mount();
+}
+
+function showMatchDetail(user: AuthenticatedUser, matchId: string): void {
+    appContainer.innerHTML = "";
+
+    const detailUI = new MatchDetailUI(appContainer, user, matchId, {
+        onBack: () => {
+            detailUI.destroy();
+            showDashboard(user);
+        },
+        onSignOut: () => {
+            detailUI.destroy();
+            socketClient.disconnect();
+            showAuthScreen();
+        },
+    });
+
+    detailUI.mount();
 }
 
 function showBootLoader(): HTMLElement {

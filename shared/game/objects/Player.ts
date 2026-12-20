@@ -1,5 +1,4 @@
 import { Vector2 } from "../math/Vector2.ts"
-import { Field } from "./Field.ts";
 import type { PlayerInput } from "../../protocol.ts"
 import { PhysicsBody } from "../physics/PhysicsBody.ts";
 
@@ -21,33 +20,6 @@ export class Player extends PhysicsBody {
 
     constructor() {
         super();
-    }
-    
-    private constrainToField() {
-
-        const left = Field.WORLD_MARGIN_X;
-        const right = Field.WORLD_MARGIN_X + Field.PITCH_WIDTH;
-
-        const top = Field.WORLD_MARGIN_Y;
-        const bottom = Field.WORLD_MARGIN_Y + Field.PITCH_HEIGHT;
-
-        const r = this.radius;
-
-        if (this.physicsPosition.x - r < left) {
-            this.physicsPosition.x = left + r;
-        }
-
-        if (this.physicsPosition.x + r > right) {
-            this.physicsPosition.x = right - r;
-        }
-
-        if (this.physicsPosition.y - r < top) {
-            this.physicsPosition.y = top + r;
-        }
-
-        if (this.physicsPosition.y + r > bottom) {
-            this.physicsPosition.y = bottom - r;
-        }
     }
 
     update(dt: number, input: PlayerInput) {
@@ -75,6 +47,5 @@ export class Player extends PhysicsBody {
         }
 
         this.physicsPosition = this.physicsPosition.add(this.velocity.scale(dt));
-        this.constrainToField();
     }
 }

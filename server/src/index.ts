@@ -9,22 +9,54 @@ import type {
     SimpleActionAck,
 } from "../../shared/protocol.ts";
 import { createServer } from "node:http";
+import { handleCors, sendJson } from "./api/http.ts";
+import { createMatchesRequestHandler } from "./api/matches.ts";
 import { handleProfileRequest } from "./api/profile.ts";
-import { validateSession } from "./auth/neonAuth.ts";
-import { db } from "./db/client.ts";
+import {
+    assertAuthConfiguration,
+    AuthServiceUnavailableError,
+    validateSession,
+    warmUpJwks,
+} from "./auth/neonAuth.ts";
+import { db, pool } from "./db/client.ts";
+import { DrizzleMatchReadStore } from "./db/matchReadRepository.ts";
 import { players as playersTable } from "./db/schema.ts";
 import {
     MatchManager,
     type AuthenticatedPlayerIdentity,
 } from "./match/MatchManager.ts";
+import { DrizzleMatchPersistenceStore } from "./db/matchRepository.ts";
+import { MatchPersistenceService } from "./match/MatchPersistenceService.ts";
 import { RoomManager } from "./room/RoomManager.ts";
 
 interface SocketData {
     player?: AuthenticatedPlayerIdentity;
 }
 
+const handleMatchesRequest = createMatchesRequestHandler({
+    store: new DrizzleMatchReadStore(),
+    validateToken: validateSession,
+});
+
 const httpServer = createServer((req, res) => {
-    void handleProfileRequest(req, res);
+    const url = new URL(req.url ?? "/", "http://localhost");
+    const pathname = url.pathname.replace(/\/+$/, "") || "/";
+
+    if (pathname === "/api/me") {
+        void handleProfileRequest(req, res);
+        return;
+    }
+
+    if (pathname === "/api/matches" || pathname.startsWith("/api/matches/")) {
+        void handleMatchesRequest(req, res);
+        return;
+    }
+
+    if (handleCors(req, res, "GET, POST, OPTIONS")) {
+        return;
+    }
+
+    sendJson(res, 404, { error: "Not found" });
 });
 
 const io = new Server<
@@ -106,6 +138,17 @@ io.use(async (socket, next) => {
 
         next();
     } catch (error) {
+        if (error instanceof AuthServiceUnavailableError) {
+            console.error("Socket.IO auth service unavailable:", {
+                name: error.name,
+                code: error.code,
+                reason: error.reason,
+                message: error.message,
+            });
+            next(new Error("Authentication service temporarily unavailable"));
+            return;
+        }
+
         const err = error as Error & {
             code?: string;
             cause?: Error & {
@@ -138,8 +181,11 @@ io.use(async (socket, next) => {
 
 const PORT = 3000;
 
+assertAuthConfiguration();
+
 httpServer.listen(PORT, () => {
     console.log(`HTTP and Socket.io server listening on port ${PORT}`);
+    void warmUpJwks();
 });
 
 const TICK_RATE = 60;
@@ -163,6 +209,14 @@ const roomManager = new RoomManager({
     },
 });
 
+const matchPersistence = new MatchPersistenceService({
+    store: new DrizzleMatchPersistenceStore(),
+    onArchivePersisted: (matchId) => {
+        matchManager.releaseFinishedMatch(matchId);
+    },
+});
+matchPersistence.startBackgroundRetry();
+
 const matchManager = new MatchManager({
     tickRate: TICK_RATE,
     broadcastIntervalMs: BROADCAST_INTERVAL,
@@ -170,7 +224,7 @@ const matchManager = new MatchManager({
         onMatchCreated: (summary) => {
             console.log(`Match created: ${summary.matchId} (${summary.status})`);
         },
-        onPlayerJoined: (matchId, participant) => {
+        onPlayerJoined: (matchId, participant, summary) => {
             console.log(
                 `Player ${participant.playerId} (${participant.username}) joined match ${matchId} on team ${participant.team}`
             );
@@ -179,8 +233,14 @@ const matchManager = new MatchManager({
                 playerId: participant.playerId,
                 team: participant.team,
             });
+            if (summary.status === "PLAYING") {
+                void matchPersistence.recordParticipantRejoined(
+                    matchId,
+                    participant
+                );
+            }
         },
-        onPlayerLeft: (matchId, participant) => {
+        onPlayerLeft: (matchId, participant, summary) => {
             console.log(
                 `Player ${participant.playerId} left match ${matchId}`
             );
@@ -188,12 +248,20 @@ const matchManager = new MatchManager({
                 matchId,
                 playerId: participant.playerId,
             });
+            if (summary.status === "PLAYING") {
+                void matchPersistence.recordParticipantLeft(
+                    matchId,
+                    participant.playerId,
+                    participant.leftAt ?? new Date()
+                );
+            }
         },
         onMatchStarted: (summary) => {
             console.log(
                 `Match started: ${summary.matchId} (${summary.players.length} players)`
             );
             io.to(summary.matchId).emit("matchStarted", summary);
+            void matchPersistence.recordMatchStart(summary);
         },
         onMatchSnapshot: (matchId, snapshot) => {
             io.to(matchId).emit("message", {
@@ -201,15 +269,16 @@ const matchManager = new MatchManager({
                 snapshot,
             });
         },
-        onMatchCompleted: (summary) => {
+        onMatchCompleted: (summary, archive) => {
             console.log(
                 `Match completed: ${summary.matchId} (RED ${summary.redScore} - BLUE ${summary.blueScore})`
             );
             io.to(summary.matchId).emit("matchCompleted", summary);
             io.in(summary.matchId).socketsLeave(summary.matchId);
             roomManager.handleMatchEnded(summary.matchId);
+            void matchPersistence.finalizeMatch(archive);
         },
-        onMatchAbandoned: (summary, reason) => {
+        onMatchAbandoned: (summary, reason, archive) => {
             console.log(
                 `Match abandoned: ${summary.matchId} (${reason})`
             );
@@ -220,6 +289,9 @@ const matchManager = new MatchManager({
             io.to(summary.matchId).emit("matchAbandoned", payload);
             io.in(summary.matchId).socketsLeave(summary.matchId);
             roomManager.handleMatchEnded(summary.matchId);
+            if (reason !== "Match initialization failed") {
+                void matchPersistence.finalizeMatch(archive);
+            }
         },
     },
 });
@@ -593,3 +665,26 @@ io.on("connection", async (socket) => {
         }
     }
 });
+
+let shuttingDown = false;
+
+function handleShutdown(signal: string): void {
+    if (shuttingDown) return;
+    shuttingDown = true;
+
+    console.log(`Received ${signal}; shutting down server cleanly...`);
+    matchPersistence.stopBackgroundRetry();
+    matchManager.shutdown();
+    roomManager.shutdown();
+
+    io.close(() => {
+        httpServer.close(() => {
+            void pool.end().finally(() => {
+                process.exit(0);
+            });
+        });
+    });
+}
+
+process.on("SIGINT", () => handleShutdown("SIGINT"));
+process.on("SIGTERM", () => handleShutdown("SIGTERM"));
