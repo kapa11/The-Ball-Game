@@ -6,9 +6,11 @@
     "strict": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
-    "noEmit": true,
+    "rootDir": "..",
+    "outDir": "./dist",
     "allowImportingTsExtensions": true,
+    "rewriteRelativeImportExtensions": true,
     "types": ["node"]
   },
-  "include": ["src", "../shared", "drizzle.config.ts"]
+  "include": ["src/**/*.ts", "../shared/**/*.ts"]
 }
