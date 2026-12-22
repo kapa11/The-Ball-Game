@@ -5,6 +5,7 @@ import type { PlayerInputs, Team } from "../../../shared/game/game/PlayerData.ts
 import type { SimulationSnapshot } from "../../../shared/game/game/SimulationSnapshot.ts";
 import type {
     MatchParticipantPayload,
+    MatchSettings,
     MatchStatus,
     MatchSummaryPayload,
     PlayerInput,
@@ -36,6 +37,7 @@ export interface MatchArchiveRecord {
     status: MatchStatus;
     redScore: number;
     blueScore: number;
+    settings: Readonly<MatchSettings>;
     createdAt: Date;
     startedAt: Date | null;
     endedAt: Date | null;
@@ -54,6 +56,7 @@ export interface MatchArchiveRecord {
 interface ActiveMatch {
     id: string;
     status: MatchStatus;
+    settings: Readonly<MatchSettings>;
     game: Game;
     inputs: PlayerInputs;
     lastRawKickState: Map<string, boolean>;
@@ -97,10 +100,12 @@ export interface MatchManagerOptions {
     minPlayersToStart?: number;
     maxPlayersPerTeam?: number;
     matchDurationSeconds?: number;
+    goalLimit?: number;
     goalPauseDurationSeconds?: number;
     tickRate?: number;
     broadcastIntervalMs?: number;
     autoTick?: boolean;
+    now?: () => number;
     hooks?: MatchLifecycleHooks;
 }
 
@@ -127,10 +132,13 @@ export class MatchManager {
     private readonly minPlayersToStart: number;
     private readonly maxPlayersPerTeam: number;
     private readonly matchDurationSeconds: number;
+    private readonly goalLimit: number;
     private readonly goalPauseDurationSeconds: number;
     private readonly tickRate: number;
     private readonly broadcastIntervalMs: number;
     private readonly autoTick: boolean;
+    private readonly now: () => number;
+    private readonly useWallClock: boolean;
     private readonly hooks: MatchLifecycleHooks;
 
     constructor(options: MatchManagerOptions = {}) {
@@ -140,28 +148,39 @@ export class MatchManager {
             options.maxPlayersPerTeam ?? DEFAULT_MAX_PLAYERS_PER_TEAM;
         this.matchDurationSeconds =
             options.matchDurationSeconds ?? Game.MATCH_DURATION;
+        this.goalLimit = options.goalLimit ?? Game.GOAL_LIMIT;
         this.goalPauseDurationSeconds =
             options.goalPauseDurationSeconds ?? Game.GOAL_PAUSE_DURATION;
         this.tickRate = options.tickRate ?? DEFAULT_TICK_RATE;
         this.broadcastIntervalMs =
             options.broadcastIntervalMs ?? DEFAULT_BROADCAST_INTERVAL_MS;
         this.autoTick = options.autoTick ?? true;
+        this.now = options.now ?? Date.now;
+        this.useWallClock = options.now !== undefined || this.autoTick;
         this.hooks = options.hooks ?? {};
     }
 
-    public createMatch(): MatchSummaryPayload {
+    public createMatch(settings?: Partial<MatchSettings>): MatchSummaryPayload {
         const id = randomUUID();
+        const lockedSettings: Readonly<MatchSettings> = Object.freeze({
+            durationSeconds:
+                settings?.durationSeconds ?? this.matchDurationSeconds,
+            goalLimit: settings?.goalLimit ?? this.goalLimit,
+        });
+
         const match: ActiveMatch = {
             id,
             status: "WAITING",
+            settings: lockedSettings,
             game: new Game({
-                matchDuration: this.matchDurationSeconds,
+                matchDuration: lockedSettings.durationSeconds,
+                goalLimit: lockedSettings.goalLimit,
                 goalPauseDuration: this.goalPauseDurationSeconds,
             }),
             inputs: new Map<string, PlayerInput>(),
             lastRawKickState: new Map<string, boolean>(),
             participants: new Map<string, MatchParticipant>(),
-            createdAt: new Date(),
+            createdAt: new Date(this.now()),
             startedAt: null,
             endedAt: null,
             redScore: 0,
@@ -203,6 +222,23 @@ export class MatchManager {
         }
 
         return null;
+    }
+
+    public getCurrentSnapshot(matchId: string): SimulationSnapshot | null {
+        const match = this.activeMatches.get(matchId);
+        if (!match) {
+            return null;
+        }
+
+        const nowMs = this.now();
+        if (this.useWallClock && match.startedAt && match.status === "PLAYING") {
+            match.game.matchState.matchTime = Math.max(
+                0,
+                (nowMs - match.startedAt.getTime()) / 1000
+            );
+        }
+
+        return match.game.getSnapshot(nowMs);
     }
 
     public getFinishedMatch(matchId: string): MatchArchiveRecord | null {
@@ -398,7 +434,7 @@ export class MatchManager {
         }
 
         match.status = "PLAYING";
-        match.startedAt = new Date();
+        match.startedAt = new Date(this.now());
         match.redScore = 0;
         match.blueScore = 0;
         match.game.resetForKickoff();
@@ -470,7 +506,23 @@ export class MatchManager {
             }
         }
 
-        const snapshot = match.game.update(dt, match.inputs);
+        const prevRedScore = match.redScore;
+        const prevBlueScore = match.blueScore;
+        const nowMs = this.now();
+        const authoritativeElapsed =
+            this.useWallClock && match.startedAt
+                ? Math.max(0, (nowMs - match.startedAt.getTime()) / 1000)
+                : undefined;
+
+        const rawSnapshot = match.game.update(
+            dt,
+            match.inputs,
+            authoritativeElapsed
+        );
+        const snapshot: SimulationSnapshot = {
+            ...rawSnapshot,
+            serverTimeMs: nowMs,
+        };
 
         // Consume latched kicks exactly once after this simulation tick.
         if (hadKick) {
@@ -481,16 +533,19 @@ export class MatchManager {
 
         match.redScore = snapshot.score.left;
         match.blueScore = snapshot.score.right;
+        const goalScored =
+            match.redScore !== prevRedScore ||
+            match.blueScore !== prevBlueScore;
 
         if (snapshot.phase === GameState.FINISHED) {
             // Emit the final FINISHED snapshot before completeMatch() triggers room cleanup.
             this.hooks.onMatchSnapshot?.(match.id, snapshot);
-            match.lastBroadcastTime = Date.now();
+            match.lastBroadcastTime = nowMs;
             this.completeMatch(matchId);
-        } else if (hadKick) {
-            // Immediately broadcast kick events, bypassing the 20 Hz throttle.
+        } else if (hadKick || goalScored) {
+            // Immediately broadcast kick and goal events, bypassing the 20 Hz throttle.
             this.hooks.onMatchSnapshot?.(match.id, snapshot);
-            match.lastBroadcastTime = Date.now();
+            match.lastBroadcastTime = nowMs;
         }
 
         return snapshot;
@@ -505,7 +560,7 @@ export class MatchManager {
         this.stopLoop(match);
 
         match.status = "COMPLETED";
-        match.endedAt = new Date();
+        match.endedAt = new Date(this.now());
         match.redScore = match.game.matchState.scoreLeft;
         match.blueScore = match.game.matchState.scoreRight;
         match.inputs.clear();
@@ -536,7 +591,7 @@ export class MatchManager {
 
         this.stopLoop(match);
 
-        const endedAt = new Date();
+        const endedAt = new Date(this.now());
         match.status = "ABANDONED";
         match.endedAt = endedAt;
         match.abandonReason = reason;
@@ -614,7 +669,7 @@ export class MatchManager {
                 return;
             }
 
-            const now = Date.now();
+            const now = this.now();
             if (now - match.lastBroadcastTime >= this.broadcastIntervalMs) {
                 this.hooks.onMatchSnapshot?.(match.id, snapshot);
                 match.lastBroadcastTime = now;
@@ -688,6 +743,7 @@ export class MatchManager {
             status: match.status,
             redScore: match.redScore,
             blueScore: match.blueScore,
+            settings: match.settings,
             createdAt: match.createdAt,
             startedAt: match.startedAt,
             endedAt: match.endedAt,
@@ -726,6 +782,7 @@ export class MatchManager {
             status: record.status,
             redScore: record.redScore,
             blueScore: record.blueScore,
+            settings: Object.freeze({ ...record.settings }),
             createdAt: new Date(record.createdAt.getTime()),
             startedAt: record.startedAt
                 ? new Date(record.startedAt.getTime())
@@ -755,6 +812,7 @@ export class MatchManager {
             status: match.status,
             redScore: match.redScore,
             blueScore: match.blueScore,
+            settings: { ...match.settings },
             createdAt: match.createdAt.toISOString(),
             startedAt: match.startedAt ? match.startedAt.toISOString() : null,
             endedAt: match.endedAt ? match.endedAt.toISOString() : null,
@@ -768,6 +826,7 @@ export class MatchManager {
             status: archive.status,
             redScore: archive.redScore,
             blueScore: archive.blueScore,
+            settings: { ...archive.settings },
             createdAt: archive.createdAt.toISOString(),
             startedAt: archive.startedAt ? archive.startedAt.toISOString() : null,
             endedAt: archive.endedAt ? archive.endedAt.toISOString() : null,

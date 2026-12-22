@@ -3,6 +3,10 @@ import "dotenv/config";
 import { Pool } from "pg";
 import { drizzle } from "drizzle-orm/node-postgres";
 
+import {
+    createResilientSocket,
+    normalizeDatabaseUrl,
+} from "../net/dnsResilience.ts";
 import * as schema from "./schema.ts";
 
 // Ensure the database connection string exists.
@@ -10,11 +14,15 @@ if (!process.env.DATABASE_URL) {
     throw new Error("DATABASE_URL is not defined");
 }
 
-// Create a bounded PostgreSQL connection pool tuned for Neon serverless scale-to-zero.
+const connectionString = normalizeDatabaseUrl(process.env.DATABASE_URL);
+
+// Create a bounded PostgreSQL connection pool tuned for Neon serverless scale-to-zero
+// with portable resilient DNS lookup and explicit sslmode=verify-full.
 export const pool = new Pool({
-    connectionString: process.env.DATABASE_URL,
+    connectionString,
+    stream: () => createResilientSocket(),
     max: 5,
-    idleTimeoutMillis: 30_000,
+    idleTimeoutMillis: 60_000,
     connectionTimeoutMillis: 15_000,
     keepAlive: true,
     keepAliveInitialDelayMillis: 10_000,

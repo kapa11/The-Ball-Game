@@ -508,17 +508,32 @@ body {
    Game View Container & Top HUD Bar
    ========================================================================== */
 
-.tbg-game-hud {
+.tbg-game-topbar {
   position: fixed;
-  top: 12px;
-  right: 16px;
-  z-index: 20;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 950;
+  pointer-events: none;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  padding: 10px 16px;
+}
+
+.tbg-game-hud {
+  grid-column: 3;
+  justify-self: end;
+  pointer-events: auto;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+  max-width: 100%;
   padding: 6px 10px 6px 14px;
-  background: rgba(11, 17, 13, 0.82);
+  background: rgba(11, 17, 13, 0.86);
   backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 999px;
   font-size: 0.8rem;
@@ -526,24 +541,30 @@ body {
 }
 
 .tbg-hud-room {
-  padding-right: 10px;
+  padding-right: 8px;
   border-right: 1px solid rgba(255, 255, 255, 0.1);
   font-weight: 700;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.06em;
   color: var(--pitch-green-bright);
-  font-size: 0.74rem;
+  font-size: 0.72rem;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .tbg-hud-user {
   font-weight: 600;
   color: var(--text-primary);
-  max-width: 180px;
+  max-width: 110px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .tbg-signout-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
   padding: 4px 10px;
   font-size: 0.74rem;
   font-weight: 600;
@@ -563,6 +584,240 @@ body {
   color: #fca5a5;
   background: rgba(239, 68, 68, 0.14);
   border-color: rgba(239, 68, 68, 0.35);
+}
+
+.tbg-game-viewport {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100dvh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: #070b09;
+  overflow: hidden;
+}
+
+.tbg-game-viewport canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* ==========================================================================
+   Live Match Scoreboard HUD Overlay
+   ========================================================================== */
+
+.tbg-live-scoreboard {
+  grid-column: 2;
+  justify-self: center;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  padding: 7px 16px;
+  background: rgba(8, 13, 10, 0.88);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+}
+
+.tbg-live-team {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tbg-live-team-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+
+.tbg-live-team--red .tbg-live-team-dot {
+  background: #ef4444;
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.7);
+}
+
+.tbg-live-team--blue .tbg-live-team-dot {
+  background: #3b82f6;
+  box-shadow: 0 0 8px rgba(59, 130, 246, 0.7);
+}
+
+.tbg-live-team-label {
+  font-size: 0.7rem;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  color: var(--text-secondary);
+}
+
+.tbg-live-score {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 1.4rem;
+  font-weight: 900;
+  line-height: 1;
+  min-width: 1.4ch;
+  text-align: center;
+  color: var(--text-primary);
+}
+
+.tbg-live-clock-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0 12px;
+  border-left: 1px solid rgba(255, 255, 255, 0.1);
+  border-right: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.tbg-live-clock {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 1.15rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: var(--pitch-green-bright);
+  line-height: 1.1;
+}
+
+.tbg-live-clock--urgent {
+  color: #f87171;
+}
+
+.tbg-live-limit {
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+/* ==========================================================================
+   Lobby Match Settings Bar
+   ========================================================================== */
+
+.tbg-lobby-settings {
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 18px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.tbg-lobby-settings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.tbg-lobby-settings-controls {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px;
+}
+
+.tbg-setting-control-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tbg-setting-input-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.tbg-setting-custom-input {
+  width: 96px;
+  flex-shrink: 0;
+}
+
+.tbg-lobby-settings-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 20px;
+}
+
+.tbg-setting-readout {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 14px;
+  background: rgba(7, 11, 8, 0.72);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.tbg-setting-label {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.tbg-setting-value {
+  font-size: 0.96rem;
+  font-weight: 800;
+  color: var(--pitch-green-bright);
+}
+
+.tbg-setting-note {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+@media (max-width: 1120px) {
+  .tbg-game-topbar {
+    grid-template-columns: 1fr;
+    gap: 6px;
+    padding: 8px 12px;
+  }
+
+  .tbg-game-hud {
+    grid-column: 1;
+    grid-row: 1;
+    justify-self: end;
+    padding: 5px 8px 5px 12px;
+    gap: 6px;
+  }
+
+  .tbg-live-scoreboard {
+    grid-column: 1;
+    grid-row: 2;
+    justify-self: center;
+    padding: 5px 14px;
+    gap: 12px;
+  }
+}
+
+@media (max-width: 720px) {
+  .tbg-lobby-settings-controls {
+    grid-template-columns: 1fr;
+  }
+
+  .tbg-hud-room {
+    display: none;
+  }
+
+  .tbg-live-scoreboard {
+    gap: 10px;
+    padding: 5px 12px;
+  }
+
+  .tbg-live-score {
+    font-size: 1.15rem;
+  }
+
+  .tbg-live-clock {
+    font-size: 0.98rem;
+  }
 }
 
 canvas {

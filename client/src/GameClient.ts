@@ -20,6 +20,7 @@ import { BallRenderer } from "./render/BallRenderer";
 import { StadiumRenderer } from "./render/stadium/StadiumRenderer";
 
 export interface GameClientCallbacks {
+    onSnapshot?: (snapshot: SimulationSnapshot) => void;
     onMatchEnded?: (info: {
         matchId: string;
         status: "COMPLETED" | "ABANDONED";
@@ -34,6 +35,11 @@ export class GameClient {
     private readonly socketClient: SocketClient;
     private readonly callbacks: GameClientCallbacks;
     private readonly unsubscribers: (() => void)[] = [];
+    private readonly onResize = () => {
+        if (!this.destroyed) {
+            this.layoutWorld();
+        }
+    };
     private destroyed = false;
     private matchEndedNotified = false;
 
@@ -78,6 +84,7 @@ export class GameClient {
 
                 if (message.type === "state") {
                     this.latestSnapshot = message.snapshot;
+                    this.callbacks.onSnapshot?.(message.snapshot);
                 }
             }),
             this.socketClient.onMatchJoined((data: MatchJoinedPayload) => {
@@ -145,19 +152,23 @@ export class GameClient {
         this.worldContainer.addChild(this.entitiesLayer);
         this.worldContainer.addChild(this.stadiumRenderer.lightingOverlay);
 
-        // Scale and center the stadium + pitch symmetrically in the canvas without altering physics coordinates.
+        this.app.stage.addChild(this.worldContainer);
+        this.layoutWorld();
+        this.app.renderer.on("resize", this.onResize);
+    }
+
+    private layoutWorld(): void {
         const m = this.stadiumRenderer.metrics;
-        const scale = Math.min(
-            this.app.screen.width / m.worldWidth,
-            this.app.screen.height / m.worldHeight
-        );
+        const screenW = this.app.screen.width;
+        const screenH = this.app.screen.height;
+        if (screenW <= 0 || screenH <= 0) return;
+
+        const scale = Math.min(screenW / m.worldWidth, screenH / m.worldHeight);
         this.worldContainer.scale.set(scale);
         this.worldContainer.position.set(
-            this.app.screen.width / 2 - m.pitchCenterX * scale,
-            this.app.screen.height / 2 - m.pitchCenterY * scale
+            screenW / 2 - m.pitchCenterX * scale,
+            screenH / 2 - m.pitchCenterY * scale
         );
-
-        this.app.stage.addChild(this.worldContainer);
     }
 
     public destroy(): void {
@@ -165,6 +176,8 @@ export class GameClient {
         this.destroyed = true;
         this.matchStatus = "WAITING";
         this.latestSnapshot = null;
+
+        this.app.renderer.off("resize", this.onResize);
 
         for (const unsubscribe of this.unsubscribers) {
             unsubscribe();

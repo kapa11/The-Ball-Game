@@ -25,6 +25,18 @@ export type MatchPhase =
     | "RESETTING"
     | "FINISHED";
 
+export const DEFAULT_MATCH_DURATION_SECONDS = 300;
+export const DEFAULT_GOAL_LIMIT = 5;
+export const MIN_MATCH_DURATION_SECONDS = 60;
+export const MAX_MATCH_DURATION_SECONDS = 1800;
+export const MIN_GOAL_LIMIT = 1;
+export const MAX_GOAL_LIMIT = 20;
+
+export type MatchSettings = {
+    durationSeconds: number;
+    goalLimit: number;
+};
+
 export type GameSnapshot = {
     players: NetworkPlayer[];
 
@@ -41,6 +53,10 @@ export type GameSnapshot = {
     };
 
     timer: number;
+    durationSeconds: number;
+    remainingSeconds: number;
+    goalLimit: number;
+    serverTimeMs?: number;
     phase: MatchPhase;
 };
 
@@ -63,6 +79,7 @@ export type MatchSummaryPayload = {
     status: MatchStatus;
     redScore: number;
     blueScore: number;
+    settings: MatchSettings;
     createdAt: string;
     startedAt: string | null;
     endedAt: string | null;
@@ -101,7 +118,13 @@ export type RoomStatePayload = {
     hostPlayerId: string;
     status: RoomStatus;
     matchId: string | null;
+    settings: MatchSettings;
     players: RoomPlayerPayload[];
+};
+
+export type UpdateRoomSettingsRequest = {
+    durationSeconds: number;
+    goalLimit: number;
 };
 
 export type CreateRoomRequest = {

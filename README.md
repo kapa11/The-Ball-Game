@@ -1,6 +1,6 @@
 # ⚽ The Ball Game
 
-> A fast-paced, top-down 2D physics soccer game built from scratch in TypeScript, powered by PixiJS for rendering, a headless zero-dependency physics engine, Neon Auth + PostgreSQL (Drizzle ORM) player profiles, and a server-authoritative Node.js / Socket.IO multiplayer backend with private rooms.
+> A fast-paced, top-down 2D physics soccer game built from scratch in TypeScript, powered by PixiJS 8 (with a full top-down stadium environment, dynamic crowd & floodlights), a headless zero-dependency physics engine, Neon Auth + PostgreSQL (Drizzle ORM) durable match history, and a server-authoritative Node.js / Socket.IO multiplayer backend with private rooms.
 
 ![The Ball Game Pitch](docs/gameplay.png)
 
@@ -11,10 +11,10 @@
 **The Ball Game (TBG)** is an arcade-style, physics-driven 2D soccer game inspired by classic multiplayer browser games like HaxBall.
 
 Instead of slapping together a quick prototype inside a monolithic rendering loop, this project is built from first principles:
-- **Custom 2D Vector Math & Physics**: Circle-circle elastic collisions, player-player body collisions, momentum conservation with restitution, directional impulse kicking, and line-segment pitch boundary reflections.
+- **Custom 2D Vector Math & Physics**: Circle-circle elastic collisions, player-player body collisions, momentum conservation with restitution, directional impulse kicking, goal-pocket accessibility, and air-hockey-like wall reflections (`PLAYER_WALL_RESTITUTION = 0.25`, `WALL_RESTITUTION = 0.6`).
 - **Strict Separation of Concerns**: Game logic and physics know **nothing** about PixiJS, canvases, or the DOM. The entire simulation runs headless inside [`shared/game/`](shared/game/) and communicates via flat state snapshots.
-- **Server-Authoritative Rooms & Matches**: `RoomManager` manages private password-protected lobbies (team switching, ready states, host ownership, 30-second disconnect grace windows), while `MatchManager` owns per-match UUIDs, 60 Hz physics ticks, kick latching, 20 Hz + immediate kick snapshot broadcasts, and immutable match archives.
-- **End-to-End Accounts & Player Profiles**: Powered by **Neon Auth** (`@neondatabase/auth` / Better Auth) with server-side JWKS JWT verification (`jose`), **Neon PostgreSQL**, and **Drizzle ORM**. Stable database `players.id` UUIDs are bound to both HTTP APIs and Socket.IO connections.
+- **Server-Authoritative Rooms, Matches & Clock**: `RoomManager` manages private password-protected lobbies (team switching, ready states, host-configurable duration & goal limits, host ownership, 30-second disconnect grace windows), while `MatchManager` owns per-match UUIDs, 60 Hz physics ticks, server-timestamp countdown clocks, kick latching, immediate kick/goal broadcasts, and immutable match archives.
+- **End-to-End Accounts, Durable Persistence & Match History**: Powered by **Neon Auth** (`@neondatabase/auth` / Better Auth) with resilient server-side JWKS JWT verification (`jose`), **Neon PostgreSQL**, and **Drizzle ORM**. Match starts, participant joins/leaves, and idempotent final results are persisted asynchronously without ever blocking the 60 Hz simulation loop.
 
 ---
 
@@ -29,15 +29,16 @@ Instead of slapping together a quick prototype inside a monolithic rendering loo
 | **Checkpoint 5** | ✅ | **Neon Auth & Landing UI**: Integrated `@neondatabase/auth` with a dark, football-themed Vanilla TypeScript Sign In / Sign Up UI, client-side validation, and session persistence. |
 | **Checkpoint 6** | ✅ | **Database Schema & End-to-End Player Profiles**: Neon PostgreSQL + Drizzle ORM schema (`players`, `matches`, `match_players`) and migrations, server-side JWKS JWT validation (`jose`), `GET/POST /api/me` profile API, and `ProfileSetupUI`. |
 | **Checkpoint 7** | ✅ | **Authenticated Socket.IO & `MatchManager`**: Socket.IO handshake auth binding stable `players.id` UUIDs, explicit per-match `MatchManager` lifecycle (`WAITING` → `PLAYING` → `COMPLETED`/`ABANDONED`), immutable archives, kick latching + immediate kick broadcasts, and authoritative client sprite reconciliation. |
-| **Checkpoint 8** | ✅ | **Private Room Management & Graceful Departure**: Server-authoritative `RoomManager` (Room Name + salted `scrypt` password, team switching, ready states, host-only start, 30s reconnect grace), persistent `SocketClient` across Dashboard → Lobby → Game, unified **Leave Match** teardown, and 22 automated server unit tests. |
-| **M5 — Durable Matches & History** | 🎯 *(Up Next)* | Persist match creation, participants, and idempotent final scores to PostgreSQL; add match history/detail APIs and end-of-match results UI. |
-| **M6–M8** | 📋 *(Planned)* | **OCI Deployment & Real-Network Verification, Netcode Tuning (Interpolation/Prediction), and Frontend Polish**. |
+| **Checkpoint 8** | ✅ | **Private Room Management & Graceful Departure**: Server-authoritative `RoomManager` (Room Name + salted `scrypt` password, team switching, ready states, host-only start, 30s reconnect grace), persistent `SocketClient` across Dashboard → Lobby → Game, and unified **Leave Match** teardown. |
+| **M5 — Durable Matches, Stadium & Rules** | ✅ | **Durable Match Persistence, History/Results UI, Top-Down Stadium, Goal-Area Physics, Host-Configurable Timer/Goal Limits & Network Resilience**: Async `MatchPersistenceService` with background retries, `GET /api/matches` & `GET /api/matches/:id`, Dashboard Match History, Match Details & Match Results screens, PixiJS stadium with dynamic Mexican-wave crowd & corner floodlights, player goal-area entry + wall bouncing, host-configurable duration/goal limits with live scoreboard HUD, portable DNS/DB resilience (`sslmode=verify-full`, HTTP 503 handling), and **61 passing unit tests across 10 suites**. |
+| **M6 — OCI Deployment** | 🎯 *(Up Next)* | Deploy the Node.js + Socket.IO backend behind TLS/WSS on Oracle Cloud Infrastructure and verify cross-network multiplayer. |
+| **M7–M8** | 📋 *(Planned)* | **Netcode Tuning (Snapshot Interpolation / Latency Tuning), Future Half-Time & Crowd Audio Integration, and End-to-End Browser Tests**. |
 
 ---
 
 ## 🏗️ Architecture & Simulation Pipeline
 
-The application cleanly separates responsibilities across **Authentication & Profiles**, **Persistent SocketClient**, **Private Room Management (`RoomManager`)**, **Match Lifecycle (`MatchManager`)**, **Headless Simulation (`shared/game/`)**, and **PixiJS Rendering (`GameClient`)**.
+The application cleanly separates responsibilities across **Authentication & Profiles**, **Persistent SocketClient**, **Private Room Management (`RoomManager`)**, **Match Lifecycle & Persistence (`MatchManager` + `MatchPersistenceService`)**, **Headless Simulation (`shared/game/`)**, and **Layered PixiJS Stadium & Gameplay Rendering (`GameClient`)**.
 
 ```
   [Browser Client]
@@ -47,56 +48,69 @@ The application cleanly separates responsibilities across **Authentication & Pro
   │                                  │ (Verified PlayerProfile)         │
   │                                  ▼                                  │
   │ 2. DashboardUI ──► Persistent SocketClient (Neon Auth Bearer JWT)   │
-  │      │ Create / Join Private Room (Room Name + Room Password)       │
+  │      ├── Create / Join Private Room (Room Name + Room Password)     │
+  │      └── MatchHistoryPanel (GET /api/matches) ──► MatchDetailUI     │
+  │      │                                                              │
   │      ▼                                                              │
-  │ 3. RoomLobbyUI (Real-time roster, RED/BLUE teams, Ready, Host)      │
-  │      │ Host clicks Start Match (room:startMatch)                    │
+  │ 3. RoomLobbyUI (Roster, RED/BLUE teams, Ready, Host Match Rules)    │
+  │      │ Host clicks Start Match (room:startMatch, settings locked)   │
   │      ▼                                                              │
-  │ 4. GameClient (PixiJS 8 renderer + Input + Leave Match teardown)    │
+  │ 4. GameClient (Full-viewport PixiJS 8 Stadium + Pitch + Entities +  │
+  │      Lighting + Non-overlapping Live Scoreboard & Top-Right HUD)    │
+  │      │ Match completes / abandoned                                  │
+  │      ▼                                                              │
+  │ 5. MatchResultsUI (GET /api/matches/:id authoritative summary)      │
   └──────────────────────────┬──────────────────────────────────────────┘
-                             │ Persistent Authenticated Socket.IO
+                             │ Persistent Authenticated Socket.IO & HTTP
                              ▼
   [Node.js Authoritative Server]                   [Neon PostgreSQL]
   ┌─────────────────────────────────────────┐      ┌───────────────────┐
-  │ HTTP API (/api/me)                      │─────►│ players           │
-  │   - JWKS JWT validation (jose)          │      │ matches           │
-  │                                         │      │ match_players     │
-  │ Socket.IO Handshake (io.use)            │      └───────────────────┘
-  │   - Verifies JWT & binds players.id     │
-  │                                         │
-  │ RoomManager (room:<roomId> channels)    │
-  │   - Private rooms, scrypt passwords     │
-  │   - Host, teams, ready, 30s grace       │
-  │                                         │
-  │ MatchManager (<matchId> channels)       │
+  │ HTTP API (/api/me, /api/matches/:id?)   │─────►│ players           │
+  │   - Resilient JWKS validation (jose)    │      │ matches           │
+  │   - Bounded DB retries & HTTP 503       │      │ match_players     │
+  │                                         │      └───────────────────┘
+  │ Portable DNS/DB Layer (dnsResilience)   │               ▲
+  │   - 45s TTL DNS cache + resolve4        │               │ Async
+  │   - Explicit sslmode=verify-full        │               │ serialized
+  │                                         │               │ writes
+  │ RoomManager (room:<roomId> channels)    │               │
+  │   - Private rooms, scrypt passwords     │      ┌────────┴──────────┐
+  │   - Host-only duration & goal settings  │      │ MatchPersistence  │
+  │   - Teams, ready, 30s reconnect grace   │      │ Service (retries  │
+  │                                         │      │ + bg recovery)    │
+  │ MatchManager (<matchId> channels)       │──────┘
   │   - Per-match 60 Hz Game.update()       │
+  │   - Server-timestamp countdown clock    │
+  │   - Goal limit & time expiry completion │
   │   - Kick latching & immediate broadcast │
-  │   - 20 Hz state snapshots & archives    │
   └─────────────────────────────────────────┘
 ```
 
-### 1. Authentication & Player Profiles (`server/src/auth/`, `server/src/api/`, `client/src/auth/`)
-- **Server-Side JWKS Validation (`server/src/auth/neonAuth.ts`)**: Verifies Neon Auth `EdDSA` JWTs against `${NEON_AUTH_URL}/.well-known/jwks.json` using `jose` (`createRemoteJWKSet` + `jwtVerify`) with strict issuer and audience checks.
-- **Profile API (`server/src/api/profile.ts`)**: `GET /api/me` and `POST /api/me` derive `userId` strictly from the verified JWT (never trusting client-supplied IDs), enforce username/display name validation, and return proper HTTP status codes (`400` invalid JSON, `401` unauthorized, `404` missing profile, `409` duplicate username including Drizzle-wrapped `23505`, `413` oversized body).
-- **Client Flow (`AuthUI.ts`, `ProfileSetupUI.ts`, `main.ts`)**: Supports Sign Up (auto-creating the player profile), Sign In (loading the database profile or prompting `ProfileSetupUI` on `404`), and session restoration on page load.
+### 1. Authentication, Profiles & Network Resilience (`server/src/auth/`, `server/src/net/`, `server/src/api/`)
+- **Resilient JWKS Validation (`server/src/auth/neonAuth.ts`)**: Verifies Neon Auth `EdDSA` JWTs against `${NEON_AUTH_URL}/.well-known/jwks.json` using `jose` (`createRemoteJWKSet` with 10-minute cache, 30-second cooldown, 8-second timeout, and non-blocking startup warmup via `warmUpJwks()`). Distinguishes token rejections (`401`) from auth-service outages/timeouts (`AuthServiceUnavailableError` → `503`) and missing config (`AuthConfigurationError`).
+- **Portable DNS & PostgreSQL Resilience (`server/src/net/dnsResilience.ts`, `server/src/db/client.ts`)**: Uses a portable short-TTL DNS cache (45s, zero hardcoded IPs) with `dns.resolve4` and dual-stack `lookupAny` fallback, immediate cache invalidation on socket errors, a custom resilient `net.Socket` stream for `pg.Pool`, explicit `sslmode=verify-full` normalization (eliminating `pg-connection-string` deprecation warnings without weakening TLS), and bounded retries for idempotent DB reads (returning `503` if persistently unavailable).
+- **Profile & Match APIs (`server/src/api/profile.ts`, `server/src/api/matches.ts`)**:
+  - `GET/POST /api/me`: Derives `userId` strictly from the verified JWT with full validation (`400`, `401`, `404`, `409` for PG `23505`, `413`, `503`).
+  - `GET /api/matches?limit=&offset=`: Paginated newest-first match history for the authenticated player (no N+1 queries).
+  - `GET /api/matches/:id`: Authoritative match detail with participant roster, teams, and join/leave timestamps (UUID validation `400`, missing `404`, non-participant `403`).
 
-### 2. Private Room Management (`server/src/room/RoomManager.ts`)
-- **Private Rooms Only**: Rooms are created and joined strictly by **Room Name** (unique, case-insensitive) and **Room Password** (hashed with salted `scrypt` and verified with `timingSafeEqual`). There is no public matchmaking or separate room code.
-- **Real-Time Lobby Synchronization**: Server broadcasts authoritative `room:state` updates to `room:<roomId>` on join, leave, team switch (`RED`/`BLUE`), ready toggle, host reassignment, and disconnect/reconnect.
-- **Host-Only Start Validation**: Only the room host can start a match, and only when at least 2 players are connected, all players are ready, and both `RED` and `BLUE` teams have at least one player.
+### 2. Private Room Management & Host-Configurable Match Rules (`server/src/room/RoomManager.ts`)
+- **Private Rooms Only**: Created and joined strictly by unique **Room Name** and salted `scrypt` **Room Password** (`timingSafeEqual`).
+- **Host-Configurable Match Limits**: Rooms default to **5 minutes** (`300s`) and **5 goals**. The host can adjust duration (`1–30 min`) and goal limit (`1–20` goals) in the lobby via `room:updateSettings`; settings are validated server-side, synced to all room members via `room:state`, preserved on reconnect, and locked once the match starts.
 - **Disconnect Grace Window vs. Voluntary Departure**:
-  - Unexpected disconnects preserve room membership, team, and ready state for **30 seconds** (`reconnectGraceMs`), automatically restoring the player on reconnect.
-  - Clicking **Leave Match** (available in both the lobby and active gameplay) or signing out sends `room:leave`, immediately removing room and match membership without invoking the grace window.
+  - Unexpected disconnects preserve membership, team, and ready state for **30 seconds**, automatically restoring the player (and current match clock/score) on reconnect.
+  - Clicking **Leave Match** (in the lobby or during gameplay) or signing out sends `room:leave`, immediately removing room and match membership without invoking the grace window.
 
-### 3. Authoritative `MatchManager` (`server/src/match/MatchManager.ts`)
-- **Explicit Match Lifecycle**: Each match has a UUID (`crypto.randomUUID()`), tracks `WAITING` → `PLAYING` → `COMPLETED` / `ABANDONED`, records `createdAt`/`startedAt`/`endedAt` and final `redScore`/`blueScore`, and runs its 60 Hz tick loop **only** while `PLAYING`.
-- **Kick Latching & Immediate Broadcast**: Rising-edge kick inputs are latched in `updatePlayerInput()` so subsequent `kick: false` packets cannot overwrite an unconsumed kick before the next physics tick, consumed exactly once per tick, and broadcast immediately (bypassing the 50 ms throttle without duplicate snapshots).
-- **M5-Ready Immutable Archives**: Completed and abandoned matches are stored as runtime-frozen `MatchArchiveRecord` snapshots (with isolated `Date` clones) in `finishedMatches` until released via `releaseFinishedMatch(matchId)`.
+### 3. Authoritative `MatchManager` & Durable `MatchPersistenceService` (`server/src/match/`)
+- **Server-Authoritative Clock & Dual End Conditions**: `MatchManager` tracks elapsed time directly from server timestamps (`startedAt`), broadcasting `remainingSeconds`, `durationSeconds`, and `goalLimit` inside existing snapshots. A match ends deterministically as soon as **RED reaches the goal limit**, **BLUE reaches the goal limit**, or **time expires**—emitting the final `FINISHED` snapshot once and finalizing exactly once.
+- **Kick & Goal Immediate Broadcasts**: Rising-edge kicks are latched per tick, consumed once, and both kick and goal events bypass the 20 Hz broadcast throttle so gameplay and live scores respond immediately.
+- **Non-Blocking Durable Persistence (`MatchPersistenceService.ts`)**: Serializes DB writes per `matchId` asynchronously off the 60 Hz tick loop (`recordMatchStart`, `recordParticipantLeft`, `recordParticipantRejoined`, idempotent `finalizeMatch`). Retains immutable `MatchArchiveRecord`s in `MatchManager` until DB finalization succeeds, with bounded exponential retries and a periodic background recovery timer.
 
-### 4. Persistent `SocketClient` & Thin `GameClient` (`client/src/network/`, `client/src/GameClient.ts`)
-- **Single Authenticated Connection**: `SocketClient` connects with `getSessionToken()` upon entering the Dashboard and stays alive across **Dashboard → Lobby → Game**, disconnecting cleanly on Sign Out.
-- **Authoritative Sprite Reconciliation**: On every frame, `GameClient.update()` reconciles `playerRenderers` against `latestSnapshot.players` using stable database player IDs—creating sprites for new players, syncing active players, and destroying sprites absent from the authoritative snapshot (preventing ghost players).
-- **Clean Teardown**: Leaving a match or receiving `matchCompleted` / `matchAbandoned` runs an idempotent teardown that removes the PixiJS ticker, destroys `GameClient`, `Input` DOM listeners, and the PixiJS `Application`, and returns cleanly to the Dashboard or Lobby.
+### 4. Top-Down Stadium Environment & Responsive Gameplay UI (`client/src/render/stadium/`, `client/src/GameClient.ts`, `client/src/main.ts`)
+- **Layered PixiJS 8 Stadium**: Renders a top-down stadium bowl surrounding the existing `FieldRenderer` (`backgroundLayer` → `fieldRenderer` → `entitiesLayer` → `lightingOverlay`) inside a responsive full-viewport container (`resizeTo: gameViewport`) that dynamically scales and centers the pitch across any browser window size.
+- **Dynamic Procedural Crowd (`CrowdRenderer.ts`)**: Bakes spectators once into spatial stand sections (lower & upper tiers across all four stands and corners) plus independent jump clusters, animating spatially propagating **Mexican waves**, occasional individual/group jumps, and goal celebrations with zero per-frame geometry rebuilds.
+- **Floodlights & Future Audio Hooks (`StadiumLightingRenderer.ts`, `StadiumEvents.ts`)**: Pre-baked corner floodlight beams and outer-stand vignette keep players and the ball crisp, while `StadiumEventBus` exposes decoupled `GOAL_SCORED`, `MATCH_KICKOFF`, `HIGH_DANGER_ATTACK`, `MATCH_FINISHED`, and continuous `ballGoalProximity` / `crowdExcitement` hooks for future audio integration.
+- **Non-Overlapping Live Scoreboard & HUD**: A unified fixed `.tbg-game-topbar` keeps the live scoreboard (RED score, authoritative `MM:SS` countdown, goal limit, BLUE score) centered and the player HUD (`Room`, user, `Leave Match`, `Sign Out`) anchored top-right with responsive 2-row stacking on narrow viewports.
 
 ---
 
@@ -124,8 +138,8 @@ $$
 \Delta \vec{v}_{\text{ball}} = \frac{\text{Impulse}}{m_{\text{ball}}}
 $$
 
-### 4. Wall & Goal Boundary Physics
-Field boundaries are decomposed into `LineSegment` primitives with closest-point reflection $\vec{v}' = \vec{v} - 2(\vec{v} \cdot \hat{n})\hat{n}$ scaled by wall restitution, and circular goal posts for natural deflections.
+### 4. Accessible Goal Pockets & Wall Bouncing
+Field boundaries are decomposed into 12 `LineSegment` primitives enclosing the pitch and open left/right goal pockets. Both the ball (`WALL_RESTITUTION = 0.6`) and players (`PLAYER_WALL_RESTITUTION = 0.25`) resolve against the shared boundary via `CollisionSystem.resolveBodyBoundaryCollision()`, allowing players to enter and move freely inside either goal while bouncing cleanly off pitch walls, goal side walls, and goal back walls.
 
 ---
 
@@ -134,22 +148,23 @@ Field boundaries are decomposed into `LineSegment` primitives with closest-point
 ### MatchManager Lifecycle (`server/src/match/MatchManager.ts`)
 ```mermaid
 stateDiagram-v2
-    [*] --> WAITING: createMatch()
+    [*] --> WAITING: createMatch(settings)
     WAITING --> PLAYING: startMatch()
     WAITING --> ABANDONED: All players leave
-    PLAYING --> COMPLETED: matchTime >= matchDuration
+    PLAYING --> COMPLETED: Goal limit reached OR time expires
     PLAYING --> ABANDONED: All players disconnect
-    COMPLETED --> [*]: Archive & cleanup
-    ABANDONED --> [*]: Archive & cleanup
+    COMPLETED --> [*]: Persist archive & release
+    ABANDONED --> [*]: Persist archive & release
 ```
 
 ### In-Match Simulation State Machine (`shared/game/Game.ts`)
 ```mermaid
 stateDiagram-v2
     [*] --> PLAYING
-    PLAYING --> GOAL_SCORED: Ball crosses goal line
-    PLAYING --> FINISHED: matchTime >= matchDuration
+    PLAYING --> GOAL_SCORED: Goal scored (below goalLimit)
+    PLAYING --> FINISHED: Goal limit reached OR matchTime >= matchDuration
     GOAL_SCORED --> RESETTING: goalPauseTime >= goalPauseDuration
+    GOAL_SCORED --> FINISHED: matchTime >= matchDuration
     RESETTING --> PLAYING: Reset ball & players to team kickoff spots
     FINISHED --> [*]
 ```
@@ -162,71 +177,95 @@ stateDiagram-v2
 The-Ball-Game/
 ├── client/
 │   ├── index.html
-│   ├── .env.local                     # VITE_NEON_AUTH_URL, optional VITE_API_URL (gitignored)
-│   ├── package.json                   # PixiJS v8, Socket.io-client, @neondatabase/auth, Vite, TS
+│   ├── .env.local                       # VITE_NEON_AUTH_URL, optional VITE_API_URL (gitignored)
+│   ├── package.json                     # PixiJS v8, Socket.io-client, @neondatabase/auth, Vite, TS
 │   ├── tsconfig.json
 │   └── src/
-│       ├── main.ts                    # Bootstrap, routing (Auth/Profile/Dashboard/Lobby/Game) & teardown
-│       ├── style.css                  # Dark football-pitch UI, Dashboard, Lobby & HUD styles
-│       ├── GameClient.ts              # Thin PixiJS renderer + authoritative sprite reconciliation
+│       ├── main.ts                      # Bootstrap, routing (Auth/Profile/Dashboard/Lobby/Game/Results/Detail) & HUD
+│       ├── style.css                    # Dark pitch UI, Dashboard, Lobby, Match History/Results & responsive HUD
+│       ├── GameClient.ts                # Full-viewport PixiJS world container, stadium sync & sprite reconciliation
 │       ├── api/
-│       │   └── profile.ts             # GET/POST /api/me client helpers & ProfileApiError
+│       │   ├── profile.ts               # GET/POST /api/me client helpers & ProfileApiError
+│       │   └── matches.ts               # GET /api/matches & GET /api/matches/:id client helpers
 │       ├── auth/
-│       │   ├── auth.ts                # Neon Auth client & getSessionToken()
-│       │   ├── AuthUI.ts              # Sign In / Sign Up UI with backend profile integration
-│       │   └── ProfileSetupUI.ts      # Post-auth player profile creation screen & helpers
+│       │   ├── auth.ts                  # Neon Auth client & getSessionToken()
+│       │   ├── AuthUI.ts                # Sign In / Sign Up UI with backend profile integration
+│       │   └── ProfileSetupUI.ts        # Post-auth player profile creation screen
 │       ├── dashboard/
-│       │   └── DashboardUI.ts         # Clubhouse dashboard header & room actions container
+│       │   └── DashboardUI.ts           # Clubhouse dashboard with RoomActionsPanel & MatchHistoryPanel
 │       ├── lobby/
-│       │   └── RoomLobbyUI.ts         # Server-authoritative private room lobby UI
+│       │   └── RoomLobbyUI.ts           # Private room lobby UI with host-configurable match rules
+│       ├── matches/
+│       │   ├── MatchHistoryPanel.ts     # Paginated Dashboard match history with Load More & retry
+│       │   ├── MatchDetailUI.ts         # Match details view with full squads & timestamps
+│       │   └── MatchResultsUI.ts        # Post-match authoritative results screen
 │       ├── network/
-│       │   └── SocketClient.ts        # Persistent authenticated Socket.IO client wrapper
+│       │   └── SocketClient.ts          # Persistent authenticated Socket.IO client wrapper
 │       ├── rooms/
-│       │   ├── RoomActionsPanel.ts    # Create Room & Join Room (Name + Password) forms
-│       │   └── roomTypes.ts           # Shared room protocol type re-exports
+│       │   ├── RoomActionsPanel.ts      # Create Room & Join Room (Name + Password) forms
+│       │   └── roomTypes.ts             # Shared room protocol type re-exports
 │       ├── input/
-│       │   ├── Input.ts               # DOM keyboard listener + blur/visibility flush + destroy()
-│       │   ├── PlayerInput.ts         # Re-export from shared protocol
-│       │   └── PlayerInputReader.ts   # Samples Input into PlayerInput
+│       │   ├── Input.ts                 # DOM keyboard listener + blur/visibility flush + destroy()
+│       │   ├── PlayerInput.ts           # Re-export from shared protocol
+│       │   └── PlayerInputReader.ts     # Samples Input into PlayerInput
 │       └── render/
-│           ├── BallRenderer.ts        # PixiJS ball visual sync
-│           ├── FieldRenderer.ts       # PixiJS pitch lines, markings & goal nets
-│           └── PlayerRenderer.ts      # PixiJS player visual sync
+│           ├── BallRenderer.ts          # PixiJS ball visual sync
+│           ├── FieldRenderer.ts         # PixiJS pitch lines, markings & goal posts
+│           ├── PlayerRenderer.ts        # PixiJS player visual sync
+│           └── stadium/
+│               ├── StadiumRenderer.ts           # Top-level stadium layer orchestrator
+│               ├── StadiumArchitectureRenderer.ts # Stadium bowl, tiers, aisles, apron, ad boards & towers
+│               ├── CrowdRenderer.ts             # Batched procedural crowd (Mexican waves & jumps)
+│               ├── StadiumLightingRenderer.ts   # Corner floodlight beams & depth vignette
+│               └── StadiumEvents.ts             # Decoupled match event & intensity bus (future audio hook)
 ├── server/
-│   ├── .env                           # DATABASE_URL, NEON_AUTH_URL (gitignored)
-│   ├── drizzle.config.ts              # Drizzle Kit PostgreSQL configuration
-│   ├── drizzle/                       # Version-controlled SQL migrations
-│   ├── package.json                   # Socket.io, Drizzle ORM, pg, jose, @neondatabase/auth, tsx, TS
+│   ├── .env                             # DATABASE_URL, NEON_AUTH_URL (gitignored)
+│   ├── drizzle.config.ts                # Drizzle Kit PostgreSQL configuration
+│   ├── drizzle/                         # Version-controlled SQL migrations
+│   ├── package.json                     # Socket.io, Drizzle ORM, pg, jose, @neondatabase/auth, tsx, TS
 │   ├── tsconfig.json
 │   └── src/
-│       ├── index.ts                   # HTTP + authenticated Socket.IO server, RoomManager & MatchManager wiring
+│       ├── index.ts                     # HTTP + authenticated Socket.IO server, RoomManager, MatchManager & persistence
+│       ├── net/
+│       │   ├── dnsResilience.ts         # Portable DNS cache/fallback, resilient socket, sslmode=verify-full & DB retries
+│       │   └── dnsResilience.test.ts    # DNS/DB resilience & 503 unit tests (6 tests)
 │       ├── api/
-│       │   ├── profile.ts             # GET/POST /api/me player profile endpoints
-│       │   ├── profileErrors.ts       # PG 23505, JSON, and payload-size error helpers
-│       │   └── profileErrorHandling.test.ts
+│       │   ├── http.ts                  # Shared CORS, Bearer extraction, JSON response & safe error logging
+│       │   ├── profile.ts               # GET/POST /api/me player profile endpoints
+│       │   ├── profileErrors.ts         # PG 23505, JSON, and payload-size error helpers
+│       │   ├── profileErrorHandling.test.ts
+│       │   ├── matches.ts               # GET /api/matches & GET /api/matches/:id endpoints
+│       │   └── matches.test.ts          # Match History & Detail API unit tests (7 tests)
 │       ├── auth/
-│       │   └── neonAuth.ts            # JWKS JWT session validation (jose)
+│       │   ├── neonAuth.ts              # Resilient JWKS JWT session validation (jose) + startup warmup
+│       │   └── neonAuth.test.ts         # Auth & JWKS resilience unit tests (8 tests)
 │       ├── db/
-│       │   ├── client.ts              # Bounded pg Pool (Neon scale-to-zero tuned) & Drizzle client
-│       │   ├── health.ts              # DB connectivity check
-│       │   └── schema.ts              # players, matches, match_players Drizzle schema
+│       │   ├── client.ts                # Bounded pg Pool with resilient socket & verify-full TLS
+│       │   ├── health.ts                # DB connectivity check
+│       │   ├── matchRepository.ts       # Idempotent transactional match/participant writes
+│       │   ├── matchReadRepository.ts   # Match history & detail read queries with transient retries
+│       │   └── schema.ts                # players, matches, match_players Drizzle schema
 │       ├── match/
-│       │   ├── MatchManager.ts        # Authoritative match lifecycle, kick latching & immutable archives
-│       │   └── MatchManager.test.ts   # MatchManager unit tests (12 tests)
+│       │   ├── MatchManager.ts          # Authoritative match lifecycle, server clock, kick latching & archives
+│       │   ├── MatchPersistenceService.ts # Per-match serialized async persistence + background retry scheduler
+│       │   ├── MatchManager.test.ts     # MatchManager unit tests (12 tests)
+│       │   ├── MatchPersistenceService.test.ts # Persistence & retry unit tests (7 tests)
+│       │   ├── matchRulesAndTimer.test.ts # Lobby rules, server timer & goal-limit tests (6 tests)
+│       │   └── playerPhysics.test.ts    # Goal accessibility & player wall-bounce physics tests (5 tests)
 │       └── room/
-│           ├── RoomManager.ts         # Private rooms, scrypt passwords, teams, ready & 30s grace window
-│           └── RoomManager.test.ts    # RoomManager unit tests (8 tests)
+│           ├── RoomManager.ts           # Private rooms, scrypt passwords, match settings, teams, ready & 30s grace
+│           └── RoomManager.test.ts      # RoomManager unit tests (8 tests)
 ├── shared/
-│   ├── package.json                   # ES module package definition
-│   ├── protocol.ts                    # Shared network protocol DTOs (inputs, snapshots, rooms, matches)
-│   └── game/                          # Headless multi-player simulation
-│       ├── Game.ts                    # Match simulation & physics orchestrator
-│       ├── game/                      # GameState, GoalDetector, MatchState, PlayerData, SimulationSnapshot
-│       ├── math/                      # Vector2
-│       ├── objects/                   # Ball, Field, Player
-│       └── physics/                   # PhysicsBody, Collision, CollisionSystem, boundary/, geometry/
+│   ├── package.json                     # ES module package definition
+│   ├── protocol.ts                      # Shared network protocol & API DTOs (inputs, snapshots, rooms, matches)
+│   └── game/                            # Headless multi-player simulation
+│       ├── Game.ts                      # Match simulation, goal/time limits & physics orchestrator
+│       ├── game/                        # GameState, GoalDetector, MatchState, PlayerData, SimulationSnapshot
+│       ├── math/                        # Vector2
+│       ├── objects/                     # Ball, Field, Player
+│       └── physics/                     # PhysicsBody, Collision, CollisionSystem, boundary/, geometry/
 └── docs/
-    └── gameplay.png                   # In-game pitch screenshot
+    └── gameplay.png                     # In-game pitch screenshot
 ```
 
 ---
@@ -292,9 +331,9 @@ Open `http://localhost:5173`, sign up or sign in, complete your player profile, 
 ### 4. Two-Browser Local Multiplayer Test
 1. **Browser 1 (Account A):** On the Dashboard, submit **Create a Room** with a Room Name, Room Password, and Max Players.
 2. **Browser 2 (Incognito / Account B):** On the Dashboard, submit **Join a Room** using the exact Room Name and Room Password.
-3. Both players switch teams if desired and click **Mark Ready**.
-4. The host clicks **Start Match** — both browsers transition into the same authoritative PixiJS match.
-5. Clicking **Leave Match** cleanly removes the departing player from both the room and simulation and returns them to the Dashboard while the other player remains unaffected.
+3. The host can adjust **Match Duration** and **Goal Limit** in the lobby (synced in real time to all players); both players switch teams if desired and click **Mark Ready**.
+4. The host clicks **Start Match** — both browsers enter the full-viewport stadium with the live scoreboard and authoritative countdown clock.
+5. When either team reaches the goal limit or time expires, both players transition to **Match Results** (backed by PostgreSQL) and the match appears in **Match History** on the Dashboard.
 
 ### 5. Run Verification Checks & Tests
 
@@ -302,10 +341,10 @@ Open `http://localhost:5173`, sign up or sign in, complete your player profile, 
 # Server TypeScript check
 ./server/node_modules/.bin/tsc --noEmit -p server/tsconfig.json
 
-# Server unit tests (RoomManager, MatchManager, Profile error handling)
-node ./server/node_modules/tsx/dist/cli.mjs --test server/src/room/RoomManager.test.ts server/src/match/MatchManager.test.ts server/src/api/profileErrorHandling.test.ts
+# Complete server & physics test suite (61 tests across 10 suites)
+node ./server/node_modules/tsx/dist/cli.mjs --test server/src/net/dnsResilience.test.ts server/src/match/matchRulesAndTimer.test.ts server/src/auth/neonAuth.test.ts server/src/match/playerPhysics.test.ts server/src/api/matches.test.ts server/src/api/profileErrorHandling.test.ts server/src/match/MatchPersistenceService.test.ts server/src/match/MatchManager.test.ts server/src/room/RoomManager.test.ts
 
-# Client production build (tsc + Vite)
+# Client TypeScript check & production build (tsc + Vite)
 npm --prefix client run build
 ```
 
@@ -313,10 +352,11 @@ npm --prefix client run build
 
 ## 💡 Engineering Insights & Lessons Learned
 
-- **JWKS Verification vs. Cookie Proxying**: Neon Auth's client adapter replaces `session.data.session.token` with a signed `EdDSA` JWT (`set-auth-jwt`). Verifying that JWT locally against `${NEON_AUTH_URL}/.well-known/jwks.json` via `jose` eliminates unnecessary per-request round-trips to the auth server and works seamlessly for both HTTP APIs and Socket.IO handshakes.
-- **Separating `RoomManager` from `MatchManager`**: Keeping lobby/room ownership (passwords, host transfer, ready states, 30s reconnect grace) decoupled from live simulation (`MatchManager` ticks, physics, and immutable archives) makes both layers independently testable and prepares clean lifecycle hooks for M5 database persistence.
-- **Kick Latching & Immediate Broadcasts**: Edge-triggered 1-frame kicks from high-refresh-rate clients can be overwritten by the next frame's `kick: false` before a 60 Hz server tick fires. Latching rising-edge kicks on the server, consuming them once per tick, and bypassing the 20 Hz broadcast throttle on kick ticks eliminates dropped kicks and cuts visual kick latency.
-- **Snapshot-Authoritative Sprite Reconciliation**: Relying on a separate `playerLeft` event to delete PixiJS sprites created a race condition where the next `requestAnimationFrame` re-spawned the departed player from the cached `latestSnapshot`. Reconciling `playerRenderers` strictly against `latestSnapshot.players` on every frame eliminates ghost sprites across all departure paths.
+- **JWKS Verification vs. Cookie Proxying**: Neon Auth's client adapter replaces `session.data.session.token` with a signed `EdDSA` JWT (`set-auth-jwt`). Verifying that JWT locally against `${NEON_AUTH_URL}/.well-known/jwks.json` via `jose` eliminates per-request round-trips to the auth server and works seamlessly across both HTTP APIs and Socket.IO handshakes.
+- **Portable DNS & TLS Resilience**: Dual-stack OS `getaddrinfo` (`A + AAAA`) can intermittently return `ENOTFOUND` on local routers even when IPv4 `A` records resolve cleanly. Combining a short-TTL DNS cache, `dns.resolve4` + dual-stack fallback, `sslmode=verify-full` normalization, and HTTP `503` separation keeps both Neon Auth JWKS and PostgreSQL connections reliable on Windows and portable for Linux/OCI.
+- **Non-Blocking Serialized Match Persistence**: Database I/O never runs inside the 60 Hz simulation loop. `MatchPersistenceService` chains writes per `matchId`, uses idempotent upserts guarded by `WHERE status IN ('WAITING', 'PLAYING')`, and only releases `MatchManager`'s frozen archive once PostgreSQL commits finalization.
+- **Batched Procedural Crowd Rendering**: Instead of thousands of animated PixiJS display objects, spectators are baked once into spatial stand sections and independent jump clusters. Per-frame updates touch only section transforms for spatially propagating Mexican waves and celebrations at minimal CPU cost.
+- **Kick Latching & Snapshot Reconciliation**: Latching rising-edge kicks on the server and bypassing the 20 Hz broadcast throttle on kick and goal ticks eliminates dropped kicks and makes scoreboard updates instantaneous, while reconciling sprites strictly against `latestSnapshot.players` eliminates ghost players across all departure paths.
 
 ---
 
@@ -327,9 +367,9 @@ npm --prefix client run build
 - [x] **Headless Shared Simulation & Authoritative 60 Hz Server (Checkpoints 3–4)**: `shared/game/`, `shared/protocol.ts`, 60 Hz server tick, 20 Hz snapshots, and browser focus input flush.
 - [x] **Neon Auth, PostgreSQL Schema & Player Profiles (Checkpoints 5–6)**: Drizzle schema & migrations (`players`, `matches`, `match_players`), JWKS validation, `GET/POST /api/me`, and `AuthUI` / `ProfileSetupUI`.
 - [x] **Authenticated Socket.IO & `MatchManager` (Checkpoint 7)**: Verified `players.id` bound to sockets, explicit match lifecycle, immutable archives, kick latching, and authoritative sprite reconciliation.
-- [x] **Private Rooms & Graceful Departure (Checkpoint 8)**: `RoomManager` (name + salted `scrypt` password, host transfer, ready/team sync, 30s reconnect grace), persistent `SocketClient`, unified **Leave Match** teardown, and 22 passing unit tests.
+- [x] **Private Rooms & Graceful Departure (Checkpoint 8)**: `RoomManager` (name + salted `scrypt` password, host transfer, ready/team sync, 30s reconnect grace), persistent `SocketClient`, and unified **Leave Match** teardown.
+- [x] **M5 — Durable Matches, Results, History, Stadium & Match Rules**: Async `MatchPersistenceService` with background retries, `GET /api/matches` & `GET /api/matches/:id`, Dashboard Match History, Match Details & Match Results screens, top-down PixiJS stadium with dynamic Mexican-wave crowd & floodlights, player goal-pocket accessibility & wall bouncing, host-configurable duration/goal limits, live scoreboard & server-authoritative countdown clock, portable DNS/DB resilience, and 61 passing unit tests.
 
 ### Up Next
-- [ ] **M5 — Durable Matches, Results, and History**: Persist match creation, participants, and idempotent final scores to Neon PostgreSQL via `MatchManager` hooks; expose paginated match history and match detail endpoints; add in-game score/timer HUD, end-of-match results screen, and profile match history UI.
 - [ ] **M6 — OCI Deployment & Real-Network Verification**: Deploy the Node.js + Socket.IO backend behind TLS/WSS on Oracle Cloud Infrastructure and verify cross-network multiplayer.
-- [ ] **M8 — Netcode, UX & Operational Hardening**: Snapshot interpolation, empirical latency tuning, input rate/size hardening, and end-to-end browser tests.
+- [ ] **M7–M8 — Netcode, Audio & Gameplay Extensions**: Snapshot interpolation, empirical latency tuning, crowd audio wired to `StadiumEventBus`, optional half-time/side-swap support, and end-to-end browser tests.

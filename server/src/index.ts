@@ -1,3 +1,4 @@
+import "dotenv/config";
 import { Server } from "socket.io";
 import { eq } from "drizzle-orm";
 import type {
@@ -9,7 +10,7 @@ import type {
     SimpleActionAck,
 } from "../../shared/protocol.ts";
 import { createServer } from "node:http";
-import { handleCors, sendJson } from "./api/http.ts";
+import { ALLOWED_ORIGIN, handleCors, sendJson } from "./api/http.ts";
 import { createMatchesRequestHandler } from "./api/matches.ts";
 import { handleProfileRequest } from "./api/profile.ts";
 import {
@@ -27,6 +28,10 @@ import {
 } from "./match/MatchManager.ts";
 import { DrizzleMatchPersistenceStore } from "./db/matchRepository.ts";
 import { MatchPersistenceService } from "./match/MatchPersistenceService.ts";
+import {
+    isTransientNetworkOrDnsError,
+    withTransientDbRetry,
+} from "./net/dnsResilience.ts";
 import { RoomManager } from "./room/RoomManager.ts";
 
 interface SocketData {
@@ -66,7 +71,7 @@ const io = new Server<
     SocketData
 >(httpServer, {
     cors: {
-        origin: "http://localhost:5173"
+        origin: ALLOWED_ORIGIN
     }
 });
 
@@ -113,16 +118,18 @@ io.use(async (socket, next) => {
             return;
         }
 
-        const [profile] = await db
-            .select({
-                id: playersTable.id,
-                userId: playersTable.userId,
-                username: playersTable.username,
-                displayName: playersTable.displayName,
-            })
-            .from(playersTable)
-            .where(eq(playersTable.userId, authenticatedUser.id))
-            .limit(1);
+        const [profile] = await withTransientDbRetry(() =>
+            db
+                .select({
+                    id: playersTable.id,
+                    userId: playersTable.userId,
+                    username: playersTable.username,
+                    displayName: playersTable.displayName,
+                })
+                .from(playersTable)
+                .where(eq(playersTable.userId, authenticatedUser.id))
+                .limit(1)
+        );
 
         if (!profile) {
             next(new Error("Player profile not found"));
@@ -146,6 +153,15 @@ io.use(async (socket, next) => {
                 message: error.message,
             });
             next(new Error("Authentication service temporarily unavailable"));
+            return;
+        }
+
+        if (isTransientNetworkOrDnsError(error)) {
+            console.error("Socket.IO database temporarily unavailable:", {
+                name: error instanceof Error ? error.name : "UnknownError",
+                message: error instanceof Error ? error.message : String(error),
+            });
+            next(new Error("Service temporarily unavailable"));
             return;
         }
 
@@ -495,6 +511,31 @@ io.on("connection", async (socket) => {
         }
     });
 
+    socket.on("room:updateSettings", (payload: unknown, ack?: unknown) => {
+        if (activeSocketsByPlayerId.get(playerId) !== socket.id) {
+            safeAck<RoomActionAck>(ack, { ok: false, error: "Stale connection" });
+            return;
+        }
+
+        const settingsInput =
+            typeof payload === "object" && payload !== null
+                ? (payload as { durationSeconds?: unknown; goalLimit?: unknown })
+                : {};
+
+        try {
+            const room = roomManager.updateSettings(playerId, settingsInput);
+            safeAck<RoomActionAck>(ack, { ok: true, room });
+        } catch (error) {
+            safeAck<RoomActionAck>(ack, {
+                ok: false,
+                error:
+                    error instanceof Error
+                        ? error.message
+                        : "Unable to update match settings",
+            });
+        }
+    });
+
     socket.on("room:startMatch", async (ack?: unknown) => {
         if (activeSocketsByPlayerId.get(playerId) !== socket.id) {
             safeAck<SimpleActionAck>(ack, { ok: false, error: "Stale connection" });
@@ -505,7 +546,7 @@ io.on("connection", async (socket) => {
 
         try {
             const prepared = roomManager.prepareMatchStart(playerId);
-            const createdMatch = matchManager.createMatch();
+            const createdMatch = matchManager.createMatch(prepared.settings);
             createdMatchId = createdMatch.matchId;
 
             for (const participant of prepared.participants) {
@@ -656,6 +697,16 @@ io.on("connection", async (socket) => {
                     matchId: match.matchId,
                 };
                 socket.emit("room:matchStarting", startingPayload);
+
+                const currentSnapshot = matchManager.getCurrentSnapshot(
+                    match.matchId
+                );
+                if (currentSnapshot) {
+                    socket.emit("message", {
+                        type: "state",
+                        snapshot: currentSnapshot,
+                    });
+                }
             } catch (error) {
                 console.error(
                     "Failed to reattach player to active match:",

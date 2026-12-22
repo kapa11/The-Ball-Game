@@ -33,6 +33,13 @@ function escapeHtml(value: string): string {
         .replace(/'/g, "&#39;");
 }
 
+function formatMatchClock(remainingSeconds: number): string {
+    const clamped = Math.max(0, Math.ceil(remainingSeconds));
+    const minutes = Math.floor(clamped / 60);
+    const seconds = clamped % 60;
+    return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+}
+
 async function startGame(
     user: AuthenticatedUser,
     room: RoomSessionState,
@@ -43,10 +50,51 @@ async function startGame(
 
     appContainer.innerHTML = "";
 
+    // Full-viewport container mounted inside #app so the match canvas fills the
+    // visible screen without being pushed below #app's 100vh block.
+    const gameViewport = document.createElement("div");
+    gameViewport.className = "tbg-game-viewport";
+    appContainer.appendChild(gameViewport);
+
     let tornDown = false;
     let isLeaving = false;
     let app: Application | null = null;
     let gameClient: GameClient | null = null;
+
+    // Unified fixed topbar holding the centered Live Scoreboard and top-right HUD
+    // in separate non-overlapping layout tracks across all viewport widths.
+    const topBar = document.createElement("div");
+    topBar.className = "tbg-game-topbar";
+
+    const scoreboard = document.createElement("div");
+    scoreboard.className = "tbg-live-scoreboard";
+    scoreboard.setAttribute("aria-live", "polite");
+    scoreboard.innerHTML = `
+        <div class="tbg-live-team tbg-live-team--red">
+            <span class="tbg-live-team-dot"></span>
+            <span class="tbg-live-team-label">RED</span>
+            <strong class="tbg-live-score" id="tbg-live-red-score">0</strong>
+        </div>
+        <div class="tbg-live-clock-wrap">
+            <strong class="tbg-live-clock" id="tbg-live-clock">${formatMatchClock(room.settings.durationSeconds)}</strong>
+            <span class="tbg-live-limit" id="tbg-live-limit">First to ${room.settings.goalLimit}</span>
+        </div>
+        <div class="tbg-live-team tbg-live-team--blue">
+            <strong class="tbg-live-score" id="tbg-live-blue-score">0</strong>
+            <span class="tbg-live-team-label">BLUE</span>
+            <span class="tbg-live-team-dot"></span>
+        </div>
+    `;
+
+    const redScoreEl = scoreboard.querySelector<HTMLElement>("#tbg-live-red-score");
+    const blueScoreEl = scoreboard.querySelector<HTMLElement>("#tbg-live-blue-score");
+    const clockEl = scoreboard.querySelector<HTMLElement>("#tbg-live-clock");
+    const limitEl = scoreboard.querySelector<HTMLElement>("#tbg-live-limit");
+
+    let lastRenderedRed = 0;
+    let lastRenderedBlue = 0;
+    let lastRenderedClock = formatMatchClock(room.settings.durationSeconds);
+    let lastRenderedLimit = room.settings.goalLimit;
 
     // Top-right session HUD bar (Room Name + User + Leave Match + Sign Out)
     const hud = document.createElement("div");
@@ -60,7 +108,10 @@ async function startGame(
         <button type="button" class="tbg-signout-btn" id="tbg-game-leave-btn">Leave Match</button>
         <button type="button" class="tbg-signout-btn" id="tbg-signout-btn">Sign Out</button>
     `;
-    document.body.appendChild(hud);
+
+    topBar.appendChild(scoreboard);
+    topBar.appendChild(hud);
+    document.body.appendChild(topBar);
 
     const hudErrorEl = hud.querySelector<HTMLElement>("#tbg-game-hud-error");
     const leaveBtn = hud.querySelector<HTMLButtonElement>("#tbg-game-leave-btn");
@@ -94,7 +145,8 @@ async function startGame(
             app = null;
         }
 
-        hud.remove();
+        topBar.remove();
+        gameViewport.remove();
         gameStarted = false;
     };
 
@@ -144,13 +196,15 @@ async function startGame(
         }
     });
 
-    // Existing PixiJS game initialization logic
+    // Initialize PixiJS sized to the full-viewport match container.
     const pixiApp = new Application();
 
     await pixiApp.init({
-        width: 1400,
-        height: 800,
-        backgroundColor: 0x111111,
+        resizeTo: gameViewport,
+        backgroundColor: 0x070b09,
+        antialias: true,
+        autoDensity: true,
+        resolution: Math.min(window.devicePixelRatio || 1, 2),
     });
 
     // If the player left or signed out while PixiJS was initializing, clean up immediately.
@@ -160,9 +214,46 @@ async function startGame(
     }
 
     app = pixiApp;
-    document.body.appendChild(app.canvas);
+    gameViewport.appendChild(app.canvas);
 
     gameClient = new GameClient(app, socketClient, matchId, {
+        onSnapshot: (snapshot) => {
+            if (tornDown) return;
+
+            if (snapshot.score.left !== lastRenderedRed) {
+                lastRenderedRed = snapshot.score.left;
+                if (redScoreEl) {
+                    redScoreEl.textContent = String(lastRenderedRed);
+                }
+            }
+
+            if (snapshot.score.right !== lastRenderedBlue) {
+                lastRenderedBlue = snapshot.score.right;
+                if (blueScoreEl) {
+                    blueScoreEl.textContent = String(lastRenderedBlue);
+                }
+            }
+
+            const nextClock = formatMatchClock(snapshot.remainingSeconds);
+            if (nextClock !== lastRenderedClock) {
+                lastRenderedClock = nextClock;
+                if (clockEl) {
+                    clockEl.textContent = nextClock;
+                    clockEl.classList.toggle(
+                        "tbg-live-clock--urgent",
+                        snapshot.remainingSeconds <= 30 &&
+                            snapshot.remainingSeconds > 0
+                    );
+                }
+            }
+
+            if (snapshot.goalLimit !== lastRenderedLimit) {
+                lastRenderedLimit = snapshot.goalLimit;
+                if (limitEl) {
+                    limitEl.textContent = `First to ${lastRenderedLimit}`;
+                }
+            }
+        },
         onMatchEnded: (info) => {
             if (tornDown) return;
             teardownGame();

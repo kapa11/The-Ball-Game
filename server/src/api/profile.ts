@@ -9,6 +9,10 @@ import {
     validateSession,
 } from "../auth/neonAuth.ts";
 import {
+    isTransientNetworkOrDnsError,
+    withTransientDbRetry,
+} from "../net/dnsResilience.ts";
+import {
     getBearerToken,
     handleCors,
     logSafeApiError,
@@ -88,11 +92,13 @@ export async function handleProfileRequest(
 
         // GET /api/me — retrieve the player's profile.
         if (req.method === "GET") {
-            const [profile] = await db
-                .select()
-                .from(players)
-                .where(eq(players.userId, user.id))
-                .limit(1);
+            const [profile] = await withTransientDbRetry(() =>
+                db
+                    .select()
+                    .from(players)
+                    .where(eq(players.userId, user.id))
+                    .limit(1)
+            );
 
             if (!profile) {
                 sendJson(res, 404, {
@@ -213,6 +219,14 @@ export async function handleProfileRequest(
         if (extractPgErrorCode(error) === "23505") {
             sendJson(res, 409, {
                 error: "Username is already taken",
+            });
+            return;
+        }
+
+        if (isTransientNetworkOrDnsError(error)) {
+            logSafeApiError("Profile API database unavailable:", error);
+            sendJson(res, 503, {
+                error: "Database temporarily unavailable. Please try again.",
             });
             return;
         }

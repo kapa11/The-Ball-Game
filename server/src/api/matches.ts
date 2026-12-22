@@ -6,6 +6,7 @@ import {
     type AuthenticatedUser,
 } from "../auth/neonAuth.ts";
 import type { MatchReadStore } from "../db/matchReadRepository.ts";
+import { isTransientNetworkOrDnsError } from "../net/dnsResilience.ts";
 import {
     getBearerToken,
     handleCors,
@@ -196,6 +197,14 @@ export function createMatchesRequestHandler(deps: MatchesHandlerDeps) {
                 logSafeApiError("Matches API auth configuration error:", error);
                 sendJson(res, 500, {
                     error: "Authentication service is misconfigured",
+                });
+                return;
+            }
+
+            if (isTransientNetworkOrDnsError(error)) {
+                logSafeApiError("Matches API database unavailable:", error);
+                sendJson(res, 503, {
+                    error: "Database temporarily unavailable. Please try again.",
                 });
                 return;
             }

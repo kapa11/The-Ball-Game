@@ -7,11 +7,16 @@ import { CollisionSystem } from "./physics/CollisionSystem.ts";
 import { MatchState } from "./game/MatchState.ts";
 import { GoalDetector } from "./game/GoalDetector.ts";
 import { GameState } from "./game/GameState.ts";
-import type { PlayerInput } from "../protocol.ts";
+import {
+    DEFAULT_GOAL_LIMIT,
+    DEFAULT_MATCH_DURATION_SECONDS,
+    type PlayerInput,
+} from "../protocol.ts";
 import type { PlayerData, PlayerInputs, Team } from "./game/PlayerData.ts";
 
 export interface GameOptions {
     matchDuration?: number;
+    goalLimit?: number;
     goalPauseDuration?: number;
 }
 
@@ -23,17 +28,20 @@ export class Game {
     readonly matchState: MatchState;
 
     private readonly matchDuration: number;
+    private readonly goalLimit: number;
     private readonly goalPauseDuration: number;
 
     static readonly PLAYER_BALL_RESTITUTION = 0.2;
     static readonly WALL_RESTITUTION = 0.6;
     static readonly PLAYER_WALL_RESTITUTION = 0.25;
 
-    static readonly MATCH_DURATION = 2000; // seconds
+    static readonly MATCH_DURATION = DEFAULT_MATCH_DURATION_SECONDS; // seconds (5 min default)
+    static readonly GOAL_LIMIT = DEFAULT_GOAL_LIMIT; // goals (5 goals default)
     static readonly GOAL_PAUSE_DURATION = 4; // seconds
 
     constructor(options?: GameOptions) {
         this.matchDuration = options?.matchDuration ?? Game.MATCH_DURATION;
+        this.goalLimit = options?.goalLimit ?? Game.GOAL_LIMIT;
         this.goalPauseDuration = options?.goalPauseDuration ?? Game.GOAL_PAUSE_DURATION;
 
         // Create game objects
@@ -124,7 +132,14 @@ export class Game {
             playerData.body.acceleration = new Vector2();
         }
 
-        this.matchState.state = GameState.GOAL_SCORED;
+        if (
+            this.matchState.scoreLeft >= this.goalLimit ||
+            this.matchState.scoreRight >= this.goalLimit
+        ) {
+            this.matchState.state = GameState.FINISHED;
+        } else {
+            this.matchState.state = GameState.GOAL_SCORED;
+        }
     }
 
     private resetAfterGoal() {
@@ -155,7 +170,12 @@ export class Game {
         this.matchState.state = GameState.PLAYING;
     }
     
-    private getSnapshot(): SimulationSnapshot {
+    public getSnapshot(serverTimeMs?: number): SimulationSnapshot {
+        const remainingSeconds = Math.max(
+            0,
+            this.matchDuration - this.matchState.matchTime
+        );
+
         return {
             players: Array.from(this.players.values(), (playerData) => ({
                 id: playerData.id,
@@ -179,14 +199,31 @@ export class Game {
             },
 
             timer: this.matchState.matchTime,
+            durationSeconds: this.matchDuration,
+            remainingSeconds,
+            goalLimit: this.goalLimit,
+            ...(serverTimeMs !== undefined ? { serverTimeMs } : {}),
             phase: this.matchState.state,
         };
     }
 
-    update(dt: number, inputs: PlayerInputs): SimulationSnapshot {
+    update(
+        dt: number,
+        inputs: PlayerInputs,
+        authoritativeElapsedSeconds?: number
+    ): SimulationSnapshot {
+        if (this.matchState.state === GameState.FINISHED) {
+            return this.getSnapshot();
+        }
+
+        if (authoritativeElapsedSeconds !== undefined) {
+            this.matchState.matchTime = Math.max(0, authoritativeElapsedSeconds);
+        }
 
         if (this.matchState.state === GameState.PLAYING) {
-            this.matchState.matchTime += dt;
+            if (authoritativeElapsedSeconds === undefined) {
+                this.matchState.matchTime += dt;
+            }
 
             for (const [id, playerData] of this.players) {
                 const input = inputs.get(id) ?? this.getNeutralInput();
@@ -240,15 +277,23 @@ export class Game {
         }
 
         else if (this.matchState.state === GameState.GOAL_SCORED) {
-             this.matchState.goalPauseTime += dt;
+            if (this.matchState.matchTime >= this.matchDuration) {
+                this.matchState.state = GameState.FINISHED;
+            } else {
+                this.matchState.goalPauseTime += dt;
 
-            if (this.matchState.goalPauseTime >= this.goalPauseDuration) {
-                this.matchState.state = GameState.RESETTING;
+                if (this.matchState.goalPauseTime >= this.goalPauseDuration) {
+                    this.matchState.state = GameState.RESETTING;
+                }
             }
         }
 
         else if (this.matchState.state === GameState.RESETTING) {
-            this.resetAfterGoal();
+            if (this.matchState.matchTime >= this.matchDuration) {
+                this.matchState.state = GameState.FINISHED;
+            } else {
+                this.resetAfterGoal();
+            }
         }
 
         return this.getSnapshot();

@@ -1,10 +1,17 @@
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import type { Team } from "../../../shared/game/game/PlayerData.ts";
-import type {
-    MaxPlayersOption,
-    RoomPlayerPayload,
-    RoomStatePayload,
-    RoomStatus,
+import {
+    DEFAULT_GOAL_LIMIT,
+    DEFAULT_MATCH_DURATION_SECONDS,
+    MAX_GOAL_LIMIT,
+    MAX_MATCH_DURATION_SECONDS,
+    MIN_GOAL_LIMIT,
+    MIN_MATCH_DURATION_SECONDS,
+    type MatchSettings,
+    type MaxPlayersOption,
+    type RoomPlayerPayload,
+    type RoomStatePayload,
+    type RoomStatus,
 } from "../../../shared/protocol.ts";
 import type { AuthenticatedPlayerIdentity } from "../match/MatchManager.ts";
 
@@ -29,6 +36,7 @@ interface PrivateRoom {
     hostPlayerId: string;
     status: RoomStatus;
     matchId: string | null;
+    settings: MatchSettings;
     members: Map<string, RoomMember>;
     createdAt: Date;
 }
@@ -47,6 +55,7 @@ export interface RoomManagerOptions {
 export interface PreparedMatchStart {
     roomId: string;
     roomName: string;
+    settings: MatchSettings;
     participants: readonly (AuthenticatedPlayerIdentity & { team: Team })[];
 }
 
@@ -138,6 +147,10 @@ export class RoomManager {
             hostPlayerId: host.playerId,
             status: "LOBBY",
             matchId: null,
+            settings: {
+                durationSeconds: DEFAULT_MATCH_DURATION_SECONDS,
+                goalLimit: DEFAULT_GOAL_LIMIT,
+            },
             members: new Map([[host.playerId, hostMember]]),
             createdAt: new Date(),
         };
@@ -288,6 +301,45 @@ export class RoomManager {
         return state;
     }
 
+    public updateSettings(
+        requesterPlayerId: string,
+        input: {
+            durationSeconds?: unknown;
+            goalLimit?: unknown;
+        }
+    ): RoomStatePayload {
+        const room = this.requirePlayerRoom(requesterPlayerId);
+
+        if (room.hostPlayerId !== requesterPlayerId) {
+            throw new Error("Only the room host can change match settings");
+        }
+
+        if (room.status !== "LOBBY" || room.matchId !== null) {
+            throw new Error(
+                "Match settings are locked while a match is in progress"
+            );
+        }
+
+        const nextDuration =
+            input.durationSeconds !== undefined
+                ? this.validateDurationSeconds(input.durationSeconds)
+                : room.settings.durationSeconds;
+
+        const nextGoalLimit =
+            input.goalLimit !== undefined
+                ? this.validateGoalLimit(input.goalLimit)
+                : room.settings.goalLimit;
+
+        room.settings = {
+            durationSeconds: nextDuration,
+            goalLimit: nextGoalLimit,
+        };
+
+        const state = this.toPayload(room);
+        this.hooks.onRoomUpdated?.(state);
+        return state;
+    }
+
     public leaveRoom(playerId: string): {
         roomId: string;
         remainingRoom: RoomStatePayload | null;
@@ -426,6 +478,7 @@ export class RoomManager {
         return {
             roomId: room.roomId,
             roomName: room.name,
+            settings: { ...room.settings },
             participants: members.map((m) => ({
                 playerId: m.playerId,
                 userId: m.userId,
@@ -652,6 +705,34 @@ export class RoomManager {
         return rawMax as MaxPlayersOption;
     }
 
+    private validateDurationSeconds(rawDuration: unknown): number {
+        if (
+            typeof rawDuration !== "number" ||
+            !Number.isInteger(rawDuration) ||
+            rawDuration < MIN_MATCH_DURATION_SECONDS ||
+            rawDuration > MAX_MATCH_DURATION_SECONDS
+        ) {
+            throw new Error(
+                `Match duration must be an integer between ${MIN_MATCH_DURATION_SECONDS} and ${MAX_MATCH_DURATION_SECONDS} seconds`
+            );
+        }
+        return rawDuration;
+    }
+
+    private validateGoalLimit(rawGoalLimit: unknown): number {
+        if (
+            typeof rawGoalLimit !== "number" ||
+            !Number.isInteger(rawGoalLimit) ||
+            rawGoalLimit < MIN_GOAL_LIMIT ||
+            rawGoalLimit > MAX_GOAL_LIMIT
+        ) {
+            throw new Error(
+                `Goal limit must be an integer between ${MIN_GOAL_LIMIT} and ${MAX_GOAL_LIMIT}`
+            );
+        }
+        return rawGoalLimit;
+    }
+
     private toPayload(room: PrivateRoom): RoomStatePayload {
         const players: RoomPlayerPayload[] = Array.from(
             room.members.values(),
@@ -673,6 +754,7 @@ export class RoomManager {
             hostPlayerId: room.hostPlayerId,
             status: room.status,
             matchId: room.matchId,
+            settings: { ...room.settings },
             players,
         };
     }

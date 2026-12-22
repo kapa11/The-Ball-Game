@@ -1,3 +1,10 @@
+import {
+    MAX_GOAL_LIMIT,
+    MAX_MATCH_DURATION_SECONDS,
+    MIN_GOAL_LIMIT,
+    MIN_MATCH_DURATION_SECONDS,
+    type MatchSettings,
+} from "../../../shared/protocol.ts";
 import { auth } from "../auth/auth";
 import type { AuthenticatedUser } from "../auth/AuthUI";
 import type { SocketClient } from "../network/SocketClient";
@@ -22,6 +29,18 @@ function getInitials(name: string): string {
     if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
     return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
 }
+
+function formatDurationLabel(seconds: number): string {
+    const mins = Math.floor(seconds / 60);
+    const secs = seconds % 60;
+    if (secs === 0) {
+        return `${mins} min`;
+    }
+    return `${mins}:${String(secs).padStart(2, "0")}`;
+}
+
+const DURATION_PRESETS_SECONDS = [120, 180, 300, 600, 900];
+const GOAL_LIMIT_PRESETS = [3, 5, 7, 10];
 
 export class RoomLobbyUI {
     private readonly container: HTMLElement;
@@ -281,6 +300,9 @@ export class RoomLobbyUI {
                         <span id="tbg-lobby-error-text">${escapeHtml(this.errorMessage ?? "")}</span>
                     </div>
 
+                    <!-- Match Settings Bar (Host configurable, synced to all players) -->
+                    ${this.renderMatchSettingsSection(state, isHost)}
+
                     <!-- Teams Grid (RED vs BLUE) -->
                     <section class="tbg-teams-grid">
                         ${this.renderTeamColumn("RED", "Red Squad", redPlayers, maxPerTeam, currentPlayerId)}
@@ -350,7 +372,120 @@ export class RoomLobbyUI {
         this.container.appendChild(screen);
         this.rootEl = screen;
 
-        this.bindEvents(screen, state, currentPlayer);
+        this.bindEvents(screen, state, currentPlayer, isHost);
+    }
+
+    private renderMatchSettingsSection(
+        state: RoomSessionState,
+        isHost: boolean
+    ): string {
+        const { durationSeconds, goalLimit } = state.settings;
+        const canEdit = isHost && state.status === "LOBBY";
+        const durationMinutes = Math.round(durationSeconds / 60);
+        const isCustomDuration = !DURATION_PRESETS_SECONDS.includes(durationSeconds);
+        const isCustomGoal = !GOAL_LIMIT_PRESETS.includes(goalLimit);
+
+        if (!canEdit) {
+            return `
+                <section class="tbg-lobby-settings" aria-label="Match settings">
+                    <div class="tbg-lobby-settings-head">
+                        <span class="tbg-panel-eyebrow">Match Rules</span>
+                        <span class="tbg-badge tbg-badge--capacity">
+                            ${state.status === "LOBBY" ? "Host Controlled" : "Locked"}
+                        </span>
+                    </div>
+                    <div class="tbg-lobby-settings-summary">
+                        <div class="tbg-setting-readout">
+                            <span class="tbg-setting-label">Match Duration</span>
+                            <strong class="tbg-setting-value" id="tbg-setting-duration-display">
+                                ${escapeHtml(formatDurationLabel(durationSeconds))}
+                            </strong>
+                        </div>
+                        <div class="tbg-setting-readout">
+                            <span class="tbg-setting-label">Goal Limit</span>
+                            <strong class="tbg-setting-value" id="tbg-setting-goals-display">
+                                First to ${goalLimit} Goal${goalLimit === 1 ? "" : "s"}
+                            </strong>
+                        </div>
+                        <p class="tbg-setting-note">
+                            Match ends as soon as either team reaches the goal limit or time expires.
+                        </p>
+                    </div>
+                </section>
+            `;
+        }
+
+        const durationOptions = DURATION_PRESETS_SECONDS.map(
+            (sec) => `
+                <option value="${sec}" ${durationSeconds === sec ? "selected" : ""}>
+                    ${formatDurationLabel(sec)}
+                </option>
+            `
+        ).join("");
+
+        const goalOptions = GOAL_LIMIT_PRESETS.map(
+            (goals) => `
+                <option value="${goals}" ${goalLimit === goals ? "selected" : ""}>
+                    ${goals} Goal${goals === 1 ? "" : "s"}
+                </option>
+            `
+        ).join("");
+
+        return `
+            <section class="tbg-lobby-settings" aria-label="Match settings">
+                <div class="tbg-lobby-settings-head">
+                    <div>
+                        <span class="tbg-panel-eyebrow">Match Rules</span>
+                        <span class="tbg-setting-note">Ends when either limit is reached</span>
+                    </div>
+                    <span class="tbg-role-tag tbg-role-tag--host">Host Settings</span>
+                </div>
+
+                <div class="tbg-lobby-settings-controls">
+                    <div class="tbg-setting-control-group">
+                        <label class="tbg-label" for="tbg-setting-duration-select">Match Duration</label>
+                        <div class="tbg-setting-input-row">
+                            <select class="tbg-input tbg-select" id="tbg-setting-duration-select">
+                                ${durationOptions}
+                                <option value="custom" ${isCustomDuration ? "selected" : ""}>Custom (min)</option>
+                            </select>
+                            <input
+                                type="number"
+                                class="tbg-input tbg-setting-custom-input"
+                                id="tbg-setting-duration-custom"
+                                min="${Math.ceil(MIN_MATCH_DURATION_SECONDS / 60)}"
+                                max="${Math.floor(MAX_MATCH_DURATION_SECONDS / 60)}"
+                                step="1"
+                                value="${durationMinutes}"
+                                aria-label="Custom duration in minutes"
+                                ${isCustomDuration ? "" : "hidden"}
+                            />
+                        </div>
+                    </div>
+
+                    <div class="tbg-setting-control-group">
+                        <label class="tbg-label" for="tbg-setting-goals-select">Goal Limit</label>
+                        <div class="tbg-setting-input-row">
+                            <select class="tbg-input tbg-select" id="tbg-setting-goals-select">
+                                ${goalOptions}
+                                <option value="custom" ${isCustomGoal ? "selected" : ""}>Custom</option>
+                            </select>
+                            <input
+                                type="number"
+                                class="tbg-input tbg-setting-custom-input"
+                                id="tbg-setting-goals-custom"
+                                min="${MIN_GOAL_LIMIT}"
+                                max="${MAX_GOAL_LIMIT}"
+                                step="1"
+                                value="${goalLimit}"
+                                aria-label="Custom goal limit"
+                                ${isCustomGoal ? "" : "hidden"}
+                            />
+                        </div>
+                    </div>
+                </div>
+            </section>
+        `;
     }
 
     private renderTeamColumn(
@@ -473,7 +608,8 @@ export class RoomLobbyUI {
     private bindEvents(
         screen: HTMLElement,
         state: RoomSessionState,
-        currentPlayer: RoomPlayer | undefined
+        currentPlayer: RoomPlayer | undefined,
+        isHost: boolean
     ): void {
         const copyBtn = screen.querySelector<HTMLButtonElement>("#tbg-copy-name-btn");
         const copyLabel = screen.querySelector<HTMLElement>("#tbg-copy-name-label");
@@ -482,6 +618,100 @@ export class RoomLobbyUI {
         const startBtn = screen.querySelector<HTMLButtonElement>("#tbg-start-match-btn");
         const signOutBtn = screen.querySelector<HTMLButtonElement>("#tbg-lobby-signout");
         const teamSwitchBtns = screen.querySelectorAll<HTMLButtonElement>("[data-switch-team]");
+
+        if (isHost && state.status === "LOBBY") {
+            const durationSelect = screen.querySelector<HTMLSelectElement>(
+                "#tbg-setting-duration-select"
+            );
+            const durationCustom = screen.querySelector<HTMLInputElement>(
+                "#tbg-setting-duration-custom"
+            );
+            const goalsSelect = screen.querySelector<HTMLSelectElement>(
+                "#tbg-setting-goals-select"
+            );
+            const goalsCustom = screen.querySelector<HTMLInputElement>(
+                "#tbg-setting-goals-custom"
+            );
+
+            const pushSettings = async (next: MatchSettings) => {
+                try {
+                    const updated = await this.socketClient.updateRoomSettings(next);
+                    this.state = updated;
+                    this.errorMessage = null;
+                    this.render();
+                } catch (err) {
+                    this.showLobbyError(
+                        err instanceof Error
+                            ? err.message
+                            : "Unable to update match settings."
+                    );
+                }
+            };
+
+            durationSelect?.addEventListener("change", () => {
+                if (durationSelect.value === "custom") {
+                    if (durationCustom) {
+                        durationCustom.hidden = false;
+                        durationCustom.focus();
+                    }
+                    return;
+                }
+                if (durationCustom) {
+                    durationCustom.hidden = true;
+                }
+                const durationSeconds = Number(durationSelect.value);
+                if (Number.isInteger(durationSeconds)) {
+                    void pushSettings({
+                        durationSeconds,
+                        goalLimit: this.state.settings.goalLimit,
+                    });
+                }
+            });
+
+            durationCustom?.addEventListener("change", () => {
+                const mins = Number(durationCustom.value);
+                if (!Number.isInteger(mins)) {
+                    this.showLobbyError("Custom duration must be a whole number of minutes.");
+                    return;
+                }
+                void pushSettings({
+                    durationSeconds: mins * 60,
+                    goalLimit: this.state.settings.goalLimit,
+                });
+            });
+
+            goalsSelect?.addEventListener("change", () => {
+                if (goalsSelect.value === "custom") {
+                    if (goalsCustom) {
+                        goalsCustom.hidden = false;
+                        goalsCustom.focus();
+                    }
+                    return;
+                }
+                if (goalsCustom) {
+                    goalsCustom.hidden = true;
+                }
+                const goalLimit = Number(goalsSelect.value);
+                if (Number.isInteger(goalLimit)) {
+                    void pushSettings({
+                        durationSeconds: this.state.settings.durationSeconds,
+                        goalLimit,
+                    });
+                }
+            });
+
+            goalsCustom?.addEventListener("change", () => {
+                const goalLimit = Number(goalsCustom.value);
+                if (!Number.isInteger(goalLimit)) {
+                    this.showLobbyError("Goal limit must be a whole number.");
+                    return;
+                }
+                void pushSettings({
+                    durationSeconds: this.state.settings.durationSeconds,
+                    goalLimit,
+                });
+            });
+        }
 
         copyBtn?.addEventListener("click", async () => {
             try {

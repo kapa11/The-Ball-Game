@@ -4,6 +4,7 @@ import type {
     JoinRoomRequest,
     MatchAbandonedPayload,
     MatchJoinedPayload,
+    MatchSettings,
     MatchSummaryPayload,
     PlayerInput,
     RoomActionAck,
@@ -117,6 +118,19 @@ export class SocketClient {
         const res = await this.emitWithAck<RoomActionAck>("room:switchTeam", {
             team,
         });
+        if (!res.ok) {
+            throw new Error(res.error);
+        }
+        return res.room;
+    }
+
+    public async updateRoomSettings(
+        settings: MatchSettings
+    ): Promise<RoomStatePayload> {
+        const res = await this.emitWithAck<RoomActionAck>(
+            "room:updateSettings",
+            settings
+        );
         if (!res.ok) {
             throw new Error(res.error);
         }

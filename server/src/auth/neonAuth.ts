@@ -10,6 +10,7 @@ import {
     type FetchImplementation,
     type RemoteJWKSet,
 } from "jose";
+import { sharedDnsResolver } from "../net/dnsResilience.ts";
 
 // Increase Node's Happy Eyeballs attempt timeout (default 250ms is too low
 // for cold TLS handshakes to remote Neon Auth / PostgreSQL endpoints on Windows).
@@ -265,7 +266,7 @@ function ipv4HttpGet(
             {
                 method: options.method,
                 headers,
-                family: 4,
+                lookup: sharedDnsResolver.lookup as net.LookupFunction,
             },
             (res) => {
                 const chunks: Buffer[] = [];
@@ -313,6 +314,7 @@ function ipv4HttpGet(
         options.signal.addEventListener("abort", onAbort, { once: true });
 
         req.on("error", (err) => {
+            sharedDnsResolver.invalidate(parsed.hostname);
             options.signal.removeEventListener("abort", onAbort);
             reject(err);
         });
