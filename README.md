@@ -31,8 +31,8 @@ Instead of slapping together a quick prototype inside a monolithic rendering loo
 | **Checkpoint 7** | ✅ | **Authenticated Socket.IO & `MatchManager`**: Socket.IO handshake auth binding stable `players.id` UUIDs, explicit per-match `MatchManager` lifecycle (`WAITING` → `PLAYING` → `COMPLETED`/`ABANDONED`), immutable archives, kick latching + immediate kick broadcasts, and authoritative client sprite reconciliation. |
 | **Checkpoint 8** | ✅ | **Private Room Management & Graceful Departure**: Server-authoritative `RoomManager` (Room Name + salted `scrypt` password, team switching, ready states, host-only start, 30s reconnect grace), persistent `SocketClient` across Dashboard → Lobby → Game, and unified **Leave Match** teardown. |
 | **M5 — Durable Matches, Stadium & Rules** | ✅ | **Durable Match Persistence, History/Results UI, Top-Down Stadium, Goal-Area Physics, Host-Configurable Timer/Goal Limits & Network Resilience**: Async `MatchPersistenceService` with background retries, `GET /api/matches` & `GET /api/matches/:id`, Dashboard Match History, Match Details & Match Results screens, PixiJS stadium with dynamic Mexican-wave crowd & corner floodlights, player goal-area entry + wall bouncing, host-configurable duration/goal limits with live scoreboard HUD, portable DNS/DB resilience (`sslmode=verify-full`, HTTP 503 handling), and **61 passing unit tests across 10 suites**. |
-| **M6 — OCI Deployment** | 🎯 *(Up Next)* | Deploy the Node.js + Socket.IO backend behind TLS/WSS on Oracle Cloud Infrastructure and verify cross-network multiplayer. |
-| **M7–M8** | 📋 *(Planned)* | **Netcode Tuning (Snapshot Interpolation / Latency Tuning), Future Half-Time & Crowd Audio Integration, and End-to-End Browser Tests**. |
+| **M6 — Production Deployment** | ✅ | **Production Deployment on Vercel, OCI & Neon**: Backend deployed on OCI Ubuntu behind Caddy HTTPS/WSS (`https://api.roboskope.com`), frontend on Vercel (`https://the-ball-game-client.vercel.app`), Neon `production` PostgreSQL + Neon Auth, verified end-to-end across two separate devices. |
+| **M7–M8** | 🎯 *(Up Next)* | **Netcode Tuning (Snapshot Interpolation / Latency Tuning), Future Half-Time & Crowd Audio Integration, and End-to-End Browser Tests**. |
 
 ---
 
@@ -350,6 +350,337 @@ npm --prefix client run build
 
 ---
 
+## ☁️ Production Deployment (Vercel + OCI + Neon)
+
+The Ball Game is deployed in production across **Vercel** (frontend), **Oracle Cloud Infrastructure (OCI)** (Node.js + Socket.IO backend behind Caddy HTTPS/WSS), and **Neon** (managed PostgreSQL + Neon Auth).
+
+### Production Architecture
+
+```mermaid
+flowchart LR
+    Browser["Player Browsers (Multiple Devices)"]
+    Vercel["Vercel Frontend\nhttps://the-ball-game-client.vercel.app"]
+    NeonAuth["Neon Auth Service\n(EdDSA JWT + JWKS)"]
+    Caddy["Caddy Reverse Proxy (OCI)\nhttps://api.roboskope.com\n(TCP 80/443, Auto-TLS, WSS)"]
+    NodeServer["Node.js + Socket.IO Server\n127.0.0.1:3000 (localhost only)"]
+    NeonDB["Neon PostgreSQL\nProject: the-ball-game\nDB: tbg_db (production branch)"]
+
+    Browser -->|"Static SPA (HTTPS)"| Vercel
+    Browser -->|"Sign In / Sign Up / Session"| NeonAuth
+    Browser -->|"HTTP API & Socket.IO (HTTPS/WSS)"| Caddy
+    Caddy -->|"Reverse Proxy"| NodeServer
+    NodeServer -->|"JWKS JWT Verification"| NeonAuth
+    NodeServer -->|"Drizzle ORM (sslmode=verify-full)"| NeonDB
+```
+
+### Deployment Contents
+1. [OCI Instance Creation and Initial Setup](#1-oci-instance-creation-and-initial-setup)
+2. [Installing the Runtime and Preparing the Server](#2-installing-the-runtime-and-preparing-the-server)
+3. [Production Environment Configuration](#3-production-environment-configuration)
+4. [Neon PostgreSQL Production Database](#4-neon-postgresql-production-database)
+5. [Backend Domain and DNS Configuration](#5-backend-domain-and-dns-configuration)
+6. [Caddy Reverse Proxy and HTTPS](#6-caddy-reverse-proxy-and-https)
+7. [OCI Firewall and Network Security](#7-oci-firewall-and-network-security)
+8. [Vercel Frontend Production Configuration](#8-vercel-frontend-production-configuration)
+9. [Neon Auth Production Configuration](#9-neon-auth-production-configuration)
+10. [Troubleshooting: JioAirFiber DNS Resolution Issue](#10-troubleshooting-jioairfiber-dns-resolution-issue)
+11. [Production Database Reset](#11-production-database-reset)
+12. [Final End-to-End Verification](#12-final-end-to-end-verification)
+
+---
+
+### 1. OCI Instance Creation and Initial Setup
+
+A compute instance was provisioned in the **OCI Console** to host the authoritative Node.js + Socket.IO backend:
+
+| Property | Value |
+|---|---|
+| **Cloud Provider** | Oracle Cloud Infrastructure (OCI) |
+| **Region** | India West (Mumbai) |
+| **Instance Name** | `instance-20261105-1750` |
+| **Operating System** | Ubuntu 24.04.5 LTS |
+| **Shape & Resources** | `VM.Standard.E2.1.Micro` (1 OCPU, 1 GB RAM) |
+| **Public IPv4** | `130.210.55.155` |
+| **Private IPv4** | `10.0.0.163` |
+| **VCN** | `ball-game-vcn` |
+| **Subnet** | `ball-game-public-subnet` |
+| **Access** | SSH key-based authentication (`ubuntu` user) |
+
+Connect to the instance from **Windows PowerShell (local machine)**:
+
+```powershell
+ssh -i "<PRIVATE_KEY_PATH>" ubuntu@<PUBLIC_IP>
+```
+
+---
+
+### 2. Installing the Runtime and Preparing the Server
+
+On the **OCI Ubuntu SSH terminal**, update packages, install build tools and Node.js (`v22.24.0` / `npm 10.9.9`), clone the repository, install dependencies, and compile the TypeScript server:
+
+```bash
+# Update package lists and install prerequisites
+sudo apt update
+sudo apt install -y git curl build-essential
+
+# Verify Node.js and npm versions (installed: Node.js 22.24.0, npm 10.9.9)
+node -v
+npm -v
+
+# Clone the repository and build the server
+git clone <TBG_GITHUB_REPO_URL>
+cd The-Ball-Game/server
+npm install
+npm run build
+```
+
+- `npm run build` (`tsc`) compiled successfully and emitted the production entry point at **`server/dist/server/src/index.js`**.
+- The compiled server is started via `npm start` (`node dist/server/src/index.js`).
+
+---
+
+### 3. Production Environment Configuration
+
+On the **OCI Ubuntu SSH terminal**, create `server/.env` with the production values (never commit `.env` to Git):
+
+```env
+DATABASE_URL=postgresql://<USER>:<PASSWORD>@<NEON_PRODUCTION_HOST>/tbg_db?sslmode=verify-full
+NEON_AUTH_URL=https://<PRODUCTION_NEON_AUTH_HOST>/tbg_db/auth
+CLIENT_ORIGIN=https://the-ball-game-client.vercel.app
+```
+
+Restrict file permissions so only the `ubuntu` user can read the secrets:
+
+```bash
+chmod 600 .env
+```
+
+- `CLIENT_ORIGIN` is read by both HTTP CORS (`server/src/api/http.ts`) and Socket.IO CORS (`server/src/index.ts`), allowing `https://the-ball-game-client.vercel.app` in production while preserving the `http://localhost:5173` fallback for local development.
+- Local development `.env` / `.env.local` files remain completely separate from production configuration.
+
+---
+
+### 4. Neon PostgreSQL Production Database
+
+| Property | Value |
+|---|---|
+| **Neon Project** | `the-ball-game` |
+| **Database** | `tbg_db` |
+| **Branch** | `production` |
+| **ORM & Migrations** | Drizzle ORM (`server/drizzle/`) |
+
+The `production` branch initially did not have the application tables. From the **OCI Ubuntu SSH terminal** (`server/`), Drizzle migrations were applied against the production `DATABASE_URL`:
+
+```bash
+npm run db:migrate
+```
+
+Migrations applied:
+- `0000_tearful_harrier.sql`
+- `0001_regular_fenris.sql`
+
+Resulting tables created:
+- `public.players`
+- `public.matches`
+- `public.match_players`
+- `drizzle.__drizzle_migrations` (Drizzle migration history)
+
+Database connectivity from the OCI VM to the Neon production branch was verified with a live PostgreSQL query.
+
+---
+
+### 5. Backend Domain and DNS Configuration
+
+In the **GoDaddy DNS Dashboard** for the existing domain **`roboskope.com`**, an `A` record was added to map `api.roboskope.com` to the OCI instance:
+
+| Type | Name | Value | TTL |
+|---|---|---|---|
+| `A` | `api` | `130.210.55.155` | 30 minutes |
+
+Verify DNS propagation from **Windows PowerShell (local machine)**:
+
+```powershell
+nslookup api.roboskope.com
+```
+
+Confirmed output resolved `api.roboskope.com` to **`130.210.55.155`**. This hostname serves both the production HTTP API (`/api/me`, `/api/matches*`) and Socket.IO (`wss://api.roboskope.com`).
+
+---
+
+### 6. Caddy Reverse Proxy and HTTPS
+
+On the **OCI Ubuntu SSH terminal**, install Caddy:
+
+```bash
+sudo apt install -y caddy
+```
+
+Configure `/etc/caddy/Caddyfile`:
+
+```caddyfile
+api.roboskope.com {
+    reverse_proxy 127.0.0.1:3000
+}
+```
+
+What this configuration handles automatically:
+- Accepts incoming HTTPS traffic for `api.roboskope.com` and redirects HTTP (`:80`) to HTTPS (`:443`).
+- Obtains and renews TLS certificates automatically.
+- Proxies HTTP API requests and WebSocket upgrades (Socket.IO) to the local Node.js server on `127.0.0.1:3000`.
+
+Validate, enable, and start Caddy on the **OCI Ubuntu SSH terminal**:
+
+```bash
+sudo caddy validate --config /etc/caddy/Caddyfile
+sudo systemctl enable caddy
+sudo systemctl restart caddy
+sudo systemctl status caddy --no-pager
+```
+
+Caddy was confirmed active and obtained a valid TLS certificate for `api.roboskope.com`.
+
+Verify HTTPS routing from **Windows PowerShell (local machine)**:
+
+```powershell
+curl.exe -i https://api.roboskope.com/
+```
+
+Observed response:
+- Status: `HTTP 404 Not Found`
+- Header: `Server: Caddy`
+- Body: `{"error":"Not found"}`
+
+*(Expected: `/` is not an application route, confirming end-to-end TLS termination at Caddy and forwarding to the Node.js backend.)*
+
+---
+
+### 7. OCI Firewall and Network Security
+
+Both the OS-level firewall and the OCI cloud security list must allow HTTP/HTTPS traffic.
+
+#### Instance-Level Firewall (OCI Ubuntu SSH terminal)
+- UFW was **not** installed on the Ubuntu image; the instance used `iptables`.
+- The default `INPUT` chain allowed SSH (`TCP 22`) and rejected other new inbound connections.
+- Rules were inserted to allow **`TCP 80` (HTTP)** and **`TCP 443` (HTTPS)**.
+- **Port `3000` is intentionally NOT exposed publicly** — the Node.js server is only reachable locally through Caddy (`127.0.0.1:3000`).
+
+#### OCI VCN Security List (OCI Console)
+In the default security list attached to **`ball-game-vcn`**, inbound ingress rules were added while retaining the existing SSH (`TCP 22`) rule:
+
+| Source CIDR | IP Protocol | Destination Port | Purpose |
+|---|---|---|---|
+| `0.0.0.0/0` | TCP | `80` | HTTP (ACME / HTTPS redirect) |
+| `0.0.0.0/0` | TCP | `443` | HTTPS & WSS via Caddy |
+
+---
+
+### 8. Vercel Frontend Production Configuration
+
+The Vite + TypeScript frontend is hosted on **Vercel** under project **`the-ball-game-client`** at **`https://the-ball-game-client.vercel.app`**.
+
+All three backend-facing client modules read `VITE_API_URL` (falling back to `http://localhost:3000` locally):
+- `client/src/api/profile.ts`
+- `client/src/api/matches.ts`
+- `client/src/network/SocketClient.ts`
+
+In the **Vercel Dashboard → Project Settings → Environment Variables**, configure:
+
+```env
+VITE_API_URL=https://api.roboskope.com
+```
+
+*(Do not include a trailing slash.)* Trigger a **production redeployment** so Vite embeds the value at build time.
+
+---
+
+### 9. Neon Auth Production Configuration
+
+After the initial Vercel deployment, browser requests to `/api/auth/get-session` and `/api/auth/sign-in/email` returned **HTTP 404**.
+
+**Cause:** `client/src/auth/auth.ts` initializes `@neondatabase/auth` with `import.meta.env.VITE_NEON_AUTH_URL`. When that variable is unset in Vercel, the auth client falls back to same-origin `/api/auth/*` paths on the static Vercel site. The TBG Node.js backend does not serve `/api/auth/*`; Neon Auth is a separate hosted service whose JWTs the backend verifies via JWKS.
+
+**Fix:**
+1. In the **Vercel Dashboard → Project Settings → Environment Variables**, add:
+   ```env
+   VITE_NEON_AUTH_URL=<PRODUCTION_NEON_AUTH_URL>
+   ```
+   *(Must match the `NEON_AUTH_URL` configured in `server/.env` on OCI, with no trailing slash.)*
+2. Trigger a **new production redeployment** in Vercel.
+3. In the **Neon Console → Auth → Trusted Origins**, add `https://the-ball-game-client.vercel.app` so Neon Auth accepts browser authentication requests from the Vercel domain.
+
+---
+
+### 10. Troubleshooting: JioAirFiber DNS Resolution Issue
+
+After configuring Vercel and Neon Auth, authentication still failed when accessed from a local **JioAirFiber** Wi-Fi connection, showing `net::ERR_NAME_NOT_RESOLVED` in the browser console for the Neon Auth hostname.
+
+#### Diagnostics (Windows PowerShell — local machine)
+
+- **On JioAirFiber Wi-Fi (resolver `192.168.31.1`):**
+  ```powershell
+  nslookup <NEON_AUTH_HOSTNAME>
+  ```
+  Returned **`Query refused`** from `192.168.31.1`.
+- **On mobile hotspot (mobile data):**
+  The exact same hostname resolved successfully to multiple IPv4 addresses (including `18.143.106.233`, `54.151.170.67`, and `18.139.249.144`).
+- **Explicitly querying Cloudflare DNS (`1.1.1.1`):**
+  Also resolved cleanly.
+
+#### Finding
+This was a **network-specific DNS resolver issue** on the local JioAirFiber connection—not a defect in the TBG frontend, OCI backend, Caddy proxy, PostgreSQL connection, or Neon Auth credentials. Switching to the mobile hotspot immediately resolved the hostname and allowed full sign-in and gameplay.
+
+| Symptom | Likely Investigation |
+|---|---|
+| `ERR_NAME_NOT_RESOLVED` for Neon Auth | Check DNS resolution for the Neon Auth hostname |
+| `nslookup` returns `Query refused` | Inspect the local network/router DNS resolver |
+| Same hostname resolves on mobile hotspot or `1.1.1.1` | Compare ISP/router DNS behavior against an alternate resolver |
+| App works on mobile hotspot but not home Wi-Fi | Investigate local DNS configuration before modifying application code |
+
+---
+
+### 11. Production Database Reset
+
+After verifying deployment and authentication, the production database was deliberately cleared so production started with a clean slate (retaining all tables and Drizzle migration history).
+
+Executed in the **Neon SQL Editor** against project `the-ball-game`, branch `production`, database `tbg_db`:
+
+```sql
+BEGIN;
+
+TRUNCATE TABLE
+    public.match_players,
+    public.matches,
+    public.players,
+    neon_auth."user"
+RESTART IDENTITY CASCADE;
+
+COMMIT;
+```
+
+Post-reset verification confirmed zero rows across all four tables:
+
+| Table | Rows After Reset |
+|---|---:|
+| `neon_auth.user` | `0` |
+| `public.players` | `0` |
+| `public.matches` | `0` |
+| `public.match_players` | `0` |
+
+---
+
+### 12. Final End-to-End Verification
+
+1. Opened **`https://the-ball-game-client.vercel.app`** on a fresh session, registered a new account, completed authentication, and landed on the TBG Clubhouse Dashboard.
+2. Connected from **two separate devices** simultaneously, joined the same private room, and started a match.
+3. Both devices rendered the same authoritative match environment and football pitch in real time, confirming:
+   - Vercel production frontend build and env vars (`VITE_API_URL`, `VITE_NEON_AUTH_URL`).
+   - Neon Auth authentication and trusted origin configuration.
+   - Caddy HTTPS/WSS reverse proxying at `https://api.roboskope.com`.
+   - OCI firewall and VCN ingress rules (`TCP 80/443`, port `3000` kept internal).
+   - Authenticated Socket.IO connectivity and cross-device multiplayer gameplay.
+
+---
+
 ## 💡 Engineering Insights & Lessons Learned
 
 - **JWKS Verification vs. Cookie Proxying**: Neon Auth's client adapter replaces `session.data.session.token` with a signed `EdDSA` JWT (`set-auth-jwt`). Verifying that JWT locally against `${NEON_AUTH_URL}/.well-known/jwks.json` via `jose` eliminates per-request round-trips to the auth server and works seamlessly across both HTTP APIs and Socket.IO handshakes.
@@ -369,7 +700,7 @@ npm --prefix client run build
 - [x] **Authenticated Socket.IO & `MatchManager` (Checkpoint 7)**: Verified `players.id` bound to sockets, explicit match lifecycle, immutable archives, kick latching, and authoritative sprite reconciliation.
 - [x] **Private Rooms & Graceful Departure (Checkpoint 8)**: `RoomManager` (name + salted `scrypt` password, host transfer, ready/team sync, 30s reconnect grace), persistent `SocketClient`, and unified **Leave Match** teardown.
 - [x] **M5 — Durable Matches, Results, History, Stadium & Match Rules**: Async `MatchPersistenceService` with background retries, `GET /api/matches` & `GET /api/matches/:id`, Dashboard Match History, Match Details & Match Results screens, top-down PixiJS stadium with dynamic Mexican-wave crowd & floodlights, player goal-pocket accessibility & wall bouncing, host-configurable duration/goal limits, live scoreboard & server-authoritative countdown clock, portable DNS/DB resilience, and 61 passing unit tests.
+- [x] **M6 — Production Deployment (Vercel + OCI + Neon)**: Deployed the backend on OCI Ubuntu (`api.roboskope.com` via Caddy HTTPS/WSS), configured the Vercel frontend (`https://the-ball-game-client.vercel.app`), migrated and verified the Neon `production` branch, isolated ISP DNS troubleshooting, and verified live two-device multiplayer.
 
 ### Up Next
-- [ ] **M6 — OCI Deployment & Real-Network Verification**: Deploy the Node.js + Socket.IO backend behind TLS/WSS on Oracle Cloud Infrastructure and verify cross-network multiplayer.
 - [ ] **M7–M8 — Netcode, Audio & Gameplay Extensions**: Snapshot interpolation, empirical latency tuning, crowd audio wired to `StadiumEventBus`, optional half-time/side-swap support, and end-to-end browser tests.
