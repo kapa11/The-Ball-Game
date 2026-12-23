@@ -4,7 +4,7 @@
 
     const scene = new BallScene(canvas, { colour: "cyan" });
     scene.ok                                    false without WebGL; the page must still work without it
-    scene.resize(width, height, pixelRatio)     the canvas's size on the page, in CSS pixels
+    scene.resize(width, height, ratio, words)   the canvas's size on the page, and where the words end, in CSS pixels
     scene.show({ view: "home", choice: 1 })     any field of BallScreen; the ones left out keep their value
     scene.pointer(x, y) / scene.pointerOut()    pointer position, -1 to 1 each way, y up
     scene.grab(x, y) / scene.release()          dragging the ball, in pixels
@@ -120,19 +120,40 @@ const C = {
 };
 const glv = (a: Vec3): string => `vec3(${a.map((v) => v.toFixed(3)).join(",")})`;
 
-// The camera. The page is measured in wall units: the design's 720-pixel height is 9 of them.
-const EYE_Z = 6.2;
+// The wall is measured in units: 80 pixels each in the 1280 by 720 design.
 const LENS = 0.2867;
-const TILT = 0.055;
 const HALF_HEIGHT = 4.5;
-const DESIGN_ASPECT = 16 / 9;
+/** Wall units across for one unit sideways at a distance of one, in the ball's own space. */
+const FOCUS = HALF_HEIGHT / LENS;
 /** Wall units for each unit of the ball's own space, at the ball's distance. */
-const WALL_PER_WORLD = HALF_HEIGHT / (EYE_Z * LENS);
-/** How far right of the middle the ball sits, as a part of half the window. */
-const BALL_RIGHT = 1.42 / EYE_Z / LENS / DESIGN_ASPECT;
-/** Half the width the ball needs around it, in wall units. */
-const BALL_ROOM = 2.9;
-const BALL_Y = 0.06;
+const WALL_PER_WORLD = 2.53;
+
+// The camera looks straight at the ball, from a little above and to its left.
+const EYE: Vec3 = [0, 0.5, 6.2];
+const BALL_AT: Vec3 = [1.42, 0.06, 0];
+const TO_BALL = V.add(BALL_AT, V.mul(EYE, -1));
+const DISTANCE = Math.hypot(...TO_BALL);
+const FORWARD = V.norm(TO_BALL);
+const RIGHT = V.norm(V.cross(FORWARD, [0, 1, 0]));
+const UP = V.cross(RIGHT, FORWARD);
+
+/** How far from the ball's centre, in wall units, something this far out can reach on screen. */
+const reach = (out: number): number =>
+    (FOCUS * out) / Math.sqrt(Math.max(1, DISTANCE * DISTANCE - out * out));
+
+// Sizes in CSS pixels, so browser zoom changes the ball along with the words.
+const BALL_MAX = 440;
+/** The clear strip kept round the floating panels, as a part of the window's height. */
+const MARGIN = 0.04;
+/** The furthest back the camera needs to sit when there is plenty of room. */
+const APART_MAX = 0.8;
+/** Where the ball sits across a window with room to spare. */
+const BALL_ACROSS = 0.7245;
+/** Where the light rests when there is no pointer, from the ball's centre, in wall units. */
+const REST: [number, number] = [-3.6, 0.25];
+
+/** From the middle of a panel to its corners. */
+const CORNER = { five: 0.34, six: 0.4 };
 /** The space a panel needs around it: floating, when it can tumble, and in its place on the ball. */
 const ROOM = { five: 0.4, six: 0.45, fiveSeated: 0.28, sixSeated: 0.34 };
 /** How firmly loose panels push each other away. */
@@ -311,8 +332,7 @@ const HAZE = `
 vec3 haze(vec2 uv){ vec3 lo=${glv(C.lo)}, mid=${glv(C.mid)}; float h=exp(-pow((uv.y-.10)*2.1,2.)); float s=exp(-dot((uv-vec2(.36,.14))*vec2(.75,1.2),(uv-vec2(.36,.14))*vec2(.75,1.2))); return lo+mid*h*(.42+.58*s); }
 float grain(vec2 p){ return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453)/255.; }`;
 
-// The wall is flat, like a print behind the ball. A unit is 80 pixels of the 1280 by 720
-// design, and the ball's centre is at 'home'.
+// The wall is flat, like a print behind the ball. The ball's centre is at 'home'.
 const WALL = `
 // The Game of Life on lit tiles, mirrored about the ball.
 uniform sampler2D life;
@@ -344,9 +364,10 @@ vec3 back(vec2 p,vec2 home){
   return c+(warm-c)*on*.92*mix(.12,.30+.16*core,tile); }`;
 
 const ROOM_VERTEX = `attribute vec2 q; varying vec2 uv; void main(){ uv=q; gl_Position=vec4(q,0.,1.); }`;
-// 'page' is half the window in wall units. 'side' is 1 with the words beside the ball, 0 with them over it.
+// 'page' is half the window in wall units. 'words' is where the words end, from -1 to 1 across the window,
+// and 'soft' is how gently the wall brightens after them. 'side' is 1 with the words beside the ball, 0 over it.
 const ROOM_FRAGMENT = `${HAZE}
-varying vec2 uv; uniform vec2 home; uniform vec2 page; uniform float side; uniform vec3 mouse; uniform float t;
+varying vec2 uv; uniform vec2 home; uniform vec2 page; uniform float side; uniform float words; uniform vec2 soft; uniform vec3 mouse; uniform float t;
 ${WALL}
 void main(){
   vec2 p=uv*page; vec3 c=back(p,home);
@@ -355,14 +376,14 @@ void main(){
   c=mix(c,${glv(C.line)},max(ring,half_*step(3.55,r))*.10);
   // A little light under the pointer.
   c+=${glv(C.mouse)}*.55*exp(-dot(p-mouse.xy,p-mouse.xy)*.35)*mouse.z;
-  float words=mix(1.,1.-smoothstep(-.42,.12,uv.x),side); c=mix(c,mix(mix(${glv(C.wall0)},${glv(C.wall1)},.5),c,${C.hush}),words*.95);
+  float hush=mix(1.,1.-smoothstep(words-soft.x,words+soft.y,uv.x),side); c=mix(c,mix(mix(${glv(C.wall0)},${glv(C.wall1)},.5),c,${C.hush}),hush*.95);
   gl_FragColor=vec4(c+grain(gl_FragCoord.xy+fract(t)),1.); }`;
 
 const SKIN_VERTEX = `attribute float edge; varying float ed; attribute vec3 pos; attribute vec3 nor; uniform mat4 vp; uniform vec4 q1; uniform vec4 q2; uniform vec3 c; uniform vec3 off; uniform vec3 at; varying vec3 n; varying vec3 w;
 vec3 rot(vec4 q,vec3 v){ vec3 t=2.*cross(q.xyz,v); return v+q.w*t+cross(q.xyz,t); }
 void main(){ ed=edge; vec3 p=rot(q1,pos-c)+c+off; w=rot(q2,p)+at; n=rot(q2,rot(q1,nor)); gl_Position=vp*vec4(w,1.); }`;
 const SKIN_FRAGMENT = `${HAZE}
-varying float ed; uniform vec3 line; uniform float gloss; varying vec3 n; varying vec3 w; uniform vec3 eye; uniform vec3 tint; uniform float lit; uniform vec3 lamp; uniform vec2 res; uniform float bright;
+varying float ed; uniform vec3 line; uniform float gloss; varying vec3 n; varying vec3 w; uniform vec3 eye; uniform vec3 tint; uniform float lit; uniform vec3 lamp; uniform vec2 res; uniform float side; uniform vec2 words;
 void main(){ vec3 N=normalize(n), E=normalize(eye-w); vec3 L=normalize(vec3(-.55,.8,.55));
   float k=max(0.,dot(N,L)*.62+.38); k*=k; float sky=.5+.5*N.y; float f=pow(1.-max(0.,dot(N,E)),3.);
   vec3 toL=lamp-w; float p=max(0.,dot(N,normalize(toL))*.7+.3)/(1.+dot(toL,toL)*.55);
@@ -373,7 +394,9 @@ void main(){ vec3 N=normalize(n), E=normalize(eye-w); vec3 L=normalize(vec3(-.55
   float bar=ed>1.5?.16:smoothstep(.785,.805,ed)*(1.-smoothstep(.835,.855,ed)), halo=ed>1.5?0.:.13*smoothstep(.45,.80,ed)*(1.-smoothstep(.84,1.,ed)); c=mix(c,line,bar)+line*halo;
   vec2 uv=gl_FragCoord.xy/res*2.-1.; float far=1.-exp(-max(0.,eye.z-w.z-5.6)*.26);
   c=mix(c,haze(uv),clamp(far,0.,.86));
-  gl_FragColor=vec4(c*bright+grain(gl_FragCoord.xy),1.); }`;
+  // Dimmer wherever words sit on top of it.
+  float under=mix(1.,1.-smoothstep(words.x,words.y,uv.x),side);
+  gl_FragColor=vec4(c*mix(1.,.27,under)+grain(gl_FragCoord.xy),1.); }`;
 
 const DUST_VERTEX = `attribute vec3 pos; uniform mat4 vp; uniform float size; varying float a; void main(){ gl_Position=vp*vec4(pos,1.); gl_PointSize=size/gl_Position.w; a=.30/(1.+abs(gl_Position.w-6.)*.4); }`;
 const DUST_FRAGMENT = `varying float a; void main(){ float d=length(gl_PointCoord-.5)*2.; gl_FragColor=vec4(${glv(C.dust)},a*smoothstep(1.,.0,d)); }`;
@@ -433,13 +456,21 @@ export class BallScene {
     private cssWidth = 1280;
     private cssHeight = 720;
     private pixelRatio = 1;
+    /** Where the words end, in CSS pixels from the left. */
+    private wordsEnd = 576;
     /** Lowered when the graphics card can't keep up. */
     private quality = 1;
     private slowFor = 0;
-    /** Half the window in wall units, how far the view is zoomed out, and whether words sit beside the ball. */
-    private page: [number, number] = [HALF_HEIGHT * DESIGN_ASPECT, HALF_HEIGHT];
-    private zoom = 1;
+    /** CSS pixels for each wall unit, and half the window in wall units. */
+    private unit = 72;
+    private page: [number, number] = [8.9, 5];
+    /** 1 with the words beside the ball, 0 with the words over it. */
     private side = 1;
+    /** The ball's centre on the wall, and how far from it panels may float, in wall units. */
+    private centre: [number, number] = [4, 0];
+    private roomy = 4.6;
+    /** The camera: 1 for the whole ball, less when it sits further back for floating panels. */
+    private closeness = 0;
 
     // The ball.
     private panels: Panel[] = [];
@@ -447,13 +478,14 @@ export class BallScene {
     private faces: Panel[] = [];
     private motes: Quat[] = [];
     private q: Quat = Q.axis(V.norm([0.4, 1, 0.1]), 0.6);
-    private at: Vec3 = [1.42, BALL_Y, 0];
+    private at: Vec3 = [...BALL_AT];
     private settle = 0;
     private spin: [number, number] = [0, 0];
 
     // The pointer.
-    private want: [number, number] = [0, 0];
-    private ptr: [number, number] = [0, 0];
+    // Both are measured from the ball's centre, in wall units.
+    private want: [number, number] = [...REST];
+    private ptr: [number, number] = [...REST];
     private near = false;
     private mouse = 0;
     private drag: [number, number] | null = null;
@@ -517,11 +549,12 @@ export class BallScene {
     }
 
     /** Fits the picture to the canvas's size on the page. */
-    public resize(width: number, height: number, pixelRatio: number): void {
+    public resize(width: number, height: number, pixelRatio: number, wordsEnd: number): void {
         if (width < 1 || height < 1) return;
         this.cssWidth = width;
         this.cssHeight = height;
         this.pixelRatio = Math.min(2, Math.max(1, pixelRatio));
+        this.wordsEnd = wordsEnd;
         this.layout();
         // Resizing wipes the canvas, so draw again at once.
         if (!this.paused) this.paint();
@@ -530,14 +563,14 @@ export class BallScene {
     public pointer(x: number, y: number): void {
         // With reduced motion the picture stays still, so the pointer moves nothing.
         if (this.motion.matches) return;
-        this.want = [x, y];
+        this.want = [x * this.page[0] - this.centre[0], y * this.page[1] - this.centre[1]];
         this.near = true;
         this.wake();
     }
 
     public pointerOut(): void {
         if (!this.near) return;
-        this.want = [0, 0];
+        this.want = [...REST];
         this.near = false;
         this.wake();
     }
@@ -635,7 +668,7 @@ export class BallScene {
     }
 
     private readonly onMotionChange = (): void => {
-        this.want = [0, 0];
+        this.want = [...REST];
         this.near = false;
         this.drag = null;
         this.spin = [0, 0];
@@ -791,22 +824,34 @@ export class BallScene {
         return this.ok;
     }
 
-    /** Works out the view from the window's shape. At 16:9 it matches the design exactly. */
+    /** Works out the sizes from the window. */
     private layout(): void {
+        const w = this.cssWidth;
+        const h = this.cssHeight;
         const scale = this.pixelRatio * this.quality;
-        const width = Math.max(1, Math.round(this.cssWidth * scale));
-        const height = Math.max(1, Math.round(this.cssHeight * scale));
+        const width = Math.max(1, Math.round(w * scale));
+        const height = Math.max(1, Math.round(h * scale));
         if (this.canvas.width !== width) this.canvas.width = width;
         if (this.canvas.height !== height) this.canvas.height = height;
 
-        const aspect = this.cssWidth / this.cssHeight;
-        // Narrow windows zoom out until the whole ball fits across.
-        this.zoom = Math.max(1, BALL_ROOM / (HALF_HEIGHT * aspect));
-        this.page = [HALF_HEIGHT * this.zoom * aspect, HALF_HEIGHT * this.zoom];
-        // As the window narrows, the ball moves from beside the words to behind them.
-        const s = Math.max(0, Math.min(1, (aspect - 0.85) / 0.5));
+        // When there is too little room beside the words, the ball moves behind them.
+        const margin = MARGIN * h;
+        const beside = (w - margin - this.wordsEnd) / 2;
+        const s = Math.max(0, Math.min(1, (beside - 150) / 50));
         this.side = s * s * (3 - 2 * s);
-        this.at[0] = (BALL_RIGHT * this.side * this.page[0]) / WALL_PER_WORLD;
+        const mix = (behind: number, next: number) => behind + (next - behind) * this.side;
+
+        // The whole ball is about half the window's height, up to a fixed size.
+        const ball = Math.min(BALL_MAX, h * 0.5, mix(w * 0.8, beside * 1.8));
+        this.unit = ball / 2 / reach(1);
+        this.page = [w / 2 / this.unit, h / 2 / this.unit];
+
+        // Floating panels stay inside a circle that fits the space there is.
+        const room = Math.min(h / 2 - margin, mix(w / 2 - margin, beside));
+        const across = Math.max(this.wordsEnd + room, Math.min(w - margin - room, w * BALL_ACROSS));
+        this.centre = [(mix(w / 2, across) - w / 2) / this.unit, 0];
+        // Panels never all reach their furthest at once, so this can be a little generous.
+        this.roomy = (room * 1.07) / this.unit;
     }
 
     /* ---- Game of Life ---- */
@@ -900,14 +945,13 @@ export class BallScene {
 
     private liveWall(dt: number): void {
         // Moving the pointer starts new tiles under it.
-        const at: [number, number] = [this.want[0] * this.page[0], this.want[1] * this.page[1]];
+        const at: [number, number] = this.want;
         const moved = Math.hypot(at[0] - this.bornAt[0], at[1] - this.bornAt[1]);
         if (this.near && moved > 0.7 && this.t - this.bornT > 0.7) {
             this.bornT = this.t;
             this.bornAt = at;
-            const home = this.middle();
-            const col = Math.round((at[0] - home[0]) / 0.225);
-            const row = Math.round((home[1] - at[1]) / 0.2598 - (col & 1 ? 0.5 : 0));
+            const col = Math.round(at[0] / 0.225);
+            const row = Math.round(-at[1] / 0.2598 - (col & 1 ? 0.5 : 0));
             this.colony(col + COLS / 2 - 1, row + ROWS / 2 - 1);
         }
         this.beat += dt * C.rate;
@@ -916,11 +960,6 @@ export class BallScene {
             this.generation();
         }
         this.fade(dt);
-    }
-
-    /** The ball's centre on the wall, in wall units. */
-    private middle(): [number, number] {
-        return [this.at[0] * WALL_PER_WORLD, -0.0557 * HALF_HEIGHT];
     }
 
     /* ---- The ball ---- */
@@ -973,6 +1012,7 @@ export class BallScene {
         const ease = (k: number) => 1 - Math.exp(-dt * k);
         const plan = this.plan();
         const view = this.screen.view;
+        this.moveCamera(dt);
 
         const follow = ease(3.2);
         this.ptr = [
@@ -1012,8 +1052,9 @@ export class BallScene {
             this.makeWay(p, inverse, dt);
         });
         this.keepApart(dt);
+        this.keepInView();
 
-        this.at[1] = BALL_Y + Math.sin(t * 0.5) * 0.035;
+        this.at[1] = BALL_AT[1] + Math.sin(t * 0.5) * 0.035;
         if (!still) this.liveWall(dt);
     }
 
@@ -1040,12 +1081,39 @@ export class BallScene {
         }
     }
 
+    /** Where a point is on screen, from the ball's centre, in wall units before the camera moves back. */
+    private project(point: Vec3): [number, number] {
+        const from = V.add(point, V.mul(EYE, -1));
+        const depth = V.dot(from, FORWARD);
+        return [(FOCUS * V.dot(from, RIGHT)) / depth, (FOCUS * V.dot(from, UP)) / depth];
+    }
+
+    /** Sits back just far enough to keep every floating panel in view, and eases in as the ball gathers. */
+    private moveCamera(dt: number): void {
+        let out = 1;
+        for (const p of this.panels) {
+            const loose = Math.max(0, 1 - p.g);
+            const corner = p.five ? CORNER.five : CORNER.six;
+            // The furthest a corner can stick out, at this panel's greatest tumble.
+            const tip = Math.min(Math.PI / 2, (Math.abs(p.a0) + 0.5) * loose);
+            const middle = Math.hypot(...V.add(p.c, this.resting(p))) + (0.07 + 0.04) * Math.min(1, loose);
+            const edge = Math.hypot(middle + corner * Math.sin(tip), corner * Math.cos(tip) * Math.min(1, loose * 2));
+            out = Math.max(out, edge);
+        }
+        // How close it may come depends on the window, but the whole ball always comes to 1.
+        const apart = Math.max(0, Math.min(1, (out - 1.25) / 0.5));
+        const goal = Math.min(1 - (1 - APART_MAX) * apart, this.roomy / reach(out));
+        // Quick to move back, slow to come in.
+        this.closeness = this.closeness === 0
+            ? goal
+            : this.closeness + (goal - this.closeness) * (1 - Math.exp(-dt * (goal < this.closeness ? 14 : 2.2)));
+    }
+
     /** Loose panels make way for the pointer. Distances are in half-heights of the design. */
     private makeWay(p: Panel, inverse: Quat, dt: number): void {
-        const w = V.add(Q.rot(this.q, V.add(p.c, this.offset(p))), this.at);
-        const depth = (EYE_Z - w[2]) * LENS;
-        const dx = w[0] / depth - (this.ptr[0] * this.page[0]) / HALF_HEIGHT;
-        const dy = (w[1] - 0.5) / depth + 0.19 - this.ptr[1] * this.zoom;
+        const at = this.project(V.add(Q.rot(this.q, V.add(p.c, this.offset(p))), this.at));
+        const dx = (at[0] - this.ptr[0] / this.closeness) / HALF_HEIGHT;
+        const dy = (at[1] - this.ptr[1] / this.closeness) / HALF_HEIGHT;
         const d = Math.hypot(dx, dy);
         const f = this.near && d < 0.5
             ? (1 - d / 0.5) * (1 - Math.min(1, p.g) * 0.82) * 2.6
@@ -1087,37 +1155,66 @@ export class BallScene {
         }
     }
 
+    /** Stops the pointer pushing a loose panel out of the window. */
+    private keepInView(): void {
+        // The furthest out that still shows, solved from reach().
+        const edge = ((this.roomy + (MARGIN * this.cssHeight * 0.8) / this.unit) / this.closeness) / FOCUS;
+        const limit = (DISTANCE * edge) / Math.sqrt(1 + edge * edge);
+        for (const p of this.panels) {
+            const loose = Math.max(0, Math.min(1, 1 - p.g));
+            if (loose < 0.05) continue;
+            const spot = V.add(p.c, this.offset(p));
+            const l = Math.hypot(...spot);
+            const most = limit - (p.five ? CORNER.five : CORNER.six);
+            if (l > most) p.push = V.add(p.push, V.mul(spot, (most - l) / l));
+        }
+    }
+
     /** How far a panel is from its place on the ball. */
     private offset(p: Panel): Vec3 {
+        const drift = 0.07 * Math.sin(this.t * 0.33 + p.ph) * (1 - p.g);
+        return V.add(V.add(this.resting(p), V.mul(p.c, drift)), p.push);
+    }
+
+    /** The same, without its drift or anything pushing it. */
+    private resting(p: Panel): Vec3 {
         const loose = 1 - p.g;
-        const out = p.lift + 0.07 * Math.sin(this.t * 0.33 + p.ph) * loose;
         // It lines up over its place first, then drops in.
         const above = V.dot(p.home, p.c);
         const aside = V.add(p.home, V.mul(p.c, -above));
         const slide = loose * Math.pow(Math.abs(loose), LINE_UP - 1);
-        return V.add(V.add(V.mul(aside, slide), V.mul(p.c, above * loose + out)), p.push);
+        return V.add(V.mul(aside, slide), V.mul(p.c, above * loose + p.lift));
     }
 
     private paint(): void {
         if (!this.graphics) return;
         const { gl, room, skin, dust } = this.graphics;
         const { width, height } = this.canvas;
-        const aspect = this.page[0] / this.page[1];
+        const [halfWidth, halfHeight] = this.page;
 
-        // The camera looks slightly down, as a shear.
-        const eye: Vec3 = [this.ptr[0] * 0.22, 0.5 + this.ptr[1] * 0.1, EYE_Z];
-        const f = 1 / LENS / this.zoom;
-        const fx = f / aspect;
+        // The camera follows the pointer a little.
+        const sway = (from: number, across: number) => Math.max(-1, Math.min(1.5, from / across));
+        const eye = V.add(EYE, [
+            sway(this.ptr[0] - REST[0], 8) * 0.22,
+            sway(this.ptr[1] - REST[1], HALF_HEIGHT) * 0.1,
+            0,
+        ]);
         const zn = 1;
         const zf = 30;
-        const a = (zf + zn) / (zn - zf);
-        const b = (2 * zf * zn) / (zn - zf);
-        const view = [
-            fx, 0, 0, 0,
-            0, f, 0, 0,
-            0, -TILT * f, a, -1,
-            -eye[0] * fx, -eye[1] * f + TILT * f * eye[2], -eye[2] * a + b, eye[2],
+        const depth = (zf + zn) / (zf - zn);
+        const near = (-2 * zf * zn) / (zf - zn);
+        // Each row of the view turns a point in the ball's space into one part of its place on screen.
+        const row = (a: Vec3, extra = 0) => [...a, extra - V.dot(a, eye)];
+        const zoom = FOCUS * this.closeness;
+        const rows = [
+            row(V.add(V.mul(RIGHT, zoom / halfWidth), V.mul(FORWARD, this.centre[0] / halfWidth))),
+            row(V.add(V.mul(UP, zoom / halfHeight), V.mul(FORWARD, this.centre[1] / halfHeight))),
+            row(V.mul(FORWARD, depth), near),
+            row(FORWARD),
         ];
+        const view = [0, 1, 2, 3].flatMap((column) => rows.map((r) => r[column]));
+        const toUv = (px: number) => (px / this.cssWidth) * 2;
+        const words = toUv(this.wordsEnd) - 1;
         const attribute = (program: Program, name: string, size: number, stride: number, offset: number) => {
             const l = program.a(name);
             gl.enableVertexAttribArray(l);
@@ -1134,10 +1231,12 @@ export class BallScene {
         gl.useProgram(room.p);
         gl.bindBuffer(gl.ARRAY_BUFFER, this.graphics.quad);
         const corner = attribute(room, "q", 2, 0, 0);
-        gl.uniform2fv(room.u.home, this.middle());
+        gl.uniform2fv(room.u.home, this.centre);
         gl.uniform2fv(room.u.page, this.page);
         gl.uniform1f(room.u.side, this.side);
-        gl.uniform3f(room.u.mouse, this.ptr[0] * this.page[0], this.ptr[1] * this.page[1], this.mouse);
+        gl.uniform1f(room.u.words, words);
+        gl.uniform2f(room.u.soft, toUv(205), toUv(141));
+        gl.uniform3f(room.u.mouse, this.ptr[0] + this.centre[0], this.ptr[1] + this.centre[1], this.mouse);
         gl.uniform1f(room.u.t, this.t);
         gl.bindTexture(gl.TEXTURE_2D, this.graphics.life);
         gl.uniform1i(room.u.life, 0);
@@ -1159,14 +1258,10 @@ export class BallScene {
         gl.uniform3fv(skin.u.at, this.at);
         gl.uniform3fv(skin.u.eye, eye);
         gl.uniform2f(skin.u.res, width, height);
-        // Dimmer when the words sit on top of it.
-        gl.uniform1f(skin.u.bright, 0.45 + 0.55 * this.side);
-        gl.uniform3f(
-            skin.u.lamp,
-            (this.ptr[0] * 3.1 * this.page[0]) / (HALF_HEIGHT * DESIGN_ASPECT),
-            this.ptr[1] * 1.8 * this.zoom + 0.3,
-            2.1
-        );
+        gl.uniform1f(skin.u.side, this.side);
+        gl.uniform2f(skin.u.words, words - toUv(20), words + toUv(30));
+        const lamp = WALL_PER_WORLD * this.closeness;
+        gl.uniform3f(skin.u.lamp, BALL_AT[0] + this.ptr[0] / lamp, 0.2 + this.ptr[1] / lamp, 2.1);
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
         for (const p of this.panels) {
@@ -1182,19 +1277,26 @@ export class BallScene {
         }
         for (const l of parts) gl.disableVertexAttribArray(l);
 
-        // Dust, spread wider in a wide window.
-        const wide = Math.max(1, this.page[0] / (HALF_HEIGHT * DESIGN_ASPECT));
+        // Dust, spread across the whole window in front of the wall.
+        const wide = halfWidth / 8;
+        const high = halfHeight / HALF_HEIGHT;
+        const flat = [
+            FOCUS / halfWidth, 0, 0, 0,
+            0, FOCUS / halfHeight, 0, 0,
+            0, 0, -depth, -1,
+            0, 0, depth * EYE[2] + near, EYE[2],
+        ];
         gl.useProgram(dust.p);
         gl.depthMask(false);
         gl.bindBuffer(gl.ARRAY_BUFFER, this.graphics.motes);
         gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array(this.motes.flatMap(([x, y, z, h]) => [
             x * wide + Math.sin(this.t * 0.09 + h) * 0.5,
-            y + Math.sin(this.t * 0.13 + h * 2) * 0.22,
+            y * high + Math.sin(this.t * 0.13 + h * 2) * 0.22,
             z,
         ])));
         const mote = attribute(dust, "pos", 3, 0, 0);
-        gl.uniformMatrix4fv(dust.u.vp, false, view);
-        gl.uniform1f(dust.u.size, (18.2 * height) / 1440 / this.zoom);
+        gl.uniformMatrix4fv(dust.u.vp, false, flat);
+        gl.uniform1f(dust.u.size, (18.2 * this.unit * (height / this.cssHeight)) / 160);
         gl.drawArrays(gl.POINTS, 0, this.motes.length);
         gl.disableVertexAttribArray(mote);
         gl.depthMask(true);

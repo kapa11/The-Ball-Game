@@ -848,7 +848,7 @@ canvas {
 }
 
 /* The scene shows through the page, in place of the page's own background. */
-[data-scene="on"] :is(.tbg-auth-screen, .tbg-shell-screen) {
+[data-scene="on"] :is(.tbg-wall, .tbg-shell-screen) {
   background: none;
 }
 
@@ -859,6 +859,238 @@ canvas {
 [data-scene-drag] {
   cursor: grabbing;
   user-select: none;
+}
+
+/* ==========================================================================
+   Words on the Wall: sign in, create account, player setup, start-up
+   ========================================================================== */
+
+.tbg-wall {
+  /* Sizes follow the browser's own text size and zoom. Small windows make them a little smaller. */
+  --u: 1rem;
+  --wall-text: #f2fbff;
+  --wall-soft: #b6c7d0;
+  --wall-rule: #526873;
+  /* How far above the middle of the window the words start. */
+  --rise: 14.5;
+
+  position: relative;
+  width: 100%;
+  min-height: 100vh;
+  padding-bottom: 24px;
+  background: linear-gradient(180deg, #07090c 0%, #0b0e12 45%, #07090c 100%);
+  color: var(--wall-text);
+  font-family: Jost, "Century Gothic", "Segoe UI", sans-serif;
+  cursor: grab;
+}
+
+.tbg-wall:has(.tbg-wall-column--low) {
+  --rise: 12;
+}
+
+/* The gaps between words let the pointer through, so the ball can be dragged from anywhere. */
+.tbg-wall-column {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: calc(1.375 * var(--u));
+  width: calc(25 * var(--u));
+  margin-left: clamp(1.5rem, 8.75vw, 16rem);
+  padding-top: max(24px, calc(50vh - var(--rise) * var(--u)));
+  pointer-events: none;
+  animation: tbg-wall-arrive 0.7s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+.tbg-wall-column--wide {
+  width: calc(28 * var(--u));
+}
+
+.tbg-wall-column :is(label, input, button) {
+  pointer-events: auto;
+}
+
+@keyframes tbg-wall-arrive {
+  from {
+    opacity: 0;
+    transform: translateX(-10px);
+  }
+}
+
+.tbg-wall-title {
+  margin-bottom: calc(0.75 * var(--u));
+  font-size: calc(2.9 * var(--u));
+  line-height: 1.1;
+  font-weight: 300;
+}
+
+.tbg-wall-title--big {
+  margin-bottom: calc(1.375 * var(--u));
+  font-size: calc(3.5 * var(--u));
+  line-height: 1.05;
+}
+
+.tbg-wall-note {
+  font-size: calc(1.3 * var(--u));
+  line-height: 1.35;
+  color: var(--wall-soft);
+  overflow-wrap: anywhere;
+}
+
+.tbg-wall-field {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: calc(0.125 * var(--u));
+  width: calc(21 * var(--u));
+  font-size: calc(1.1 * var(--u));
+  color: var(--wall-soft);
+}
+
+.tbg-wall-column--wide .tbg-wall-field {
+  width: 100%;
+}
+
+.tbg-wall-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: calc(1.75 * var(--u));
+  width: 100%;
+}
+
+.tbg-wall-line {
+  position: relative;
+  width: 100%;
+}
+
+.tbg-wall-line input {
+  display: block;
+  width: 100%;
+  height: calc(2.75 * var(--u));
+  border: 0;
+  border-bottom: 1px solid var(--wall-rule);
+  border-radius: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--wall-text);
+  caret-color: var(--wall-text);
+  font: 400 calc(1.4 * var(--u)) / 1.2 Jost, "Century Gothic", "Segoe UI", sans-serif;
+  transition: border-color 0.4s;
+}
+
+.tbg-wall-line input:focus {
+  border-bottom-color: var(--wall-text);
+}
+
+.tbg-wall-line:has(.tbg-wall-show) input {
+  padding-right: calc(3.25 * var(--u));
+}
+
+/* Browsers paint saved logins as a pale box. Hold that off, so the wall stays visible. */
+.tbg-wall-line input:is(:autofill, :autofill:hover, :autofill:focus) {
+  -webkit-text-fill-color: var(--wall-text);
+  filter: none;
+  transition: border-color 0.4s, background-color 0s 99999s;
+}
+
+.tbg-wall-column button {
+  border: 0;
+  background: none;
+  font-family: inherit;
+  font-weight: 400;
+  line-height: 1;
+  cursor: pointer;
+  transition: color 0.3s;
+}
+
+.tbg-wall-column button.tbg-wall-main {
+  height: calc(3 * var(--u));
+  margin-top: calc(0.5 * var(--u));
+  color: var(--wall-text);
+  font-size: calc(1.5 * var(--u));
+}
+
+.tbg-wall-column button.tbg-wall-quiet {
+  height: calc(2.75 * var(--u));
+  margin-top: calc(-0.875 * var(--u));
+  color: var(--wall-soft);
+  font-size: calc(1.15 * var(--u));
+}
+
+.tbg-wall-column button.tbg-wall-show {
+  position: absolute;
+  right: 0;
+  bottom: 1px;
+  height: calc(2.7 * var(--u));
+  color: var(--wall-soft);
+  font-size: calc(1 * var(--u));
+}
+
+.tbg-wall-column button:hover:not(:disabled) {
+  color: #fff;
+}
+
+.tbg-wall-column button:disabled {
+  cursor: default;
+}
+
+.tbg-wall-column button:focus-visible {
+  outline: 1px solid var(--wall-soft);
+  outline-offset: 6px;
+  border-radius: 2px;
+}
+
+.tbg-wall-column button.tbg-wall-show:focus-visible {
+  outline-offset: 0;
+}
+
+.tbg-wall-error {
+  max-width: calc(25 * var(--u));
+  color: var(--wall-text);
+  font-size: calc(1.15 * var(--u));
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.tbg-wall-error[hidden] {
+  display: none;
+}
+
+@media (max-width: 700px), (max-height: 600px) {
+  .tbg-wall {
+    --u: 0.9rem;
+  }
+}
+
+@media (max-width: 700px) {
+  .tbg-wall-column {
+    width: auto;
+    max-width: 28rem;
+    margin-left: 0;
+    padding-inline: 1.5rem;
+  }
+
+  .tbg-wall-column--wide {
+    padding-top: max(24px, 11vh);
+  }
+
+  .tbg-wall-field {
+    width: 100%;
+  }
+
+  .tbg-wall-pair {
+    grid-template-columns: 1fr;
+    gap: calc(1.375 * var(--u));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tbg-wall-column {
+    animation: none;
+  }
+
+  .tbg-wall-column :is(button, input) {
+    transition: none;
+  }
 }
 
 /* ==========================================================================

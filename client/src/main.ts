@@ -1,3 +1,5 @@
+import "@fontsource/jost/300.css";
+import "@fontsource/jost/400.css";
 import "./style.css";
 import { Application } from "pixi.js";
 import { GameClient } from "./GameClient";
@@ -455,13 +457,16 @@ function showMatchDetail(user: AuthenticatedUser, matchId: string): void {
 }
 
 function showBootLoader(): HTMLElement {
-    const loader = document.createElement("div");
-    loader.className = "tbg-boot-loader";
+    const loader = document.createElement("main");
+    loader.className = "tbg-wall";
     loader.innerHTML = `
-        <div class="tbg-boot-spinner" aria-hidden="true"></div>
-        <div class="tbg-boot-text">Connecting to TBG...</div>
+        <div class="tbg-wall-column tbg-wall-column--low">
+            <h1 class="tbg-wall-title tbg-wall-title--big">The Ball Game</h1>
+            <p class="tbg-wall-note" role="status">Connecting...</p>
+        </div>
     `;
     appContainer.appendChild(loader);
+    background.show("signin", appContainer);
     return loader;
 }
 

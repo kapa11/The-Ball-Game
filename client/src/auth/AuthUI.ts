@@ -11,6 +11,7 @@ import {
     type AuthenticatedUser,
     type ProfileSetupContext,
 } from "./ProfileSetupUI";
+import { bindPasswordToggles, errorMarkup, fieldMarkup, FieldLock } from "../ui/wallForm";
 
 export type { AuthenticatedUser, ProfileSetupContext };
 
@@ -31,6 +32,7 @@ export class AuthUI {
     private rootEl: HTMLElement | null = null;
     private mode: AuthMode = "signin";
     private isLoading = false;
+    private readonly fields = new FieldLock();
     private callbacks: AuthUICallbacks;
 
     constructor(container: HTMLElement, callbacks: AuthUICallbacks) {
@@ -57,6 +59,7 @@ export class AuthUI {
         if (this.isLoading || this.mode === nextMode) return;
         this.mode = nextMode;
         this.render();
+        this.rootEl?.querySelector("input")?.focus({ preventScroll: true });
         this.callbacks.onModeChange?.(nextMode);
     }
 
@@ -65,51 +68,9 @@ export class AuthUI {
             this.rootEl.remove();
         }
 
-        const screen = document.createElement("div");
-        screen.className = "tbg-auth-screen";
-
-        screen.innerHTML = `
-            <div class="tbg-pitch-backdrop" aria-hidden="true">
-                <div class="tbg-pitch-glow-orb"></div>
-                <svg class="tbg-pitch-svg" viewBox="0 0 1200 720" xmlns="http://www.w3.org/2000/svg">
-                    <!-- Outer touchlines & goal lines -->
-                    <rect x="60" y="40" width="1080" height="640" rx="6" />
-                    <!-- Halfway line -->
-                    <line x1="600" y1="40" x2="600" y2="680" />
-                    <!-- Center circle & kickoff spot -->
-                    <circle cx="600" cy="360" r="92" />
-                    <circle cx="600" cy="360" r="4" fill="rgba(34, 197, 94, 0.25)" />
-                    <!-- Left penalty area & goal box -->
-                    <rect x="60" y="180" width="170" height="360" />
-                    <rect x="60" y="265" width="64" height="190" />
-                    <path d="M 230 290 A 85 85 0 0 1 230 430" />
-                    <!-- Right penalty area & goal box -->
-                    <rect x="970" y="180" width="170" height="360" />
-                    <rect x="1076" y="265" width="64" height="190" />
-                    <path d="M 970 290 A 85 85 0 0 0 970 430" />
-                    <!-- Corner arcs -->
-                    <path d="M 60 62 A 22 22 0 0 0 82 40" />
-                    <path d="M 1118 40 A 22 22 0 0 0 1140 62" />
-                    <path d="M 60 658 A 22 22 0 0 1 82 680" />
-                    <path d="M 1118 680 A 22 22 0 0 1 1140 658" />
-                </svg>
-            </div>
-
-            <div class="tbg-auth-container">
-                <header class="tbg-brand">
-                    <div class="tbg-brand-badge">
-                        <span class="tbg-brand-ball-dot"></span>
-                        <span class="tbg-brand-pill-text">Multiplayer Pitch Arena</span>
-                    </div>
-                    <h1 class="tbg-logo">TB<span class="tbg-logo-accent">G</span></h1>
-                    <p class="tbg-tagline">The game starts here.</p>
-                </header>
-
-                <section class="tbg-auth-card" aria-live="polite">
-                    ${this.mode === "signin" ? this.getSignInMarkup() : this.getSignUpMarkup()}
-                </section>
-            </div>
-        `;
+        const screen = document.createElement("main");
+        screen.className = "tbg-wall";
+        screen.innerHTML = this.mode === "signin" ? this.getSignInMarkup() : this.getSignUpMarkup();
 
         this.container.appendChild(screen);
         this.rootEl = screen;
@@ -119,213 +80,94 @@ export class AuthUI {
 
     private getSignInMarkup(): string {
         return `
-            <div class="tbg-card-header">
-                <h2 class="tbg-card-title">Welcome back</h2>
-                <p class="tbg-card-subtitle">Sign in to step onto the pitch.</p>
-            </div>
-
-            <form class="tbg-form" id="tbg-auth-form" novalidate>
-                <div class="tbg-error-banner" id="tbg-error-banner" role="alert" hidden>
-                    <svg class="tbg-error-icon" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-                        <path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-8-5a.75.75 0 01.75.75v4.5a.75.75 0 01-1.5 0v-4.5A.75.75 0 0110 5zm0 10a1 1 0 100-2 1 1 0 000 2z" clip-rule="evenodd" />
-                    </svg>
-                    <span id="tbg-error-text"></span>
-                </div>
-
-                <div class="tbg-field">
-                    <label class="tbg-label" for="tbg-email">Email</label>
-                    <div class="tbg-input-wrapper">
-                        <input
-                            class="tbg-input"
-                            id="tbg-email"
-                            name="email"
-                            type="email"
-                            autocomplete="email"
-                            placeholder="player@tbg.gg"
-                            required
-                        />
-                    </div>
-                </div>
-
-                <div class="tbg-field">
-                    <label class="tbg-label" for="tbg-password">Password</label>
-                    <div class="tbg-input-wrapper">
-                        <input
-                            class="tbg-input tbg-input--with-toggle"
-                            id="tbg-password"
-                            name="password"
-                            type="password"
-                            autocomplete="current-password"
-                            placeholder="Enter your password"
-                            required
-                        />
-                        <button
-                            type="button"
-                            class="tbg-password-toggle"
-                            data-toggle-password="tbg-password"
-                            aria-label="Show password"
-                        >
-                            Show
-                        </button>
-                    </div>
-                </div>
-
-                <button type="submit" class="tbg-submit-btn" id="tbg-submit-btn">
-                    <span id="tbg-submit-label">Sign In</span>
+            <form class="tbg-wall-column tbg-wall-column--low" id="tbg-auth-form" novalidate>
+                <h1 class="tbg-wall-title tbg-wall-title--big">The Ball Game</h1>
+                ${fieldMarkup({
+                    id: "tbg-email",
+                    name: "email",
+                    label: "Email",
+                    type: "email",
+                    autocomplete: "email",
+                })}
+                ${fieldMarkup({
+                    id: "tbg-password",
+                    name: "password",
+                    label: "Password",
+                    type: "password",
+                    autocomplete: "current-password",
+                })}
+                ${errorMarkup("tbg-error-banner", "tbg-error-text")}
+                <button type="submit" class="tbg-wall-main" id="tbg-submit-btn">
+                    <span id="tbg-submit-label">Sign in</span>
                 </button>
-            </form>
-
-            <footer class="tbg-auth-footer">
-                New to the club?
-                <button type="button" class="tbg-switch-link" id="tbg-switch-mode">
+                <button type="button" class="tbg-wall-quiet" id="tbg-switch-mode">
                     Create an account
                 </button>
-            </footer>
+            </form>
         `;
     }
 
     private getSignUpMarkup(): string {
         return `
-            <div class="tbg-card-header">
-                <h2 class="tbg-card-title">Create your player profile</h2>
-                <p class="tbg-card-subtitle">Register your club credentials to join live matches.</p>
-            </div>
-
-            <form class="tbg-form" id="tbg-auth-form" novalidate>
-                <div class="tbg-error-banner" id="tbg-error-banner" role="alert" hidden>
-                    <svg class="tbg-error-icon" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-                        <path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-8-5a.75.75 0 01.75.75v4.5a.75.75 0 01-1.5 0v-4.5A.75.75 0 0110 5zm0 10a1 1 0 100-2 1 1 0 000 2z" clip-rule="evenodd" />
-                    </svg>
-                    <span id="tbg-error-text"></span>
+            <form class="tbg-wall-column tbg-wall-column--wide" id="tbg-auth-form" novalidate>
+                <h1 class="tbg-wall-title">Create an account</h1>
+                <div class="tbg-wall-pair">
+                    ${fieldMarkup({
+                        id: "tbg-display-name",
+                        name: "displayName",
+                        label: "Display name",
+                        type: "text",
+                        autocomplete: "name",
+                        maxLength: MAX_DISPLAY_NAME_LENGTH,
+                    })}
+                    ${fieldMarkup({
+                        id: "tbg-username",
+                        name: "username",
+                        label: "Username",
+                        type: "text",
+                        autocomplete: "username",
+                        maxLength: 24,
+                    })}
                 </div>
-
-                <div class="tbg-form-row">
-                    <div class="tbg-field">
-                        <label class="tbg-label" for="tbg-display-name">Display Name</label>
-                        <div class="tbg-input-wrapper">
-                            <input
-                                class="tbg-input"
-                                id="tbg-display-name"
-                                name="displayName"
-                                type="text"
-                                autocomplete="name"
-                                maxlength="${MAX_DISPLAY_NAME_LENGTH}"
-                                placeholder="Alex Hunter"
-                                required
-                            />
-                        </div>
-                    </div>
-
-                    <div class="tbg-field">
-                        <label class="tbg-label" for="tbg-username">Username</label>
-                        <div class="tbg-input-wrapper">
-                            <input
-                                class="tbg-input"
-                                id="tbg-username"
-                                name="username"
-                                type="text"
-                                autocomplete="username"
-                                maxlength="24"
-                                placeholder="alex_10"
-                                required
-                            />
-                        </div>
-                    </div>
+                ${fieldMarkup({
+                    id: "tbg-email",
+                    name: "email",
+                    label: "Email",
+                    type: "email",
+                    autocomplete: "email",
+                })}
+                <div class="tbg-wall-pair">
+                    ${fieldMarkup({
+                        id: "tbg-password",
+                        name: "password",
+                        label: "Password",
+                        type: "password",
+                        autocomplete: "new-password",
+                    })}
+                    ${fieldMarkup({
+                        id: "tbg-confirm-password",
+                        name: "confirmPassword",
+                        label: "Password again",
+                        type: "password",
+                        autocomplete: "new-password",
+                    })}
                 </div>
-
-                <div class="tbg-field">
-                    <label class="tbg-label" for="tbg-email">Email</label>
-                    <div class="tbg-input-wrapper">
-                        <input
-                            class="tbg-input"
-                            id="tbg-email"
-                            name="email"
-                            type="email"
-                            autocomplete="email"
-                            placeholder="player@tbg.gg"
-                            required
-                        />
-                    </div>
-                </div>
-
-                <div class="tbg-field">
-                    <label class="tbg-label" for="tbg-password">Password</label>
-                    <div class="tbg-input-wrapper">
-                        <input
-                            class="tbg-input tbg-input--with-toggle"
-                            id="tbg-password"
-                            name="password"
-                            type="password"
-                            autocomplete="new-password"
-                            placeholder="At least 8 characters"
-                            required
-                        />
-                        <button
-                            type="button"
-                            class="tbg-password-toggle"
-                            data-toggle-password="tbg-password"
-                            aria-label="Show password"
-                        >
-                            Show
-                        </button>
-                    </div>
-                </div>
-
-                <div class="tbg-field">
-                    <label class="tbg-label" for="tbg-confirm-password">Confirm Password</label>
-                    <div class="tbg-input-wrapper">
-                        <input
-                            class="tbg-input tbg-input--with-toggle"
-                            id="tbg-confirm-password"
-                            name="confirmPassword"
-                            type="password"
-                            autocomplete="new-password"
-                            placeholder="Repeat your password"
-                            required
-                        />
-                        <button
-                            type="button"
-                            class="tbg-password-toggle"
-                            data-toggle-password="tbg-confirm-password"
-                            aria-label="Show confirm password"
-                        >
-                            Show
-                        </button>
-                    </div>
-                </div>
-
-                <button type="submit" class="tbg-submit-btn" id="tbg-submit-btn">
-                    <span id="tbg-submit-label">Create Account</span>
+                ${errorMarkup("tbg-error-banner", "tbg-error-text")}
+                <button type="submit" class="tbg-wall-main" id="tbg-submit-btn">
+                    <span id="tbg-submit-label">Create account</span>
+                </button>
+                <button type="button" class="tbg-wall-quiet" id="tbg-switch-mode">
+                    I already have one
                 </button>
             </form>
-
-            <footer class="tbg-auth-footer">
-                Already have an account?
-                <button type="button" class="tbg-switch-link" id="tbg-switch-mode">
-                    Sign In
-                </button>
-            </footer>
         `;
     }
 
     private bindEvents(screen: HTMLElement): void {
         const form = screen.querySelector<HTMLFormElement>("#tbg-auth-form");
         const switchBtn = screen.querySelector<HTMLButtonElement>("#tbg-switch-mode");
-        const toggleButtons = screen.querySelectorAll<HTMLButtonElement>("[data-toggle-password]");
 
-        toggleButtons.forEach((btn) => {
-            btn.addEventListener("click", () => {
-                const targetId = btn.getAttribute("data-toggle-password");
-                if (!targetId) return;
-                const input = screen.querySelector<HTMLInputElement>(`#${targetId}`);
-                if (!input) return;
-
-                const isHidden = input.type === "password";
-                input.type = isHidden ? "text" : "password";
-                btn.textContent = isHidden ? "Hide" : "Show";
-                btn.setAttribute("aria-label", isHidden ? "Hide password" : "Show password");
-            });
-        });
+        bindPasswordToggles(screen);
 
         switchBtn?.addEventListener("click", () => {
             this.switchMode(this.mode === "signin" ? "signup" : "signin");
@@ -365,32 +207,13 @@ export class AuthUI {
         this.isLoading = loading;
         if (!this.rootEl) return;
 
-        const submitBtn = this.rootEl.querySelector<HTMLButtonElement>("#tbg-submit-btn");
-        const inputs = this.rootEl.querySelectorAll<HTMLInputElement>(".tbg-input");
-        const switchBtn = this.rootEl.querySelector<HTMLButtonElement>("#tbg-switch-mode");
-
-        inputs.forEach((input) => {
-            input.disabled = loading;
-        });
-
-        if (switchBtn) {
-            switchBtn.disabled = loading;
+        const label = this.rootEl.querySelector<HTMLElement>("#tbg-submit-label");
+        if (label) {
+            const ready = this.mode === "signin" ? "Sign in" : "Create account";
+            const busy = this.mode === "signin" ? "Signing in..." : "Creating account...";
+            label.textContent = loading ? busy : ready;
         }
-
-        if (submitBtn) {
-            submitBtn.disabled = loading;
-            const defaultLabel = this.mode === "signin" ? "Sign In" : "Create Account";
-            const loadingLabel = this.mode === "signin" ? "Signing in..." : "Creating account...";
-
-            if (loading) {
-                submitBtn.innerHTML = `
-                    <span class="tbg-btn-spinner" aria-hidden="true"></span>
-                    <span>${loadingLabel}</span>
-                `;
-            } else {
-                submitBtn.innerHTML = `<span id="tbg-submit-label">${defaultLabel}</span>`;
-            }
-        }
+        this.fields.set(this.rootEl.querySelector<HTMLElement>("#tbg-auth-form"), loading);
     }
 
     private async handleSignIn(form: HTMLFormElement): Promise<void> {

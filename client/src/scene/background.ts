@@ -48,8 +48,10 @@ class Background {
         this.scene = scene;
         if (!scene.ok) return;
 
-        const fit = () =>
-            scene.resize(canvas.clientWidth, canvas.clientHeight, window.devicePixelRatio || 1);
+        const fit = () => {
+            const width = canvas.clientWidth;
+            scene.resize(width, canvas.clientHeight, window.devicePixelRatio || 1, wordsEnd(width));
+        };
         fit();
         new ResizeObserver(fit).observe(canvas);
         // Also catches moving to a screen with a different pixel density.
@@ -107,6 +109,12 @@ class Background {
         delete document.documentElement.dataset.sceneDrag;
         this.scene?.release();
     }
+}
+
+/** Where the widest column of words ends, with a small gap. Matches .tbg-wall-column in style.css. */
+function wordsEnd(width: number): number {
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    return Math.max(1.5 * rem, Math.min(16 * rem, width * 0.0875)) + 29 * rem;
 }
 
 function countTyped(root: HTMLElement): number {
