@@ -3,8 +3,13 @@ import "@fontsource/jost/400.css";
 import "./style.css";
 import { Application } from "pixi.js";
 import { GameClient } from "./GameClient";
-import { auth } from "./auth/auth";
-import { AuthUI, type AuthenticatedUser } from "./auth/AuthUI";
+import { auth, consumePendingSignupUsername } from "./auth/auth";
+import {
+    AuthUI,
+    type AuthMode,
+    type AuthMountOptions,
+    type AuthenticatedUser,
+} from "./auth/AuthUI";
 import {
     buildAuthenticatedUser,
     ProfileSetupUI,
@@ -274,10 +279,16 @@ async function startGame(
     app.ticker.add(onTick);
 }
 
-function showAuthScreen(initialError?: string): void {
+function showAuthScreen(
+    optionsOrError?: string | AuthMountOptions,
+    mode: AuthMode = "signin"
+): void {
     closeScreen();
     socketClient.disconnect();
     appContainer.innerHTML = "";
+
+    const showBall = (page: AuthMode) =>
+        background.show(page === "signup" ? "signup" : "signin", appContainer);
 
     const authUI = new AuthUI(appContainer, {
         onSuccess: (user) => {
@@ -288,12 +299,12 @@ function showAuthScreen(initialError?: string): void {
             authUI.destroy();
             showProfileSetup(context);
         },
-        onModeChange: (mode) => background.show(mode, appContainer),
+        onModeChange: showBall,
     });
 
     closeScreen = () => authUI.destroy();
-    authUI.mount("signin", initialError);
-    background.show("signin", appContainer);
+    authUI.mount(mode, optionsOrError);
+    showBall(mode);
 }
 
 function showProfileSetup(context: ProfileSetupContext): void {
@@ -497,7 +508,50 @@ function showBootLoader(): HTMLElement {
     return loader;
 }
 
+function clearUrlAuthParams(): void {
+    if (window.location.pathname !== "/" || window.location.search.length > 0) {
+        window.history.replaceState({}, "", "/");
+    }
+}
+
 async function bootstrap(): Promise<void> {
+    const pathname = window.location.pathname.replace(/\/+$/, "") || "/";
+    const searchParams = new URLSearchParams(window.location.search);
+
+    const isPasswordResetRoute =
+        pathname === "/reset-password" ||
+        searchParams.get("view") === "reset-password";
+
+    if (isPasswordResetRoute) {
+        const resetToken = searchParams.get("token");
+        const resetError = searchParams.get("error");
+        clearUrlAuthParams();
+        showAuthScreen(
+            {
+                resetToken,
+                resetError:
+                    resetError || (!resetToken ? "INVALID_TOKEN" : null),
+            },
+            "reset-password"
+        );
+        return;
+    }
+
+    const verifiedParam = searchParams.get("verified");
+    const urlErrorParam = searchParams.get("error");
+    if (verifiedParam !== null || urlErrorParam !== null) {
+        clearUrlAuthParams();
+    }
+
+    if (urlErrorParam) {
+        const errorMessage =
+            urlErrorParam.toUpperCase() === "TOKEN_EXPIRED"
+                ? "Your verification link has expired. Enter your email below to request a new one."
+                : "That verification link is invalid or has already been used. Enter your email below to request a new one.";
+        showAuthScreen({ initialError: errorMessage }, "verify-email");
+        return;
+    }
+
     const loader = showBootLoader();
 
     try {
@@ -518,6 +572,9 @@ async function bootstrap(): Promise<void> {
                         showProfileSetup({
                             email: sessionUser.email,
                             displayName: sessionUser.name,
+                            username: consumePendingSignupUsername(
+                                sessionUser.email
+                            ),
                         });
                         return;
                     }
@@ -545,6 +602,15 @@ async function bootstrap(): Promise<void> {
     }
 
     loader.remove();
+
+    if (verifiedParam === "1") {
+        showAuthScreen({
+            initialSuccess:
+                "Your email has been verified! Sign in to continue.",
+        });
+        return;
+    }
+
     showAuthScreen();
 }
 

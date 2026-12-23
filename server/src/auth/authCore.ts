@@ -7,6 +7,11 @@ import {
     isTransientNetworkOrDnsError,
     withTransientDbRetry,
 } from "../net/dnsResilience.ts";
+import {
+    createSmtpEmailSender,
+    ensureFrontendCallbackUrl,
+    type AuthEmailSender,
+} from "./emailService.ts";
 
 export interface AuthenticatedUser {
     id: string;
@@ -110,11 +115,22 @@ export function resolveBetterAuthConfig(
     };
 }
 
+export const EMAIL_VERIFICATION_EXPIRES_IN_SECONDS = 60 * 60 * 24; // 24 hours
+export const PASSWORD_RESET_EXPIRES_IN_SECONDS = 60 * 60; // 1 hour
+
+export interface CreateBetterAuthOptions {
+    emailSender?: AuthEmailSender;
+}
+
 export function createBetterAuthInstance(
     database: Parameters<typeof drizzleAdapter>[0],
-    env: Record<string, string | undefined> = process.env
+    env: Record<string, string | undefined> = process.env,
+    options: CreateBetterAuthOptions = {}
 ) {
     const config = resolveBetterAuthConfig(env);
+    const emailSender = options.emailSender ?? createSmtpEmailSender(env);
+    const defaultVerifyCallbackUrl = `${config.clientOrigin}/?verified=1`;
+    const defaultResetCallbackUrl = `${config.clientOrigin}/?view=reset-password`;
 
     return betterAuth({
         database: drizzleAdapter(database, {
@@ -132,6 +148,39 @@ export function createBetterAuthInstance(
         trustedOrigins: [config.clientOrigin],
         emailAndPassword: {
             enabled: true,
+            requireEmailVerification: true,
+            resetPasswordTokenExpiresIn: PASSWORD_RESET_EXPIRES_IN_SECONDS,
+            revokeSessionsOnPasswordReset: true,
+            sendResetPassword: async ({ user: targetUser, url }) => {
+                const resetUrl = ensureFrontendCallbackUrl(
+                    url,
+                    defaultResetCallbackUrl,
+                    config.clientOrigin
+                );
+                await emailSender.sendPasswordResetEmail({
+                    to: targetUser.email,
+                    name: targetUser.name,
+                    url: resetUrl,
+                });
+            },
+        },
+        emailVerification: {
+            sendOnSignUp: true,
+            sendOnSignIn: false,
+            autoSignInAfterVerification: true,
+            expiresIn: EMAIL_VERIFICATION_EXPIRES_IN_SECONDS,
+            sendVerificationEmail: async ({ user: targetUser, url }) => {
+                const verifyUrl = ensureFrontendCallbackUrl(
+                    url,
+                    defaultVerifyCallbackUrl,
+                    config.clientOrigin
+                );
+                await emailSender.sendVerificationEmail({
+                    to: targetUser.email,
+                    name: targetUser.name,
+                    url: verifyUrl,
+                });
+            },
         },
         plugins: [bearer()],
         advanced: {
