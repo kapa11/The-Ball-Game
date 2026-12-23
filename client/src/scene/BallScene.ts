@@ -133,6 +133,12 @@ const BALL_RIGHT = 1.42 / EYE_Z / LENS / DESIGN_ASPECT;
 /** Half the width the ball needs around it, in wall units. */
 const BALL_ROOM = 2.9;
 const BALL_Y = 0.06;
+/** The space a panel needs around it: floating, when it can tumble, and in its place on the ball. */
+const ROOM = { five: 0.4, six: 0.45, fiveSeated: 0.28, sixSeated: 0.34 };
+/** How firmly loose panels push each other away. */
+const KEEP_APART = 12;
+/** 1 brings a panel straight in. Higher lines it up over its place sooner. */
+const LINE_UP = 2;
 const IDLE_AFTER_MS = 60_000;
 
 // The Game of Life grid. Both sizes are powers of two, so the texture can repeat.
@@ -195,7 +201,6 @@ interface Panel {
     rest: Vec3;
     tint: Vec3;
     line: Vec3;
-    order: number;
 }
 
 interface Program {
@@ -673,12 +678,11 @@ export class BallScene {
             const dir = V.norm(V.add(shape.c, jitter));
             const far = 1.34 + random() * 0.62;
             const colour = shape.five ? C.five : C.six;
-            return {
+            const panel: Panel = {
                 c: shape.c,
                 five: shape.five,
                 first,
                 n,
-                // Known issue: these are random, so some floating panels overlap.
                 home: V.add(V.mul(dir, far), V.mul(shape.c, -1)),
                 ax: V.norm([random() - 0.5, random() - 0.5, random() - 0.5]),
                 a0: (random() - 0.5) * 2.2,
@@ -692,10 +696,15 @@ export class BallScene {
                 rest: colour,
                 tint: colour,
                 line: this.seam,
-                order: random(),
             };
+            // The design drew one more number here. Skipping it would move the dust.
+            random();
+            return panel;
         });
-        this.byOrder = [...this.panels].sort((a, b) => a.order - b.order);
+        this.spaceOut();
+        // The nearest panels gather first, so none has to pass through another on its way in.
+        const distance = (p: Panel) => Math.hypot(...V.add(p.home, p.c));
+        this.byOrder = [...this.panels].sort((a, b) => distance(a) - distance(b));
         this.motes = Array.from({ length: 46 }, () => [
             (random() - 0.5) * 8,
             random() * 3.4 - 1.35,
@@ -712,6 +721,33 @@ export class BallScene {
             this.faces.push(rest.sort((a, b) => closest(a) - closest(b))[0]);
         }
         return data;
+    }
+
+    /** Moves the floating places apart until no two panels can touch, however they tumble. */
+    private spaceOut(): void {
+        const spots = this.panels.map((p) => V.add(p.home, p.c));
+        const room = this.panels.map((p) => (p.five ? ROOM.five : ROOM.six));
+        for (let round = 0; round < 600; round++) {
+            for (let i = 0; i < spots.length; i++) {
+                for (let j = i + 1; j < spots.length; j++) {
+                    const gap = V.add(spots[j], V.mul(spots[i], -1));
+                    const l = Math.hypot(...gap) || 1e-6;
+                    const need = room[i] + room[j];
+                    if (l >= need) continue;
+                    const move = V.mul(gap, (need - l) / l / 2);
+                    spots[j] = V.add(spots[j], move);
+                    spots[i] = V.add(spots[i], V.mul(move, -1));
+                }
+            }
+            // Keep the loose ball about the size it was.
+            for (let i = 0; i < spots.length; i++) {
+                const l = Math.hypot(...spots[i]);
+                spots[i] = V.mul(spots[i], Math.max(1.34, Math.min(2.05, l)) / l);
+            }
+        }
+        this.panels.forEach((p, i) => {
+            p.home = V.add(spots[i], V.mul(p.c, -1));
+        });
     }
 
     /** Sets up WebGL. Any failure leaves `ok` false instead of breaking the page. */
@@ -975,6 +1011,7 @@ export class BallScene {
 
             this.makeWay(p, inverse, dt);
         });
+        this.keepApart(dt);
 
         this.at[1] = BALL_Y + Math.sin(t * 0.5) * 0.035;
         if (!still) this.liveWall(dt);
@@ -1020,11 +1057,45 @@ export class BallScene {
         }
     }
 
+    /** Loose panels give way to each other. Panels in their place on the ball never move. */
+    private keepApart(dt: number): void {
+        const loose = this.panels.map((p) => Math.max(0, Math.min(1, 1 - p.g)));
+        if (loose.every((l) => l < 0.001)) return;
+        const spots = this.panels.map((p) => V.add(p.c, this.offset(p)));
+        const room = this.panels.map((p, i) => {
+            const seated = p.five ? ROOM.fiveSeated : ROOM.sixSeated;
+            return seated + ((p.five ? ROOM.five : ROOM.six) - seated) * loose[i];
+        });
+        const firm = 1 - Math.exp(-dt * KEEP_APART);
+        for (let i = 0; i < spots.length; i++) {
+            for (let j = i + 1; j < spots.length; j++) {
+                const both = loose[i] + loose[j];
+                if (both < 0.001) continue;
+                const gap = V.add(spots[j], V.mul(spots[i], -1));
+                const l = Math.hypot(...gap) || 1e-6;
+                const need = room[i] + room[j];
+                if (l >= need) continue;
+                // The looser panel moves further.
+                const move = V.mul(gap, ((need - l) / l) * firm * Math.min(1, both));
+                const a = V.mul(move, -loose[i] / both);
+                const b = V.mul(move, loose[j] / both);
+                this.panels[i].push = V.add(this.panels[i].push, a);
+                this.panels[j].push = V.add(this.panels[j].push, b);
+                spots[i] = V.add(spots[i], a);
+                spots[j] = V.add(spots[j], b);
+            }
+        }
+    }
+
     /** How far a panel is from its place on the ball. */
     private offset(p: Panel): Vec3 {
         const loose = 1 - p.g;
         const out = p.lift + 0.07 * Math.sin(this.t * 0.33 + p.ph) * loose;
-        return V.add(V.add(V.mul(p.home, loose), V.mul(p.c, out)), p.push);
+        // It lines up over its place first, then drops in.
+        const above = V.dot(p.home, p.c);
+        const aside = V.add(p.home, V.mul(p.c, -above));
+        const slide = loose * Math.pow(Math.abs(loose), LINE_UP - 1);
+        return V.add(V.add(V.mul(aside, slide), V.mul(p.c, above * loose + out)), p.push);
     }
 
     private paint(): void {
