@@ -4,22 +4,21 @@ import { MatchHistoryPanel, type HistoryPlace } from "../matches/MatchHistoryPan
 import { RoomActionsPanel } from "../rooms/RoomActionsPanel";
 import type { CreateRoomInput, JoinRoomInput } from "../rooms/roomTypes";
 import { background } from "../scene/background";
-import { bindArrowKeys, escapeHtml, markChosen } from "../ui/wallList";
+import { bindArrowKeys, bindPointing, escapeHtml, markChosen } from "../ui/wallList";
 
 type DashboardView = "home" | "create" | "join" | "history";
 
 interface MenuItem {
     name: string;
-    hint: string;
     /** Where it leads. Sign out leads nowhere of its own. */
     view: Exclude<DashboardView, "home"> | null;
 }
 
 const MENU: readonly MenuItem[] = [
-    { name: "Create a room", hint: "Pick a name, a password and a team size.", view: "create" },
-    { name: "Join a room", hint: "Use the room name and password a friend gave you.", view: "join" },
-    { name: "Match history", hint: "Look back at the matches you have played.", view: "history" },
-    { name: "Sign out", hint: "See you next time.", view: null },
+    { name: "Create a room", view: "create" },
+    { name: "Join a room", view: "join" },
+    { name: "Match history", view: "history" },
+    { name: "Sign out", view: null },
 ];
 
 function greeting(hour = new Date().getHours()): string {
@@ -63,12 +62,17 @@ export class DashboardUI {
         );
     }
 
+    /** True once the player has chosen Sign out. */
+    public get signingOut(): boolean {
+        return this.isSigningOut;
+    }
+
     /** Opens on the menu, or back in match history where the player left it. */
     public mount(history?: HistoryPlace): void {
         const screen = document.createElement("main");
         screen.className = "tbg-wall";
         screen.addEventListener("keydown", (event) => {
-            if (event.key === "Escape" && this.view !== "home") this.goBack();
+            if (event.key === "Escape" && !event.isComposing && this.view !== "home") this.goBack();
         });
         this.container.appendChild(screen);
         this.rootEl = screen;
@@ -132,7 +136,6 @@ export class DashboardUI {
                     type="button"
                     class="tbg-wall-item"
                     ${item.view ? "" : `id="tbg-dashboard-signout"`}
-                    aria-describedby="tbg-menu-hint"
                 >${item.name}</button>
             `
         );
@@ -140,25 +143,20 @@ export class DashboardUI {
             <div class="tbg-wall-column tbg-wall-column--low tbg-wall-column--menu">
                 <h1 class="tbg-wall-note">${greeting()}, ${escapeHtml(name)}</h1>
                 <nav class="tbg-wall-menu" aria-label="Main menu">${items.join("")}</nav>
-                <p class="tbg-wall-note tbg-wall-hint" id="tbg-menu-hint"></p>
             </div>
         `;
     }
 
     private bindMenu(root: HTMLElement): void {
         const items = [...root.querySelectorAll<HTMLButtonElement>(".tbg-wall-item")];
-        const hint = root.querySelector<HTMLElement>("#tbg-menu-hint");
 
         // Pointing at an item or moving to it turns the ball to that item's panel.
         const choose = (index: number) => {
             this.choice = index;
             markChosen(items, index);
-            if (hint) hint.textContent = MENU[index].hint;
             background.set({ choice: index });
         };
         items.forEach((item, index) => {
-            // Moving the focus too keeps one item chosen, whichever way it was picked.
-            item.addEventListener("pointerenter", () => item.focus({ preventScroll: true }));
             item.addEventListener("focus", () => choose(index));
             item.addEventListener("click", () => {
                 const { view } = MENU[index];
@@ -166,6 +164,7 @@ export class DashboardUI {
                 else void this.signOut(items, item);
             });
         });
+        bindPointing(items);
         bindArrowKeys(root.querySelector<HTMLElement>(".tbg-wall-menu"), items);
         choose(this.choice);
         items[this.choice].focus({ preventScroll: true });

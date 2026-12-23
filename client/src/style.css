@@ -64,67 +64,8 @@ body {
 }
 
 /* ==========================================================================
-   Initial Session Check Loader
+   Football Pitch Backdrop
    ========================================================================== */
-
-.tbg-boot-loader {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 16px;
-  min-height: 100vh;
-  width: 100%;
-  background: radial-gradient(
-    circle at 50% 45%,
-    rgba(34, 197, 94, 0.08) 0%,
-    transparent 65%
-  );
-}
-
-.tbg-boot-spinner {
-  width: 38px;
-  height: 38px;
-  border-radius: 50%;
-  border: 3px solid rgba(34, 197, 94, 0.18);
-  border-top-color: var(--pitch-green);
-  animation: tbg-spin 0.8s linear infinite;
-}
-
-.tbg-boot-text {
-  font-size: 0.82rem;
-  font-weight: 600;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  color: var(--text-secondary);
-}
-
-/* ==========================================================================
-   Authentication Screen Layout & Football Pitch Backdrop
-   ========================================================================== */
-
-.tbg-auth-screen {
-  position: relative;
-  width: 100%;
-  min-height: 100vh;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 28px 16px;
-  overflow: hidden;
-  background:
-    radial-gradient(
-      circle at 50% 15%,
-      rgba(34, 197, 94, 0.14) 0%,
-      transparent 55%
-    ),
-    radial-gradient(
-      circle at 50% 85%,
-      rgba(76, 133, 39, 0.1) 0%,
-      transparent 60%
-    ),
-    linear-gradient(180deg, #050806 0%, #09100b 50%, #050806 100%);
-}
 
 /* Subtle tactical pitch lines in the background */
 .tbg-pitch-backdrop {
@@ -163,53 +104,8 @@ body {
 }
 
 /* ==========================================================================
-   Centered Authentication Card
+   Logo
    ========================================================================== */
-
-.tbg-auth-container {
-  position: relative;
-  z-index: 2;
-  width: 100%;
-  max-width: 430px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  animation: tbg-card-enter 0.42s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-/* Branding Header */
-.tbg-brand {
-  text-align: center;
-  margin-bottom: 24px;
-  user-select: none;
-}
-
-.tbg-brand-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  padding: 6px 14px;
-  border-radius: 999px;
-  background: rgba(34, 197, 94, 0.1);
-  border: 1px solid rgba(34, 197, 94, 0.25);
-  margin-bottom: 12px;
-}
-
-.tbg-brand-ball-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--pitch-green);
-  box-shadow: 0 0 10px var(--pitch-green);
-}
-
-.tbg-brand-pill-text {
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  color: var(--pitch-green-bright);
-}
 
 .tbg-logo {
   font-size: 2.75rem;
@@ -228,85 +124,9 @@ body {
   color: var(--pitch-green);
 }
 
-.tbg-tagline {
-  margin-top: 8px;
-  font-size: 0.95rem;
-  font-weight: 400;
-  color: var(--text-secondary);
-  letter-spacing: 0.02em;
-}
-
-/* Card Surface */
-.tbg-auth-card {
-  width: 100%;
-  background: var(--bg-card);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  padding: 30px 28px;
-  box-shadow:
-    0 24px 60px rgba(0, 0, 0, 0.65),
-    0 0 0 1px rgba(34, 197, 94, 0.07),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  position: relative;
-  overflow: hidden;
-}
-
-.tbg-auth-card::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 15%;
-  right: 15%;
-  height: 2px;
-  background: linear-gradient(
-    90deg,
-    transparent,
-    var(--pitch-green),
-    transparent
-  );
-  opacity: 0.75;
-}
-
-.tbg-card-header {
-  margin-bottom: 22px;
-}
-
-.tbg-card-title {
-  font-size: 1.35rem;
-  font-weight: 700;
-  color: var(--text-primary);
-  letter-spacing: -0.015em;
-}
-
-.tbg-card-subtitle {
-  margin-top: 4px;
-  font-size: 0.86rem;
-  color: var(--text-secondary);
-}
-
 /* ==========================================================================
    Form Controls
    ========================================================================== */
-
-.tbg-form {
-  display: flex;
-  flex-direction: column;
-  gap: 15px;
-}
-
-.tbg-form-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
-}
-
-.tbg-field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
 
 .tbg-label {
   font-size: 0.78rem;
@@ -314,12 +134,6 @@ body {
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--text-secondary);
-}
-
-.tbg-input-wrapper {
-  position: relative;
-  display: flex;
-  align-items: center;
 }
 
 .tbg-input {
@@ -355,40 +169,6 @@ body {
 .tbg-input:disabled {
   opacity: 0.6;
   cursor: not-allowed;
-}
-
-.tbg-input--with-toggle {
-  padding-right: 68px;
-}
-
-.tbg-password-toggle {
-  position: absolute;
-  right: 8px;
-  padding: 5px 9px;
-  font-size: 0.73rem;
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
-  color: var(--text-secondary);
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.07);
-  border-radius: 6px;
-  cursor: pointer;
-  transition:
-    color 0.15s ease,
-    background-color 0.15s ease,
-    border-color 0.15s ease;
-}
-
-.tbg-password-toggle:hover {
-  color: var(--text-primary);
-  background: rgba(34, 197, 94, 0.12);
-  border-color: rgba(34, 197, 94, 0.3);
-}
-
-.tbg-password-toggle:focus-visible {
-  outline: 2px solid var(--pitch-green);
-  outline-offset: 1px;
 }
 
 /* Error Banner */
@@ -474,34 +254,6 @@ body {
   border: 2px solid rgba(4, 18, 8, 0.25);
   border-top-color: #041208;
   animation: tbg-spin 0.7s linear infinite;
-}
-
-/* Switch Mode Footer */
-.tbg-auth-footer {
-  margin-top: 22px;
-  padding-top: 18px;
-  border-top: 1px solid var(--border-subtle);
-  text-align: center;
-  font-size: 0.87rem;
-  color: var(--text-secondary);
-}
-
-.tbg-switch-link {
-  background: none;
-  border: none;
-  padding: 0;
-  margin-left: 5px;
-  font: inherit;
-  font-weight: 600;
-  color: var(--pitch-green-bright);
-  cursor: pointer;
-  text-decoration: none;
-  transition: color 0.15s ease;
-}
-
-.tbg-switch-link:hover {
-  color: #86efac;
-  text-decoration: underline;
 }
 
 /* ==========================================================================
@@ -1069,10 +821,6 @@ canvas {
   font-weight: 400;
 }
 
-.tbg-wall-column .tbg-wall-hint {
-  font-size: calc(1.2 * var(--u));
-}
-
 .tbg-wall-column button.tbg-wall-item {
   height: calc(3.5 * var(--u));
   color: #a9bcc6;
@@ -1391,123 +1139,13 @@ canvas {
 }
 
 /* ==========================================================================
-   Dashboard Welcome & Create/Join Cards
+   Shared Page & Form Pieces
    ========================================================================== */
 
 .tbg-dashboard-main {
   display: flex;
   flex-direction: column;
   gap: 24px;
-}
-
-.tbg-welcome-banner {
-  padding: 28px 30px;
-  background:
-    radial-gradient(
-      circle at 90% 50%,
-      rgba(34, 197, 94, 0.14) 0%,
-      transparent 55%
-    ),
-    var(--bg-card);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
-}
-
-.tbg-welcome-title {
-  font-size: 1.85rem;
-  font-weight: 800;
-  letter-spacing: -0.025em;
-  color: var(--text-primary);
-}
-
-.tbg-text-accent {
-  color: var(--pitch-green-bright);
-}
-
-.tbg-welcome-subtitle {
-  margin-top: 6px;
-  font-size: 0.95rem;
-  color: var(--text-secondary);
-  max-width: 640px;
-}
-
-.tbg-dashboard-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 22px;
-  align-items: stretch;
-}
-
-.tbg-panel-card {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  background: var(--bg-card);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  padding: 28px;
-  box-shadow:
-    0 24px 60px rgba(0, 0, 0, 0.55),
-    inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  overflow: hidden;
-  transition: border-color 0.2s ease, transform 0.2s ease;
-}
-
-.tbg-panel-card:hover {
-  border-color: rgba(34, 197, 94, 0.28);
-}
-
-.tbg-panel-card::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 12%;
-  right: 12%;
-  height: 2px;
-  background: linear-gradient(
-    90deg,
-    transparent,
-    var(--pitch-green),
-    transparent
-  );
-  opacity: 0.7;
-}
-
-.tbg-panel-card-header {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  margin-bottom: 12px;
-}
-
-.tbg-panel-icon {
-  width: 44px;
-  height: 44px;
-  border-radius: 12px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.tbg-panel-icon svg {
-  width: 22px;
-  height: 22px;
-}
-
-.tbg-panel-icon--green {
-  background: rgba(34, 197, 94, 0.14);
-  border: 1px solid rgba(34, 197, 94, 0.32);
-  color: var(--pitch-green-bright);
-}
-
-.tbg-panel-icon--teal {
-  background: rgba(56, 189, 248, 0.12);
-  border: 1px solid rgba(56, 189, 248, 0.3);
-  color: #7dd3fc;
 }
 
 .tbg-panel-eyebrow {
@@ -1517,24 +1155,6 @@ canvas {
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--pitch-green-bright);
-}
-
-.tbg-panel-title {
-  font-size: 1.3rem;
-  font-weight: 800;
-  color: var(--text-primary);
-  letter-spacing: -0.015em;
-}
-
-.tbg-panel-description {
-  font-size: 0.88rem;
-  line-height: 1.5;
-  color: var(--text-secondary);
-  margin-bottom: 20px;
-}
-
-.tbg-panel-card .tbg-form {
-  margin-top: auto;
 }
 
 .tbg-label-optional {
@@ -1568,26 +1188,6 @@ canvas {
   font-weight: 700;
   letter-spacing: 0.18em;
   text-transform: uppercase;
-}
-
-.tbg-submit-btn--secondary {
-  color: var(--text-primary);
-  background: linear-gradient(
-    135deg,
-    rgba(34, 197, 94, 0.24) 0%,
-    rgba(22, 163, 74, 0.16) 100%
-  );
-  border: 1px solid rgba(34, 197, 94, 0.42);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
-}
-
-.tbg-submit-btn--secondary:hover:not(:disabled) {
-  background: linear-gradient(
-    135deg,
-    rgba(34, 197, 94, 0.34) 0%,
-    rgba(22, 163, 74, 0.24) 100%
-  );
-  box-shadow: 0 12px 28px rgba(34, 197, 94, 0.2);
 }
 
 /* ==========================================================================
@@ -2084,13 +1684,6 @@ canvas {
   gap: 18px;
 }
 
-.tbg-history-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-}
-
 .tbg-history-body {
   display: flex;
   flex-direction: column;
@@ -2111,38 +1704,6 @@ canvas {
 
 .tbg-history-state--error {
   color: #fca5a5;
-}
-
-.tbg-history-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.tbg-history-row {
-  width: 100%;
-  display: grid;
-  grid-template-columns: 106px 84px 1fr auto;
-  align-items: center;
-  gap: 16px;
-  padding: 14px 18px;
-  background: rgba(7, 11, 8, 0.78);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  color: var(--text-primary);
-  font-family: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition:
-    border-color 0.16s ease,
-    background-color 0.16s ease,
-    transform 0.12s ease;
-}
-
-.tbg-history-row:hover {
-  border-color: rgba(34, 197, 94, 0.38);
-  background: rgba(14, 24, 18, 0.85);
-  transform: translateY(-1px);
 }
 
 .tbg-outcome-pill {
@@ -2180,73 +1741,6 @@ canvas {
   background: rgba(234, 179, 8, 0.14);
   border: 1px solid rgba(234, 179, 8, 0.38);
   color: #fde047;
-}
-
-.tbg-history-score {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 1.05rem;
-  font-weight: 800;
-}
-
-.tbg-score-red {
-  color: #f87171;
-}
-
-.tbg-score-blue {
-  color: #60a5fa;
-}
-
-.tbg-score-sep {
-  color: var(--text-muted);
-}
-
-.tbg-history-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-}
-
-.tbg-history-opponents {
-  font-size: 0.92rem;
-  font-weight: 700;
-  color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tbg-history-sub {
-  font-size: 0.78rem;
-  color: var(--text-secondary);
-}
-
-.tbg-history-chevron {
-  font-size: 1rem;
-  color: var(--text-muted);
-  transition: transform 0.14s ease, color 0.14s ease;
-}
-
-.tbg-history-row:hover .tbg-history-chevron {
-  color: var(--pitch-green-bright);
-  transform: translateX(3px);
-}
-
-.tbg-history-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding-top: 6px;
-}
-
-.tbg-history-count {
-  font-size: 0.8rem;
-  color: var(--text-secondary);
 }
 
 /* Match Results & Match Details Card */
@@ -2390,13 +1884,6 @@ canvas {
 }
 
 @media (max-width: 720px) {
-  .tbg-history-row {
-    grid-template-columns: 92px 68px 1fr;
-  }
-
-  .tbg-history-chevron {
-    display: none;
-  }
 
   .tbg-match-timestamps {
     grid-template-columns: 1fr;
@@ -2453,7 +1940,6 @@ canvas {
 }
 
 @media (max-width: 820px) {
-  .tbg-dashboard-grid,
   .tbg-teams-grid {
     grid-template-columns: 1fr;
   }
@@ -2485,20 +1971,7 @@ canvas {
     justify-content: space-between;
   }
 
-  .tbg-auth-card,
-  .tbg-panel-card {
-    padding: 22px 18px;
-  }
-
-  .tbg-form-row {
-    grid-template-columns: 1fr;
-  }
-
   .tbg-logo {
     font-size: 2.3rem;
-  }
-
-  .tbg-welcome-title {
-    font-size: 1.45rem;
   }
 }

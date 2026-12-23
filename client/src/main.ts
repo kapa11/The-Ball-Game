@@ -28,6 +28,9 @@ const socketClient = new SocketClient();
 
 let gameStarted = false;
 
+/** Closes the screen that is showing. Replies can arrive late, so every new screen calls this first. */
+let closeScreen = (): void => {};
+
 function escapeHtml(value: string): string {
     return value
         .replace(/&/g, "&amp;")
@@ -50,6 +53,7 @@ async function startGame(
     matchId: string
 ): Promise<void> {
     if (gameStarted) return;
+    closeScreen();
     gameStarted = true;
     background.hide();
 
@@ -154,6 +158,7 @@ async function startGame(
         gameViewport.remove();
         gameStarted = false;
     };
+    closeScreen = teardownGame;
 
     leaveBtn?.addEventListener("click", async () => {
         if (isLeaving || tornDown) return;
@@ -270,6 +275,7 @@ async function startGame(
 }
 
 function showAuthScreen(initialError?: string): void {
+    closeScreen();
     socketClient.disconnect();
     appContainer.innerHTML = "";
 
@@ -285,11 +291,13 @@ function showAuthScreen(initialError?: string): void {
         onModeChange: (mode) => background.show(mode, appContainer),
     });
 
+    closeScreen = () => authUI.destroy();
     authUI.mount("signin", initialError);
     background.show("signin", appContainer);
 }
 
 function showProfileSetup(context: ProfileSetupContext): void {
+    closeScreen();
     socketClient.disconnect();
     appContainer.innerHTML = "";
 
@@ -308,12 +316,14 @@ function showProfileSetup(context: ProfileSetupContext): void {
         },
     });
 
+    closeScreen = () => profileSetupUI.destroy();
     profileSetupUI.mount();
     background.show("signup", appContainer);
 }
 
 /** The main menu, or match history when the player is coming back from a match's details. */
 function showDashboard(user: AuthenticatedUser, history?: HistoryPlace): void {
+    closeScreen();
     appContainer.innerHTML = "";
 
     // Establish the persistent authenticated Socket.IO connection upon entering Dashboard.
@@ -359,8 +369,14 @@ function showDashboard(user: AuthenticatedUser, history?: HistoryPlace): void {
         },
     });
 
+    closeScreen = () => {
+        cleanupDashboardListeners();
+        dashboardUI.destroy();
+    };
+
     // Restore lobby or active match automatically if reconnecting within the grace window.
     unsubRestoredRoom = socketClient.onRoomState((roomState) => {
+        if (dashboardUI.signingOut) return;
         if (roomState.status === "IN_MATCH" && roomState.matchId) {
             cleanupDashboardListeners();
             dashboardUI.destroy();
@@ -374,6 +390,7 @@ function showDashboard(user: AuthenticatedUser, history?: HistoryPlace): void {
     });
 
     unsubRestoredMatch = socketClient.onMatchStarting(({ room, matchId }) => {
+        if (dashboardUI.signingOut) return;
         cleanupDashboardListeners();
         dashboardUI.destroy();
         void startGame(user, room, matchId);
@@ -386,6 +403,7 @@ function showRoomLobby(
     user: AuthenticatedUser,
     initialRoomState: RoomSessionState
 ): void {
+    closeScreen();
     background.hide();
     appContainer.innerHTML = "";
 
@@ -410,6 +428,7 @@ function showRoomLobby(
         }
     );
 
+    closeScreen = () => lobbyUI.destroy();
     lobbyUI.mount();
 }
 
@@ -417,11 +436,15 @@ function showMatchResults(
     user: AuthenticatedUser,
     info: MatchResultsFallback
 ): void {
+    closeScreen();
     background.hide();
     appContainer.innerHTML = "";
 
+    let isLeaving = false;
     const resultsUI = new MatchResultsUI(appContainer, user, info, {
         onReturnToDashboard: async () => {
+            if (isLeaving) return;
+            isLeaving = true;
             // If the player is still in the post-match room lobby, leave cleanly so they land on Dashboard.
             await socketClient.leaveRoom(3_000).catch(() => {});
             resultsUI.destroy();
@@ -435,10 +458,12 @@ function showMatchResults(
         },
     });
 
+    closeScreen = () => resultsUI.destroy();
     resultsUI.mount();
 }
 
 function showMatchDetail(user: AuthenticatedUser, place: HistoryPlace): void {
+    closeScreen();
     background.hide();
     appContainer.innerHTML = "";
 
@@ -454,6 +479,7 @@ function showMatchDetail(user: AuthenticatedUser, place: HistoryPlace): void {
         },
     });
 
+    closeScreen = () => detailUI.destroy();
     detailUI.mount();
 }
 

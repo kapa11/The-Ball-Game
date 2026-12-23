@@ -167,6 +167,8 @@ export class ProfileSetupUI {
 
         signOutBtn?.addEventListener("click", async () => {
             if (this.isLoading) return;
+            // Also stops the form being saved while signing out.
+            this.isLoading = true;
             signOutBtn.disabled = true;
             signOutBtn.textContent = "Signing out...";
             try {

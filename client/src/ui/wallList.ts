@@ -26,3 +26,14 @@ export function bindArrowKeys(list: HTMLElement | null, items: HTMLElement[]): v
         next.scrollIntoView({ block: "nearest" });
     });
 }
+
+/** Pointing at an item moves the focus to it, so one item is chosen however it was picked. */
+export function bindPointing(items: HTMLElement[]): void {
+    for (const item of items) {
+        item.addEventListener("pointermove", (event) => {
+            // The page can also change under a mouse that is resting. That is not pointing.
+            if (event.movementX === 0 && event.movementY === 0) return;
+            if (document.activeElement !== item) item.focus({ preventScroll: true });
+        });
+    }
+}

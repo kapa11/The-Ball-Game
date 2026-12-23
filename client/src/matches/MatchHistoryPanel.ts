@@ -1,7 +1,7 @@
-import type { MatchHistoryItem } from "../../../shared/protocol.ts";
+import type { MatchHistoryItem, MatchHistoryResponse } from "../../../shared/protocol.ts";
 import { getMatchHistory, MatchesApiError } from "../api/matches";
 import { background } from "../scene/background";
-import { bindArrowKeys, escapeHtml, markChosen } from "../ui/wallList";
+import { bindArrowKeys, bindPointing, escapeHtml, markChosen } from "../ui/wallList";
 
 export type PlayerMatchOutcome = "WIN" | "LOSS" | "DRAW" | "ABANDONED";
 
@@ -110,7 +110,7 @@ export class MatchHistoryPanel {
     }
 
     private async loadInitial(count = PAGE_SIZE): Promise<void> {
-        const size = Math.max(PAGE_SIZE, Math.min(MAX_PAGE_SIZE, count));
+        const size = Math.max(PAGE_SIZE, count);
         await this.load("isLoading", size, "Unable to load match history.");
     }
 
@@ -134,21 +134,30 @@ export class MatchHistoryPanel {
         this.renderBody();
 
         try {
-            const response = await getMatchHistory(size, fresh ? 0 : this.items.length);
-            if (this.destroyed) return;
+            const start = fresh ? 0 : this.items.length;
+            const found: MatchHistoryItem[] = [];
+            let page: MatchHistoryResponse["pagination"];
+            do {
+                const ask = Math.min(MAX_PAGE_SIZE, size - found.length);
+                const response = await getMatchHistory(ask, start + found.length);
+                if (this.destroyed) return;
+                found.push(...response.matches);
+                page = response.pagination;
+                if (response.matches.length === 0) break;
+            } while (page.hasMore && found.length < size);
 
             if (fresh) {
                 this.items = [];
                 this.seenIds.clear();
             }
-            for (const item of response.matches) {
+            for (const item of found) {
                 if (!this.seenIds.has(item.matchId)) {
                     this.seenIds.add(item.matchId);
                     this.items.push(item);
                 }
             }
-            this.total = response.pagination.total;
-            this.hasMore = response.pagination.hasMore;
+            this.total = page.total;
+            this.hasMore = page.hasMore;
         } catch (err) {
             if (this.destroyed) return;
             this.errorMessage =
@@ -280,7 +289,6 @@ export class MatchHistoryPanel {
             background.set({ match: index, team: item.playerTeam === "RED" ? 1 : 2 });
         };
         rows.forEach((row, index) => {
-            row.addEventListener("pointerenter", () => row.focus({ preventScroll: true }));
             row.addEventListener("focus", () => choose(index));
             row.addEventListener("click", () =>
                 this.onSelectMatch({
@@ -289,6 +297,7 @@ export class MatchHistoryPanel {
                 })
             );
         });
+        bindPointing(rows);
         bindArrowKeys(body.querySelector<HTMLElement>(".tbg-wall-list"), rows);
         choose(Math.max(0, this.items.findIndex((item) => item.matchId === this.chosenId)));
     }
