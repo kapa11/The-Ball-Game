@@ -1,6 +1,8 @@
 # ⚽ The Ball Game
 
-> A fast-paced, top-down 2D physics soccer game built from scratch in TypeScript, powered by PixiJS 8 (with a full top-down stadium environment, dynamic crowd & floodlights), a headless zero-dependency physics engine, Neon Auth + PostgreSQL (Drizzle ORM) durable match history, and a server-authoritative Node.js / Socket.IO multiplayer backend with private rooms.
+> A fast-paced, top-down 2D physics soccer game built from scratch in TypeScript, powered by PixiJS 8 (with a full top-down stadium environment, dynamic crowd & floodlights), a headless zero-dependency physics engine, self-hosted Better Auth + Neon PostgreSQL (Drizzle ORM) durable match history, and a server-authoritative Node.js / Socket.IO multiplayer backend with private rooms.
+
+**Live Production App:** [https://the-ball-game-client.vercel.app](https://the-ball-game-client.vercel.app)
 
 ![The Ball Game Pitch](docs/gameplay.png)
 
@@ -14,7 +16,7 @@ Instead of slapping together a quick prototype inside a monolithic rendering loo
 - **Custom 2D Vector Math & Physics**: Circle-circle elastic collisions, player-player body collisions, momentum conservation with restitution, directional impulse kicking, goal-pocket accessibility, and air-hockey-like wall reflections (`PLAYER_WALL_RESTITUTION = 0.25`, `WALL_RESTITUTION = 0.6`).
 - **Strict Separation of Concerns**: Game logic and physics know **nothing** about PixiJS, canvases, or the DOM. The entire simulation runs headless inside [`shared/game/`](shared/game/) and communicates via flat state snapshots.
 - **Server-Authoritative Rooms, Matches & Clock**: `RoomManager` manages private password-protected lobbies (team switching, ready states, host-configurable duration & goal limits, host ownership, 30-second disconnect grace windows), while `MatchManager` owns per-match UUIDs, 60 Hz physics ticks, server-timestamp countdown clocks, kick latching, immediate kick/goal broadcasts, and immutable match archives.
-- **End-to-End Accounts, Durable Persistence & Match History**: Powered by **Neon Auth** (`@neondatabase/auth` / Better Auth) with resilient server-side JWKS JWT verification (`jose`), **Neon PostgreSQL**, and **Drizzle ORM**. Match starts, participant joins/leaves, and idempotent final results are persisted asynchronously without ever blocking the 60 Hz simulation loop.
+- **End-to-End Accounts, Durable Persistence & Match History**: Powered by **self-hosted Better Auth** running inside our Node.js backend (`/api/auth/*`) with Drizzle ORM and **Neon PostgreSQL**. Both HTTP APIs and Socket.IO validate sessions locally through Better Auth without depending on any external authentication domain. Match starts, participant joins/leaves, and idempotent final results are persisted asynchronously without ever blocking the 60 Hz simulation loop.
 
 ---
 
@@ -31,8 +33,9 @@ Instead of slapping together a quick prototype inside a monolithic rendering loo
 | **Checkpoint 7** | ✅ | **Authenticated Socket.IO & `MatchManager`**: Socket.IO handshake auth binding stable `players.id` UUIDs, explicit per-match `MatchManager` lifecycle (`WAITING` → `PLAYING` → `COMPLETED`/`ABANDONED`), immutable archives, kick latching + immediate kick broadcasts, and authoritative client sprite reconciliation. |
 | **Checkpoint 8** | ✅ | **Private Room Management & Graceful Departure**: Server-authoritative `RoomManager` (Room Name + salted `scrypt` password, team switching, ready states, host-only start, 30s reconnect grace), persistent `SocketClient` across Dashboard → Lobby → Game, and unified **Leave Match** teardown. |
 | **M5 — Durable Matches, Stadium & Rules** | ✅ | **Durable Match Persistence, History/Results UI, Top-Down Stadium, Goal-Area Physics, Host-Configurable Timer/Goal Limits & Network Resilience**: Async `MatchPersistenceService` with background retries, `GET /api/matches` & `GET /api/matches/:id`, Dashboard Match History, Match Details & Match Results screens, PixiJS stadium with dynamic Mexican-wave crowd & corner floodlights, player goal-area entry + wall bouncing, host-configurable duration/goal limits with live scoreboard HUD, portable DNS/DB resilience (`sslmode=verify-full`, HTTP 503 handling), and **61 passing unit tests across 10 suites**. |
-| **M6 — Production Deployment** | ✅ | **Production Deployment on Vercel, OCI & Neon**: Backend deployed on OCI Ubuntu behind Caddy HTTPS/WSS (`https://api.roboskope.com`), frontend on Vercel (`https://the-ball-game-client.vercel.app`), Neon `production` PostgreSQL + Neon Auth, verified end-to-end across two separate devices. |
-| **M7–M8** | 🎯 *(Up Next)* | **Netcode Tuning (Snapshot Interpolation / Latency Tuning), Future Half-Time & Crowd Audio Integration, and End-to-End Browser Tests**. |
+| **M6 — Production Deployment & Self-Hosted Better Auth** | ✅ | **Production Deployment on Vercel, OCI & Neon + Self-Hosted Better Auth Migration**: Backend deployed on OCI Ubuntu behind Caddy HTTPS/WSS (`https://api.roboskope.com`), frontend on Vercel (`https://the-ball-game-client.vercel.app`), migrated from Neon Managed Auth to self-hosted Better Auth (`/api/auth/*`) with Drizzle adapter on Neon `production` PostgreSQL, resolving the Jio DNS obstacle and verified end-to-end across separate devices and Jio Home Wi-Fi. |
+| **M7 Part 1 — Reliable Input Transmission** | ✅ | **Bounded Client Input Transmission & Server Stale-Input Protection**: `InputTransmitter` (change-driven sends + 100 ms heartbeat, monotonic `seq`, `kick: false` on heartbeats, 4096-byte WebSocket backpressure guard, immediate blur/visibility neutral flush), server-side `lastInputAtMs` / `lastInputSeq` duplicate & out-of-order rejection, configurable 750 ms per-player stale-input neutralization, reconnect/transition bug fixes, and **71 passing unit tests across 13 suites**. |
+| **M7 Part 2+ & M8** | 🎯 *(Up Next)* | **Snapshot Interpolation (next), Input Acknowledgement & Reconciliation, Local-Player Prediction, Latency/Jitter Testing, Future Half-Time & Crowd Audio Integration, and End-to-End Browser Tests**. |
 
 ---
 
@@ -47,7 +50,7 @@ The application cleanly separates responsibilities across **Authentication & Pro
   │    auth.getSession() ──► GET /api/me ──► AuthUI / ProfileSetupUI    │
   │                                  │ (Verified PlayerProfile)         │
   │                                  ▼                                  │
-  │ 2. DashboardUI ──► Persistent SocketClient (Neon Auth Bearer JWT)   │
+  │ 2. DashboardUI ──► Persistent SocketClient (Better Auth Bearer/Cookie)│
   │      ├── Create / Join Private Room (Room Name + Room Password)     │
   │      └── MatchHistoryPanel (GET /api/matches) ──► MatchDetailUI     │
   │      │                                                              │
@@ -56,17 +59,23 @@ The application cleanly separates responsibilities across **Authentication & Pro
   │      │ Host clicks Start Match (room:startMatch, settings locked)   │
   │      ▼                                                              │
   │ 4. GameClient (Full-viewport PixiJS 8 Stadium + Pitch + Entities +  │
-  │      Lighting + Non-overlapping Live Scoreboard & Top-Right HUD)    │
+  │      Lighting + Non-overlapping Live Scoreboard & Top-Right HUD +   │
+  │      InputTransmitter bounded/sequenced inputs)                     │
   │      │ Match completes / abandoned                                  │
   │      ▼                                                              │
   │ 5. MatchResultsUI (GET /api/matches/:id authoritative summary)      │
   └──────────────────────────┬──────────────────────────────────────────┘
                              │ Persistent Authenticated Socket.IO & HTTP
+                             │ (https://api.roboskope.com)
                              ▼
   [Node.js Authoritative Server]                   [Neon PostgreSQL]
   ┌─────────────────────────────────────────┐      ┌───────────────────┐
+  │ Self-Hosted Better Auth (/api/auth/*)   │─────►│ user, session,    │
+  │   - Drizzle adapter + bearer() plugin   │      │ account,          │
+  │   - In-process session validation       │      │ verification      │
+  │                                         │      ├───────────────────┤
   │ HTTP API (/api/me, /api/matches/:id?)   │─────►│ players           │
-  │   - Resilient JWKS validation (jose)    │      │ matches           │
+  │   - Better Auth Bearer/Cookie auth      │      │ matches           │
   │   - Bounded DB retries & HTTP 503       │      │ match_players     │
   │                                         │      └───────────────────┘
   │ Portable DNS/DB Layer (dnsResilience)   │               ▲
@@ -80,6 +89,7 @@ The application cleanly separates responsibilities across **Authentication & Pro
   │                                         │      │ + bg recovery)    │
   │ MatchManager (<matchId> channels)       │──────┘
   │   - Per-match 60 Hz Game.update()       │
+  │   - Seq validation & 750ms stale timeout│
   │   - Server-timestamp countdown clock    │
   │   - Goal limit & time expiry completion │
   │   - Kick latching & immediate broadcast │
@@ -87,10 +97,13 @@ The application cleanly separates responsibilities across **Authentication & Pro
 ```
 
 ### 1. Authentication, Profiles & Network Resilience (`server/src/auth/`, `server/src/net/`, `server/src/api/`)
-- **Resilient JWKS Validation (`server/src/auth/neonAuth.ts`)**: Verifies Neon Auth `EdDSA` JWTs against `${NEON_AUTH_URL}/.well-known/jwks.json` using `jose` (`createRemoteJWKSet` with 10-minute cache, 30-second cooldown, 8-second timeout, and non-blocking startup warmup via `warmUpJwks()`). Distinguishes token rejections (`401`) from auth-service outages/timeouts (`AuthServiceUnavailableError` → `503`) and missing config (`AuthConfigurationError`).
+- **Self-Hosted Better Auth (`server/src/auth/authCore.ts`, `server/src/auth/betterAuth.ts`, `client/src/auth/auth.ts`)**:
+  - Previously, TBG used Neon Managed Auth (`@neondatabase/auth`), where browsers contacted `*.neonauth.*.aws.neon.tech` directly and the backend verified JWTs against a remote JWKS endpoint via `jose`. Following persistent DNS resolution failures on tested Jio networks (see [Section 10](#10-troubleshooting-jio-dns-resolution-issue-and-architectural-resolution)), authentication was migrated to **self-hosted Better Auth** running inside the existing Node.js backend at `/api/auth/*` (`https://api.roboskope.com/api/auth/*` in production).
+  - Uses Better Auth's PostgreSQL Drizzle adapter (`drizzleAdapter(db, { provider: "pg" })`), UUID primary keys (`crypto.randomUUID()`), default `scrypt` password hashing, and the `bearer()` plugin alongside `HttpOnly` cookies (`SameSite=none; Secure` for cross-origin HTTPS production; `SameSite=lax` for local HTTP).
+  - `validateSession()` validates Bearer tokens and session cookies **locally in-process** through Better Auth—no remote JWKS requests remain. Distinguishes invalid/expired/missing sessions (`401`) from transient database outages (`AuthServiceUnavailableError` → `503`) and missing config (`AuthConfigurationError`).
 - **Portable DNS & PostgreSQL Resilience (`server/src/net/dnsResilience.ts`, `server/src/db/client.ts`)**: Uses a portable short-TTL DNS cache (45s, zero hardcoded IPs) with `dns.resolve4` and dual-stack `lookupAny` fallback, immediate cache invalidation on socket errors, a custom resilient `net.Socket` stream for `pg.Pool`, explicit `sslmode=verify-full` normalization (eliminating `pg-connection-string` deprecation warnings without weakening TLS), and bounded retries for idempotent DB reads (returning `503` if persistently unavailable).
 - **Profile & Match APIs (`server/src/api/profile.ts`, `server/src/api/matches.ts`)**:
-  - `GET/POST /api/me`: Derives `userId` strictly from the verified JWT with full validation (`400`, `401`, `404`, `409` for PG `23505`, `413`, `503`).
+  - `GET/POST /api/me`: Derives `userId` strictly from the verified Better Auth session (Bearer token or cookie) with full validation (`400`, `401`, `404`, `409` for PG `23505`, `413`, `503`).
   - `GET /api/matches?limit=&offset=`: Paginated newest-first match history for the authenticated player (no N+1 queries).
   - `GET /api/matches/:id`: Authoritative match detail with participant roster, teams, and join/leave timestamps (UUID validation `400`, missing `404`, non-participant `403`).
 
@@ -111,6 +124,25 @@ The application cleanly separates responsibilities across **Authentication & Pro
 - **Dynamic Procedural Crowd (`CrowdRenderer.ts`)**: Bakes spectators once into spatial stand sections (lower & upper tiers across all four stands and corners) plus independent jump clusters, animating spatially propagating **Mexican waves**, occasional individual/group jumps, and goal celebrations with zero per-frame geometry rebuilds.
 - **Floodlights & Future Audio Hooks (`StadiumLightingRenderer.ts`, `StadiumEvents.ts`)**: Pre-baked corner floodlight beams and outer-stand vignette keep players and the ball crisp, while `StadiumEventBus` exposes decoupled `GOAL_SCORED`, `MATCH_KICKOFF`, `HIGH_DANGER_ATTACK`, `MATCH_FINISHED`, and continuous `ballGoalProximity` / `crowdExcitement` hooks for future audio integration.
 - **Non-Overlapping Live Scoreboard & HUD**: A unified fixed `.tbg-game-topbar` keeps the live scoreboard (RED score, authoritative `MM:SS` countdown, goal limit, BLUE score) centered and the player HUD (`Room`, user, `Leave Match`, `Sign Out`) anchored top-right with responsive 2-row stacking on narrow viewports.
+
+### 5. M7 Part 1 — Reliable Input Transmission & Stale-Input Protection (`client/src/input/`, `server/src/match/MatchManager.ts`)
+To prevent stuck-movement bugs caused by unthrottled render-frame input flooding (`60–144+ Hz`) and indefinite server directional-input retention, M7 Part 1 introduced bounded, sequenced input transmission and server-side stale-input protection:
+
+- **Client (`client/src/input/InputTransmitter.ts`, `Input.ts`, `SocketClient.ts`, `GameClient.ts`)**:
+  - **Change-Driven + 100 ms Heartbeat:** `InputTransmitter` sends input immediately whenever effective input state changes (key press, key release, or edge-triggered kick) and emits a `100 ms` heartbeat while playing so held directions stay fresh without flooding the WebSocket.
+  - **Monotonic Sequence Numbers (`seq`):** Every transmitted input packet carries a monotonically increasing positive integer `seq`.
+  - **Safe Kick Semantics:** Heartbeats explicitly transmit `kick: false`, ensuring kicks remain strictly edge-triggered and are never re-activated by heartbeats.
+  - **Focus-Loss & Visibility Flush:** `Input.ts` supports an `onClearKeys` callback (firing on `window` `blur` and `document` `visibilitychange` when hidden) so `GameClient` immediately transmits a neutral input packet without waiting for `requestAnimationFrame`, plus `Input.reset()` to clear local held keys on disconnect.
+  - **WebSocket Backpressure Protection:** `SocketClient.sendInput()` skips redundant heartbeats when WebSocket `bufferedAmount > 4096` bytes so stale packets do not pile up in FIFO buffers (state changes and neutral flushes bypass this drop and are always sent).
+- **Server (`server/src/match/MatchManager.ts`, `server/src/index.ts`)**:
+  - Tracks per-player `lastInputAtMs` and `lastInputSeq` on each active match.
+  - Rejects invalid, duplicate (`seq === prevSeq`), and out-of-order (`seq < prevSeq`) sequence numbers.
+  - Independently neutralizes directional movement (`up`/`down`/`left`/`right = false`) for any player with no valid input for **750 ms** (configurable via `staleInputTimeoutMs`).
+- **Code Review Fixes Implemented**:
+  - *Fast reconnect / second-tab takeover:* `MatchManager.addPlayer()` now resets `lastInputSeq`, `lastInputAtMs`, `lastRawKickState`, and neutralizes `inputs` when an existing participant reconnects, preventing a fresh client starting at `seq = 1` from having its inputs silently rejected.
+  - *Match transitions:* `GameClient` initializes `InputTransmitter` before Socket.IO listeners, calls `inputTransmitter.resetState()` in `onMatchJoined` and `onMatchStarted`, and calls `input.reset()` in `onDisconnect`.
+
+> **Note:** Input sequence numbers currently provide packet ordering and duplicate/out-of-order rejection. Full server input acknowledgements (`lastProcessedInputSeq`), snapshot interpolation, and client-side prediction/reconciliation are planned for **M7 Part 2+**.
 
 ---
 
@@ -177,8 +209,8 @@ stateDiagram-v2
 The-Ball-Game/
 ├── client/
 │   ├── index.html
-│   ├── .env.local                       # VITE_NEON_AUTH_URL, optional VITE_API_URL (gitignored)
-│   ├── package.json                     # PixiJS v8, Socket.io-client, @neondatabase/auth, Vite, TS
+│   ├── .env.local                       # VITE_API_URL (gitignored)
+│   ├── package.json                     # PixiJS v8, Socket.io-client, better-auth, Vite, TS
 │   ├── tsconfig.json
 │   └── src/
 │       ├── main.ts                      # Bootstrap, routing (Auth/Profile/Dashboard/Lobby/Game/Results/Detail) & HUD
@@ -188,7 +220,7 @@ The-Ball-Game/
 │       │   ├── profile.ts               # GET/POST /api/me client helpers & ProfileApiError
 │       │   └── matches.ts               # GET /api/matches & GET /api/matches/:id client helpers
 │       ├── auth/
-│       │   ├── auth.ts                  # Neon Auth client & getSessionToken()
+│       │   ├── auth.ts                  # Better Auth client (better-auth/client), Bearer token & getSessionToken()
 │       │   ├── AuthUI.ts                # Sign In / Sign Up UI with backend profile integration
 │       │   └── ProfileSetupUI.ts        # Post-auth player profile creation screen
 │       ├── dashboard/
@@ -200,14 +232,15 @@ The-Ball-Game/
 │       │   ├── MatchDetailUI.ts         # Match details view with full squads & timestamps
 │       │   └── MatchResultsUI.ts        # Post-match authoritative results screen
 │       ├── network/
-│       │   └── SocketClient.ts          # Persistent authenticated Socket.IO client wrapper
+│       │   └── SocketClient.ts          # Persistent authenticated Socket.IO client + backpressure guard
 │       ├── rooms/
 │       │   ├── RoomActionsPanel.ts      # Create Room & Join Room (Name + Password) forms
 │       │   └── roomTypes.ts             # Shared room protocol type re-exports
 │       ├── input/
-│       │   ├── Input.ts                 # DOM keyboard listener + blur/visibility flush + destroy()
+│       │   ├── Input.ts                 # DOM keyboard listener + onClearKeys blur/visibility flush + reset()
+│       │   ├── InputTransmitter.ts      # Bounded change-driven + 100 ms heartbeat sequenced input transmitter
 │       │   ├── PlayerInput.ts           # Re-export from shared protocol
-│       │   └── PlayerInputReader.ts     # Samples Input into PlayerInput
+│       │   └── PlayerInputReader.ts     # Samples Input into PlayerInput + neutral() helper
 │       └── render/
 │           ├── BallRenderer.ts          # PixiJS ball visual sync
 │           ├── FieldRenderer.ts         # PixiJS pitch lines, markings & goal posts
@@ -219,37 +252,39 @@ The-Ball-Game/
 │               ├── StadiumLightingRenderer.ts   # Corner floodlight beams & depth vignette
 │               └── StadiumEvents.ts             # Decoupled match event & intensity bus (future audio hook)
 ├── server/
-│   ├── .env                             # DATABASE_URL, NEON_AUTH_URL (gitignored)
+│   ├── .env                             # DATABASE_URL, BETTER_AUTH_SECRET, BETTER_AUTH_URL, CLIENT_ORIGIN (gitignored)
 │   ├── drizzle.config.ts                # Drizzle Kit PostgreSQL configuration
-│   ├── drizzle/                         # Version-controlled SQL migrations
-│   ├── package.json                     # Socket.io, Drizzle ORM, pg, jose, @neondatabase/auth, tsx, TS
+│   ├── drizzle/                         # Version-controlled SQL migrations (0000, 0001, 0002_woozy_darwin.sql)
+│   ├── package.json                     # better-auth, Socket.io, Drizzle ORM, pg, tsx, TS
 │   ├── tsconfig.json
 │   └── src/
-│       ├── index.ts                     # HTTP + authenticated Socket.IO server, RoomManager, MatchManager & persistence
+│       ├── index.ts                     # HTTP (/api/auth/*, /api/me, /api/matches*) + Socket.IO server
 │       ├── net/
 │       │   ├── dnsResilience.ts         # Portable DNS cache/fallback, resilient socket, sslmode=verify-full & DB retries
 │       │   └── dnsResilience.test.ts    # DNS/DB resilience & 503 unit tests (6 tests)
 │       ├── api/
-│       │   ├── http.ts                  # Shared CORS, Bearer extraction, JSON response & safe error logging
+│       │   ├── http.ts                  # Shared CORS (credentials + set-auth-token), Bearer extraction & safe logging
 │       │   ├── profile.ts               # GET/POST /api/me player profile endpoints
 │       │   ├── profileErrors.ts         # PG 23505, JSON, and payload-size error helpers
 │       │   ├── profileErrorHandling.test.ts
 │       │   ├── matches.ts               # GET /api/matches & GET /api/matches/:id endpoints
 │       │   └── matches.test.ts          # Match History & Detail API unit tests (7 tests)
 │       ├── auth/
-│       │   ├── neonAuth.ts              # Resilient JWKS JWT session validation (jose) + startup warmup
-│       │   └── neonAuth.test.ts         # Auth & JWKS resilience unit tests (8 tests)
+│       │   ├── authCore.ts              # Pure Better Auth config, error classes & testable session validator
+│       │   ├── betterAuth.ts            # Self-hosted Better Auth instance (Drizzle adapter, bearer plugin, /api/auth/*)
+│       │   └── betterAuth.test.ts       # Better Auth config & session validation unit tests (9 tests)
 │       ├── db/
 │       │   ├── client.ts                # Bounded pg Pool with resilient socket & verify-full TLS
 │       │   ├── health.ts                # DB connectivity check
 │       │   ├── matchRepository.ts       # Idempotent transactional match/participant writes
 │       │   ├── matchReadRepository.ts   # Match history & detail read queries with transient retries
-│       │   └── schema.ts                # players, matches, match_players Drizzle schema
+│       │   └── schema.ts                # Better Auth (user, session, account, verification) & app (players, matches, match_players) schema
 │       ├── match/
-│       │   ├── MatchManager.ts          # Authoritative match lifecycle, server clock, kick latching & archives
+│       │   ├── MatchManager.ts          # Authoritative match lifecycle, server clock, seq/stale-input protection & archives
 │       │   ├── MatchPersistenceService.ts # Per-match serialized async persistence + background retry scheduler
 │       │   ├── MatchManager.test.ts     # MatchManager unit tests (12 tests)
 │       │   ├── MatchPersistenceService.test.ts # Persistence & retry unit tests (7 tests)
+│       │   ├── inputReliability.test.ts # Client InputTransmitter & server stale-input/seq unit tests (9 tests)
 │       │   ├── matchRulesAndTimer.test.ts # Lobby rules, server timer & goal-limit tests (6 tests)
 │       │   └── playerPhysics.test.ts    # Goal accessibility & player wall-bounce physics tests (5 tests)
 │       └── room/
@@ -284,21 +319,29 @@ The-Ball-Game/
 ### Prerequisites
 - [Node.js](https://nodejs.org/) (v20+ recommended)
 - `npm`
-- A Neon PostgreSQL database with Neon Auth enabled
+- A Neon PostgreSQL database
 
 ### 1. Configure Environment Variables
 
-Create `server/.env`:
+Create `server/.env` (never commit secrets to Git):
 ```env
 DATABASE_URL=postgresql://...
-NEON_AUTH_URL=https://your-neon-auth-endpoint/neondb/auth
+BETTER_AUTH_SECRET=<strong-random-secret>
+BETTER_AUTH_URL=http://localhost:3000
+CLIENT_ORIGIN=http://localhost:5173
 ```
+
+- `DATABASE_URL`: Neon PostgreSQL connection string.
+- `BETTER_AUTH_SECRET`: Private random secret (≥ 32 characters; generate via `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`). Must never be exposed to the frontend.
+- `BETTER_AUTH_URL`: Backend's public authentication base URL (`http://localhost:3000` locally; `https://api.roboskope.com` in production).
+- `CLIENT_ORIGIN`: Trusted browser origin allowed for CORS and Better Auth (`http://localhost:5173` locally; `https://the-ball-game-client.vercel.app` in production).
 
 Create `client/.env.local`:
 ```env
-VITE_NEON_AUTH_URL=https://your-neon-auth-endpoint/neondb/auth
 VITE_API_URL=http://localhost:3000
 ```
+
+- `VITE_API_URL`: Points the frontend to the backend for `/api/auth/*`, `/api/me`, `/api/matches*`, and Socket.IO (`https://api.roboskope.com` in production).
 
 ### 2. Install Dependencies & Run Migrations
 
@@ -338,11 +381,12 @@ Open `http://localhost:5173`, sign up or sign in, complete your player profile, 
 ### 5. Run Verification Checks & Tests
 
 ```bash
-# Server TypeScript check
+# Server TypeScript check & production build
 ./server/node_modules/.bin/tsc --noEmit -p server/tsconfig.json
+npm --prefix server run build
 
-# Complete server & physics test suite (61 tests across 10 suites)
-node ./server/node_modules/tsx/dist/cli.mjs --test server/src/net/dnsResilience.test.ts server/src/match/matchRulesAndTimer.test.ts server/src/auth/neonAuth.test.ts server/src/match/playerPhysics.test.ts server/src/api/matches.test.ts server/src/api/profileErrorHandling.test.ts server/src/match/MatchPersistenceService.test.ts server/src/match/MatchManager.test.ts server/src/room/RoomManager.test.ts
+# Complete server, auth & input reliability test suite (71 tests across 13 suites)
+node ./server/node_modules/tsx/dist/cli.mjs --test server/src/auth/betterAuth.test.ts server/src/match/inputReliability.test.ts server/src/net/dnsResilience.test.ts server/src/match/matchRulesAndTimer.test.ts server/src/match/playerPhysics.test.ts server/src/api/matches.test.ts server/src/api/profileErrorHandling.test.ts server/src/match/MatchPersistenceService.test.ts server/src/match/MatchManager.test.ts server/src/room/RoomManager.test.ts
 
 # Client TypeScript check & production build (tsc + Vite)
 npm --prefix client run build
@@ -352,7 +396,7 @@ npm --prefix client run build
 
 ## ☁️ Production Deployment (Vercel + OCI + Neon)
 
-The Ball Game is deployed in production across **Vercel** (frontend), **Oracle Cloud Infrastructure (OCI)** (Node.js + Socket.IO backend behind Caddy HTTPS/WSS), and **Neon** (managed PostgreSQL + Neon Auth).
+The Ball Game is deployed in production across **Vercel** (frontend), **Oracle Cloud Infrastructure (OCI)** (Node.js + Socket.IO + self-hosted Better Auth backend behind Caddy HTTPS/WSS, managed with PM2), and **Neon** (managed PostgreSQL).
 
 ### Production Architecture
 
@@ -360,16 +404,13 @@ The Ball Game is deployed in production across **Vercel** (frontend), **Oracle C
 flowchart LR
     Browser["Player Browsers (Multiple Devices)"]
     Vercel["Vercel Frontend\nhttps://the-ball-game-client.vercel.app"]
-    NeonAuth["Neon Auth Service\n(EdDSA JWT + JWKS)"]
     Caddy["Caddy Reverse Proxy (OCI)\nhttps://api.roboskope.com\n(TCP 80/443, Auto-TLS, WSS)"]
-    NodeServer["Node.js + Socket.IO Server\n127.0.0.1:3000 (localhost only)"]
+    NodeServer["Node.js Backend (OCI / PM2)\n127.0.0.1:3000 (localhost only)\nBetter Auth (/api/auth/*)\nREST APIs & Socket.IO"]
     NeonDB["Neon PostgreSQL\nProject: the-ball-game\nDB: tbg_db (production branch)"]
 
     Browser -->|"Static SPA (HTTPS)"| Vercel
-    Browser -->|"Sign In / Sign Up / Session"| NeonAuth
-    Browser -->|"HTTP API & Socket.IO (HTTPS/WSS)"| Caddy
+    Browser -->|"Auth (/api/auth/*), REST APIs & Socket.IO (HTTPS/WSS)"| Caddy
     Caddy -->|"Reverse Proxy"| NodeServer
-    NodeServer -->|"JWKS JWT Verification"| NeonAuth
     NodeServer -->|"Drizzle ORM (sslmode=verify-full)"| NeonDB
 ```
 
@@ -382,8 +423,8 @@ flowchart LR
 6. [Caddy Reverse Proxy and HTTPS](#6-caddy-reverse-proxy-and-https)
 7. [OCI Firewall and Network Security](#7-oci-firewall-and-network-security)
 8. [Vercel Frontend Production Configuration](#8-vercel-frontend-production-configuration)
-9. [Neon Auth Production Configuration](#9-neon-auth-production-configuration)
-10. [Troubleshooting: JioAirFiber DNS Resolution Issue](#10-troubleshooting-jioairfiber-dns-resolution-issue)
+9. [Self-Hosted Better Auth Production Configuration](#9-self-hosted-better-auth-production-configuration)
+10. [Troubleshooting: Jio DNS Resolution Issue and Architectural Resolution](#10-troubleshooting-jio-dns-resolution-issue-and-architectural-resolution)
 11. [Production Database Reset](#11-production-database-reset)
 12. [Final End-to-End Verification](#12-final-end-to-end-verification)
 
@@ -445,7 +486,8 @@ On the **OCI Ubuntu SSH terminal**, create `server/.env` with the production val
 
 ```env
 DATABASE_URL=postgresql://<USER>:<PASSWORD>@<NEON_PRODUCTION_HOST>/tbg_db?sslmode=verify-full
-NEON_AUTH_URL=https://<PRODUCTION_NEON_AUTH_HOST>/tbg_db/auth
+BETTER_AUTH_SECRET=<strong-random-secret>
+BETTER_AUTH_URL=https://api.roboskope.com
 CLIENT_ORIGIN=https://the-ball-game-client.vercel.app
 ```
 
@@ -455,7 +497,9 @@ Restrict file permissions so only the `ubuntu` user can read the secrets:
 chmod 600 .env
 ```
 
-- `CLIENT_ORIGIN` is read by both HTTP CORS (`server/src/api/http.ts`) and Socket.IO CORS (`server/src/index.ts`), allowing `https://the-ball-game-client.vercel.app` in production while preserving the `http://localhost:5173` fallback for local development.
+- `BETTER_AUTH_SECRET` must remain private on the server and must never be exposed to the frontend or committed to Git.
+- `BETTER_AUTH_URL` identifies the backend's public authentication base URL (`https://api.roboskope.com`).
+- `CLIENT_ORIGIN` is read by HTTP CORS (`server/src/api/http.ts`), Socket.IO CORS (`server/src/index.ts`), and Better Auth `trustedOrigins` (`server/src/auth/authCore.ts`), allowing `https://the-ball-game-client.vercel.app` in production while preserving the `http://localhost:5173` fallback for local development.
 - Local development `.env` / `.env.local` files remain completely separate from production configuration.
 
 ---
@@ -478,12 +522,14 @@ npm run db:migrate
 Migrations applied:
 - `0000_tearful_harrier.sql`
 - `0001_regular_fenris.sql`
+- `0002_woozy_darwin.sql` (adds Better Auth tables and updates `players.user_id` FK to `public.user(id)`)
 
-Resulting tables created:
-- `public.players`
-- `public.matches`
-- `public.match_players`
-- `drizzle.__drizzle_migrations` (Drizzle migration history)
+Resulting tables in `public`:
+- **Better Auth tables:** `public.user`, `public.session`, `public.account`, `public.verification`
+- **Application tables:** `public.players` (`user_id` → `public.user(id)`), `public.matches`, `public.match_players`
+- **Migration history:** `drizzle.__drizzle_migrations`
+
+*(Historical `neon_auth.*` tables created during the earlier Neon Managed Auth setup may remain in the database, but are no longer referenced or used by the application.)*
 
 Database connectivity from the OCI VM to the Neon production branch was verified with a live PostgreSQL query.
 
@@ -578,7 +624,8 @@ In the default security list attached to **`ball-game-vcn`**, inbound ingress ru
 
 The Vite + TypeScript frontend is hosted on **Vercel** under project **`the-ball-game-client`** at **`https://the-ball-game-client.vercel.app`**.
 
-All three backend-facing client modules read `VITE_API_URL` (falling back to `http://localhost:3000` locally):
+All four backend-facing client modules read `VITE_API_URL` (falling back to `http://localhost:3000` locally):
+- `client/src/auth/auth.ts`
 - `client/src/api/profile.ts`
 - `client/src/api/matches.ts`
 - `client/src/network/SocketClient.ts`
@@ -589,60 +636,62 @@ In the **Vercel Dashboard → Project Settings → Environment Variables**, conf
 VITE_API_URL=https://api.roboskope.com
 ```
 
-*(Do not include a trailing slash.)* Trigger a **production redeployment** so Vite embeds the value at build time.
+*(Do not include a trailing slash. Obsolete `VITE_NEON_AUTH_URL` is no longer needed.)* Trigger a **production redeployment** so Vite embeds the value at build time.
 
 ---
 
-### 9. Neon Auth Production Configuration
+### 9. Self-Hosted Better Auth Production Configuration
 
-After the initial Vercel deployment, browser requests to `/api/auth/get-session` and `/api/auth/sign-in/email` returned **HTTP 404**.
+Initially, TBG used Neon Managed Auth (`@neondatabase/auth`), where browsers contacted `*.neonauth.*.aws.neon.tech` directly via `VITE_NEON_AUTH_URL` and the backend validated JWTs via remote JWKS (`jose`). After encountering recurring DNS failures on tested Jio networks (see Section 10), authentication was migrated to **self-hosted Better Auth** inside the OCI Node.js backend:
 
-**Cause:** `client/src/auth/auth.ts` initializes `@neondatabase/auth` with `import.meta.env.VITE_NEON_AUTH_URL`. When that variable is unset in Vercel, the auth client falls back to same-origin `/api/auth/*` paths on the static Vercel site. The TBG Node.js backend does not serve `/api/auth/*`; Neon Auth is a separate hosted service whose JWTs the backend verifies via JWKS.
-
-**Fix:**
-1. In the **Vercel Dashboard → Project Settings → Environment Variables**, add:
-   ```env
-   VITE_NEON_AUTH_URL=<PRODUCTION_NEON_AUTH_URL>
-   ```
-   *(Must match the `NEON_AUTH_URL` configured in `server/.env` on OCI, with no trailing slash.)*
-2. Trigger a **new production redeployment** in Vercel.
-3. In the **Neon Console → Auth → Trusted Origins**, add `https://the-ball-game-client.vercel.app` so Neon Auth accepts browser authentication requests from the Vercel domain.
+1. **OCI `server/.env`:** Configured `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL=https://api.roboskope.com`, and `CLIENT_ORIGIN=https://the-ball-game-client.vercel.app`, and removed `NEON_AUTH_URL`.
+2. **Database Migration:** Applied `0002_woozy_darwin.sql` (`npm run db:migrate`) against the Neon `production` branch, creating `public.user`, `public.session`, `public.account`, and `public.verification` and updating `players.user_id` to reference `public.user(id)`.
+3. **Cross-Origin Auth & Cookies:** Better Auth automatically configures `useSecureCookies: true`, `SameSite=none; Secure; HttpOnly` cookies, and the `bearer()` plugin (`set-auth-token` header exposed via CORS) for cross-origin requests from `https://the-ball-game-client.vercel.app` to `https://api.roboskope.com/api/auth/*`.
+4. **Verification:** Confirmed `https://api.roboskope.com/api/auth/get-session` responds cleanly over HTTPS, then redeployed Vercel with `VITE_API_URL=https://api.roboskope.com`.
 
 ---
 
-### 10. Troubleshooting: JioAirFiber DNS Resolution Issue
+### 10. Troubleshooting: Jio DNS Resolution Issue and Architectural Resolution
 
-After configuring Vercel and Neon Auth, authentication still failed when accessed from a local **JioAirFiber** Wi-Fi connection, showing `net::ERR_NAME_NOT_RESOLVED` in the browser console for the Neon Auth hostname.
+#### What Happened (Under Previous Neon Managed Auth Architecture)
+During production testing under the original Neon Auth architecture, authentication consistently failed on our tested **Jio** connections (both **JioAirFiber** home Wi-Fi and **Jio mobile hotspot**), with browser requests failing with `Failed to fetch` / `net::ERR_NAME_NOT_RESOLVED` for the Neon Auth hostname.
 
 #### Diagnostics (Windows PowerShell — local machine)
 
-- **On JioAirFiber Wi-Fi (resolver `192.168.31.1`):**
+- **On JioAirFiber Wi-Fi (default router resolver `192.168.31.1`):**
   ```powershell
   nslookup <NEON_AUTH_HOSTNAME>
   ```
   Returned **`Query refused`** from `192.168.31.1`.
-- **On mobile hotspot (mobile data):**
-  The exact same hostname resolved successfully to multiple IPv4 addresses (including `18.143.106.233`, `54.151.170.67`, and `18.139.249.144`).
-- **Explicitly querying Cloudflare DNS (`1.1.1.1`):**
-  Also resolved cleanly.
+- **Querying Cloudflare DNS (`1.1.1.1`) or Google DNS (`8.8.8.8`):**
+  The same hostname resolved cleanly to multiple IPv4 addresses (including `18.143.106.233`, `54.151.170.67`, and `18.139.249.144`).
+- **Node.js outbound resolution on Windows:**
+  Default Windows DNS resolution also failed with `ENOTFOUND` for the Neon Auth hostname.
 
-#### Finding
-This was a **network-specific DNS resolver issue** on the local JioAirFiber connection—not a defect in the TBG frontend, OCI backend, Caddy proxy, PostgreSQL connection, or Neon Auth credentials. Switching to the mobile hotspot immediately resolved the hostname and allowed full sign-in and gameplay.
+*(Note: This was a DNS resolution/connectivity issue encountered on our tested Jio connections—not a claim that Jio universally blocks Neon Auth.)*
 
 | Symptom | Likely Investigation |
 |---|---|
-| `ERR_NAME_NOT_RESOLVED` for Neon Auth | Check DNS resolution for the Neon Auth hostname |
-| `nslookup` returns `Query refused` | Inspect the local network/router DNS resolver |
-| Same hostname resolves on mobile hotspot or `1.1.1.1` | Compare ISP/router DNS behavior against an alternate resolver |
-| App works on mobile hotspot but not home Wi-Fi | Investigate local DNS configuration before modifying application code |
+| `Failed to fetch` / `ERR_NAME_NOT_RESOLVED` for an external auth host | Check DNS resolution for the external hostname |
+| `nslookup` returns `Query refused` | Inspect the local network/router DNS resolver (`192.168.31.1`) |
+| Same hostname resolves on `1.1.1.1` or `8.8.8.8` | Compare ISP/router DNS behavior against an alternate resolver |
+| App works with alternate DNS but not default home Wi-Fi | Eliminate third-party browser DNS dependencies rather than asking users to change DNS |
+
+#### Why We Changed the Architecture
+Even though our own backend (`api.roboskope.com`) and PostgreSQL database were working, relying on an external Neon Auth hostname in the browser meant authentication failed whenever a user's ISP/router DNS resolver refused that hostname. Asking public players to configure Cloudflare DNS or WARP was not an acceptable permanent solution.
+
+#### Architectural Resolution & Verification
+We migrated to **self-hosted Better Auth** inside the OCI backend (`Browser → Vercel frontend → api.roboskope.com/api/auth/* → Better Auth inside OCI backend → Neon PostgreSQL`), removing both the browser's dependency on `*.neonauth.tech` and the backend's remote JWKS fetch.
+
+**The Jio connectivity obstacle was resolved architecturally by self-hosting Better Auth in our backend, rather than relying on users to change their DNS settings.**
+
+Production verification confirmed registration, login, session persistence, logout, and gameplay working on **Jio Home Wi-Fi with Cloudflare DNS/WARP disabled**.
 
 ---
 
 ### 11. Production Database Reset
 
-After verifying deployment and authentication, the production database was deliberately cleared so production started with a clean slate (retaining all tables and Drizzle migration history).
-
-Executed in the **Neon SQL Editor** against project `the-ball-game`, branch `production`, database `tbg_db`:
+Before applying the Better Auth migration (`0002_woozy_darwin.sql`), existing test application data on the Neon `production` branch (`tbg_db`) was deliberately cleared so `players.user_id` could safely switch its foreign key from `neon_auth.user(id)` to the newly created `public.user(id)` table (retaining all schema structure and Drizzle migration history):
 
 ```sql
 BEGIN;
@@ -650,41 +699,44 @@ BEGIN;
 TRUNCATE TABLE
     public.match_players,
     public.matches,
-    public.players,
-    neon_auth."user"
+    public.players
 RESTART IDENTITY CASCADE;
 
 COMMIT;
 ```
 
-Post-reset verification confirmed zero rows across all four tables:
+Post-reset verification confirmed zero rows across the application tables before applying `0002_woozy_darwin.sql`:
 
 | Table | Rows After Reset |
 |---|---:|
-| `neon_auth.user` | `0` |
 | `public.players` | `0` |
 | `public.matches` | `0` |
 | `public.match_players` | `0` |
+
+*(Old `neon_auth.*` tables may remain in the database from the earlier setup, but are no longer used by the application.)*
 
 ---
 
 ### 12. Final End-to-End Verification
 
-1. Opened **`https://the-ball-game-client.vercel.app`** on a fresh session, registered a new account, completed authentication, and landed on the TBG Clubhouse Dashboard.
-2. Connected from **two separate devices** simultaneously, joined the same private room, and started a match.
-3. Both devices rendered the same authoritative match environment and football pitch in real time, confirming:
-   - Vercel production frontend build and env vars (`VITE_API_URL`, `VITE_NEON_AUTH_URL`).
-   - Neon Auth authentication and trusted origin configuration.
+1. Confirmed `public.user`, `public.session`, `public.account`, and `public.verification` exist in the Neon `production` database and `players.user_id` references `public.user(id)`.
+2. Verified `https://api.roboskope.com/api/auth/get-session` responds cleanly from the OCI backend.
+3. Opened **`https://the-ball-game-client.vercel.app`** on **Jio Home Wi-Fi with Cloudflare DNS/WARP disabled**, registered a fresh account, verified sign-in, session persistence across page reload, and sign-out.
+4. Connected from **two separate devices** simultaneously, joined the same private room, and played a match—confirming:
+   - Vercel production frontend build with `VITE_API_URL=https://api.roboskope.com`.
+   - Self-hosted Better Auth (`/api/auth/*`), Bearer + cookie auth, and player profiles (`/api/me`).
    - Caddy HTTPS/WSS reverse proxying at `https://api.roboskope.com`.
    - OCI firewall and VCN ingress rules (`TCP 80/443`, port `3000` kept internal).
-   - Authenticated Socket.IO connectivity and cross-device multiplayer gameplay.
+   - Authenticated Socket.IO connectivity, reliable input transmission, and cross-device multiplayer gameplay.
 
 ---
 
 ## 💡 Engineering Insights & Lessons Learned
 
-- **JWKS Verification vs. Cookie Proxying**: Neon Auth's client adapter replaces `session.data.session.token` with a signed `EdDSA` JWT (`set-auth-jwt`). Verifying that JWT locally against `${NEON_AUTH_URL}/.well-known/jwks.json` via `jose` eliminates per-request round-trips to the auth server and works seamlessly across both HTTP APIs and Socket.IO handshakes.
-- **Portable DNS & TLS Resilience**: Dual-stack OS `getaddrinfo` (`A + AAAA`) can intermittently return `ENOTFOUND` on local routers even when IPv4 `A` records resolve cleanly. Combining a short-TTL DNS cache, `dns.resolve4` + dual-stack fallback, `sslmode=verify-full` normalization, and HTTP `503` separation keeps both Neon Auth JWKS and PostgreSQL connections reliable on Windows and portable for Linux/OCI.
+- **Self-Hosting Authentication for Network Portability**: Relying on an external managed auth domain (`*.neonauth.tech`) meant an ISP/router DNS resolver refusing that hostname could lock players out even when our own backend and database were healthy. Self-hosting Better Auth inside the OCI backend (`api.roboskope.com/api/auth/*`) consolidated all browser traffic onto our own domain, eliminated remote JWKS fetches, and resolved the Jio DNS obstacle without asking users to alter DNS settings.
+- **Never Assume Uniform ISP DNS Behaviour**: Consumer router DNS resolvers can refuse or drop specific third-party hostnames or dual-stack (`A + AAAA`) `getaddrinfo` lookups. Combining first-party auth hosting with a portable short-TTL DNS cache, `dns.resolve4` + dual-stack fallback, `sslmode=verify-full` normalization, and HTTP `503` separation keeps PostgreSQL connections reliable across Windows and Linux/OCI.
+- **Server-Side Stale-Input Protection & Input Sequencing**: Sending inputs on every render frame (`60–144+ Hz`) floods TCP/WebSocket buffers under jitter, causing key-release packets to stall behind queued movement packets, while retaining directional input indefinitely on the server leaves stalled players running. Switching to change-driven + `100 ms` heartbeat transmission (`InputTransmitter`), monotonically increasing `seq` rejection of stale/duplicate packets, and an independent `750 ms` server-side stale-input timeout eliminates stuck movement.
+- **Resetting Per-Player Input State on Reconnect**: If a player refreshes or takes over via a new socket before the old socket disconnects, retaining the previous connection's `lastInputSeq` causes the new client's `seq = 1` inputs to be silently rejected. Explicitly resetting `lastInputSeq`, `lastInputAtMs`, `lastRawKickState`, and neutral inputs in `MatchManager.addPlayer()` (and resetting `InputTransmitter` on match transitions) keeps reconnects seamless.
 - **Non-Blocking Serialized Match Persistence**: Database I/O never runs inside the 60 Hz simulation loop. `MatchPersistenceService` chains writes per `matchId`, uses idempotent upserts guarded by `WHERE status IN ('WAITING', 'PLAYING')`, and only releases `MatchManager`'s frozen archive once PostgreSQL commits finalization.
 - **Batched Procedural Crowd Rendering**: Instead of thousands of animated PixiJS display objects, spectators are baked once into spatial stand sections and independent jump clusters. Per-frame updates touch only section transforms for spatially propagating Mexican waves and celebrations at minimal CPU cost.
 - **Kick Latching & Snapshot Reconciliation**: Latching rising-edge kicks on the server and bypassing the 20 Hz broadcast throttle on kick and goal ticks eliminates dropped kicks and makes scoreboard updates instantaneous, while reconciling sprites strictly against `latestSnapshot.players` eliminates ghost players across all departure paths.
@@ -696,11 +748,22 @@ Post-reset verification confirmed zero rows across all four tables:
 ### Completed
 - [x] **Core 2D Physics & Pitch Rules (Checkpoints 1–2)**: Kinematics, elastic collisions, directional kicks, goal detection, and match state machine.
 - [x] **Headless Shared Simulation & Authoritative 60 Hz Server (Checkpoints 3–4)**: `shared/game/`, `shared/protocol.ts`, 60 Hz server tick, 20 Hz snapshots, and browser focus input flush.
-- [x] **Neon Auth, PostgreSQL Schema & Player Profiles (Checkpoints 5–6)**: Drizzle schema & migrations (`players`, `matches`, `match_players`), JWKS validation, `GET/POST /api/me`, and `AuthUI` / `ProfileSetupUI`.
+- [x] **Accounts, PostgreSQL Schema & Player Profiles (Checkpoints 5–6)**: Drizzle schema & migrations (`players`, `matches`, `match_players`), `GET/POST /api/me`, and `AuthUI` / `ProfileSetupUI`.
 - [x] **Authenticated Socket.IO & `MatchManager` (Checkpoint 7)**: Verified `players.id` bound to sockets, explicit match lifecycle, immutable archives, kick latching, and authoritative sprite reconciliation.
 - [x] **Private Rooms & Graceful Departure (Checkpoint 8)**: `RoomManager` (name + salted `scrypt` password, host transfer, ready/team sync, 30s reconnect grace), persistent `SocketClient`, and unified **Leave Match** teardown.
-- [x] **M5 — Durable Matches, Results, History, Stadium & Match Rules**: Async `MatchPersistenceService` with background retries, `GET /api/matches` & `GET /api/matches/:id`, Dashboard Match History, Match Details & Match Results screens, top-down PixiJS stadium with dynamic Mexican-wave crowd & floodlights, player goal-pocket accessibility & wall bouncing, host-configurable duration/goal limits, live scoreboard & server-authoritative countdown clock, portable DNS/DB resilience, and 61 passing unit tests.
-- [x] **M6 — Production Deployment (Vercel + OCI + Neon)**: Deployed the backend on OCI Ubuntu (`api.roboskope.com` via Caddy HTTPS/WSS), configured the Vercel frontend (`https://the-ball-game-client.vercel.app`), migrated and verified the Neon `production` branch, isolated ISP DNS troubleshooting, and verified live two-device multiplayer.
+- [x] **M5 — Durable Matches, Results, History, Stadium & Match Rules**: Async `MatchPersistenceService` with background retries, `GET /api/matches` & `GET /api/matches/:id`, Dashboard Match History, Match Details & Match Results screens, top-down PixiJS stadium with dynamic Mexican-wave crowd & floodlights, player goal-pocket accessibility & wall bouncing, host-configurable duration/goal limits, live scoreboard & server-authoritative countdown clock, and portable DNS/DB resilience.
+- [x] **M6 — Production Deployment & Self-Hosted Better Auth**: Deployed backend on OCI Ubuntu (`api.roboskope.com` via Caddy HTTPS/WSS + PM2), configured Vercel frontend (`https://the-ball-game-client.vercel.app`), migrated from Neon Managed Auth to self-hosted Better Auth (`/api/auth/*`, `0002_woozy_darwin.sql`), resolved the Jio DNS obstacle, and verified live two-device multiplayer on Jio Home Wi-Fi.
+- [x] **M7 Part 1 — Reliable Input Transmission**: Change-driven + 100 ms heartbeat `InputTransmitter`, monotonic `seq` ordering and duplicate/out-of-order rejection, 4096-byte WebSocket backpressure guard, blur/visibility neutral flush, configurable 750 ms per-player server stale-input neutralization, reconnect/transition bug fixes, and **71 passing unit tests across 13 suites**.
 
-### Up Next
-- [ ] **M7–M8 — Netcode, Audio & Gameplay Extensions**: Snapshot interpolation, empirical latency tuning, crowd audio wired to `StadiumEventBus`, optional half-time/side-swap support, and end-to-end browser tests.
+### Up Next — M7 Part 2+ (Networking & Responsiveness)
+- [ ] **Snapshot Interpolation *(Next)***:
+  - Buffer incoming authoritative server snapshots.
+  - Use server timestamps to establish a smooth render timeline slightly behind server time.
+  - Interpolate player and ball positions between snapshots (with hard snaps on goal/kickoff resets).
+  - Tune interpolation delay based on measured latency and jitter.
+- [ ] **Input Acknowledgement & Reconciliation**: Build on the existing `seq` infrastructure (which currently provides ordering and stale/out-of-order rejection only) so snapshots acknowledge `lastProcessedInputSeq` per player and clients can reconcile against authoritative state.
+- [ ] **Client-Side Prediction (Local Player)**: Predict local player movement at fixed 60 Hz using the shared simulation with smooth reconciliation error correction (deferring ball prediction unless empirically needed).
+- [ ] **Empirical Latency & Jitter Testing**: Measure real-world network latency and jitter across networks and tune interpolation delay and `staleInputTimeoutMs`.
+
+### Future (M8+)
+- [ ] **Audio, Half-Time & End-to-End Tests**: Crowd audio wired to `StadiumEventBus`, optional half-time/side-swap support, and automated end-to-end browser tests.
