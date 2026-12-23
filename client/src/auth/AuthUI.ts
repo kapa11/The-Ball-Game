@@ -19,6 +19,8 @@ type AuthMode = "signin" | "signup";
 export interface AuthUICallbacks {
     onSuccess: (user: AuthenticatedUser) => void;
     onProfileSetupRequired: (context: ProfileSetupContext) => void;
+    /** Called after switching between signing in and creating an account. */
+    onModeChange?: (mode: AuthMode) => void;
 }
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -55,6 +57,7 @@ export class AuthUI {
         if (this.isLoading || this.mode === nextMode) return;
         this.mode = nextMode;
         this.render();
+        this.callbacks.onModeChange?.(nextMode);
     }
 
     private render(): void {

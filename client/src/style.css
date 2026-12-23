@@ -829,6 +829,39 @@ canvas {
 }
 
 /* ==========================================================================
+   Ball and Wall Background (scene/background.ts)
+   ========================================================================== */
+
+.tbg-scene {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  visibility: hidden;
+}
+
+[data-scene="on"] .tbg-scene {
+  visibility: visible;
+}
+
+/* The scene shows through the page, in place of the page's own background. */
+[data-scene="on"] :is(.tbg-auth-screen, .tbg-shell-screen) {
+  background: none;
+}
+
+[data-scene="on"] .tbg-pitch-backdrop {
+  display: none;
+}
+
+[data-scene-drag] {
+  cursor: grabbing;
+  user-select: none;
+}
+
+/* ==========================================================================
    Dashboard & Lobby Shared Shell Layout
    ========================================================================== */
 

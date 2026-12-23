@@ -18,6 +18,7 @@ import {
 } from "./matches/MatchResultsUI";
 import { SocketClient } from "./network/SocketClient";
 import type { RoomSessionState } from "./rooms/roomTypes";
+import { background } from "./scene/background";
 
 const appContainer = document.getElementById("app") ?? document.body;
 const socketClient = new SocketClient();
@@ -47,6 +48,7 @@ async function startGame(
 ): Promise<void> {
     if (gameStarted) return;
     gameStarted = true;
+    background.hide();
 
     appContainer.innerHTML = "";
 
@@ -277,9 +279,11 @@ function showAuthScreen(initialError?: string): void {
             authUI.destroy();
             showProfileSetup(context);
         },
+        onModeChange: (mode) => background.show(mode, appContainer),
     });
 
     authUI.mount("signin", initialError);
+    background.show("signin", appContainer);
 }
 
 function showProfileSetup(context: ProfileSetupContext): void {
@@ -302,6 +306,7 @@ function showProfileSetup(context: ProfileSetupContext): void {
     });
 
     profileSetupUI.mount();
+    background.show("signup", appContainer);
 }
 
 function showDashboard(user: AuthenticatedUser): void {
@@ -371,12 +376,14 @@ function showDashboard(user: AuthenticatedUser): void {
     });
 
     dashboardUI.mount();
+    background.show("home", appContainer);
 }
 
 function showRoomLobby(
     user: AuthenticatedUser,
     initialRoomState: RoomSessionState
 ): void {
+    background.hide();
     appContainer.innerHTML = "";
 
     const lobbyUI = new RoomLobbyUI(
@@ -407,6 +414,7 @@ function showMatchResults(
     user: AuthenticatedUser,
     info: MatchResultsFallback
 ): void {
+    background.hide();
     appContainer.innerHTML = "";
 
     const resultsUI = new MatchResultsUI(appContainer, user, info, {
@@ -428,6 +436,7 @@ function showMatchResults(
 }
 
 function showMatchDetail(user: AuthenticatedUser, matchId: string): void {
+    background.hide();
     appContainer.innerHTML = "";
 
     const detailUI = new MatchDetailUI(appContainer, user, matchId, {
