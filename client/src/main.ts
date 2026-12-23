@@ -27,6 +27,7 @@ import { SocketClient } from "./network/SocketClient";
 import type { HistoryPlace } from "./matches/MatchHistoryPanel";
 import type { RoomSessionState } from "./rooms/roomTypes";
 import { background } from "./scene/background";
+import { frame } from "./ui/page";
 
 const appContainer = document.getElementById("app") ?? document.body;
 const socketClient = new SocketClient();
@@ -287,9 +288,6 @@ function showAuthScreen(
     socketClient.disconnect();
     appContainer.innerHTML = "";
 
-    const showBall = (page: AuthMode) =>
-        background.show(page === "signup" ? "signup" : "signin", appContainer);
-
     const authUI = new AuthUI(appContainer, {
         onSuccess: (user) => {
             authUI.destroy();
@@ -299,12 +297,10 @@ function showAuthScreen(
             authUI.destroy();
             showProfileSetup(context);
         },
-        onModeChange: showBall,
     });
 
     closeScreen = () => authUI.destroy();
     authUI.mount(mode, optionsOrError);
-    showBall(mode);
 }
 
 function showProfileSetup(context: ProfileSetupContext): void {
@@ -329,7 +325,6 @@ function showProfileSetup(context: ProfileSetupContext): void {
 
     closeScreen = () => profileSetupUI.destroy();
     profileSetupUI.mount();
-    background.show("signup", appContainer);
 }
 
 /** The main menu, or match history when the player is coming back from a match's details. */
@@ -496,15 +491,10 @@ function showMatchDetail(user: AuthenticatedUser, place: HistoryPlace): void {
 
 function showBootLoader(): HTMLElement {
     const loader = document.createElement("main");
-    loader.className = "tbg-wall";
-    loader.innerHTML = `
-        <div class="tbg-wall-column tbg-wall-column--low">
-            <h1 class="tbg-wall-title tbg-wall-title--big">The Ball Game</h1>
-            <p class="tbg-wall-note" role="status">Connecting...</p>
-        </div>
-    `;
+    loader.className = "tbg-page";
+    loader.innerHTML = frame({ low: `<p class="tbg-page-note" role="status">Connecting...</p>` });
     appContainer.appendChild(loader);
-    background.show("signin", appContainer);
+    background.show("closed", loader);
     return loader;
 }
 
@@ -544,11 +534,8 @@ async function bootstrap(): Promise<void> {
     }
 
     if (urlErrorParam) {
-        const errorMessage =
-            urlErrorParam.toUpperCase() === "TOKEN_EXPIRED"
-                ? "Your verification link has expired. Enter your email below to request a new one."
-                : "That verification link is invalid or has already been used. Enter your email below to request a new one.";
-        showAuthScreen({ initialError: errorMessage }, "verify-email");
+        // With no address, this says the link failed and asks for the email to send a new one.
+        showAuthScreen({}, "verify-email");
         return;
     }
 
@@ -606,7 +593,7 @@ async function bootstrap(): Promise<void> {
     if (verifiedParam === "1") {
         showAuthScreen({
             initialSuccess:
-                "Your email has been verified! Sign in to continue.",
+                "Your email is verified. Sign in to play.",
         });
         return;
     }

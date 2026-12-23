@@ -10,14 +10,18 @@ import {
     getMyProfile,
     ProfileApiError,
 } from "../api/profile";
+import { background } from "../scene/background";
 import {
     buildAuthenticatedUser,
+    describeError,
     MAX_DISPLAY_NAME_LENGTH,
+    USERNAME_TAKEN,
     validateProfileInput,
     type AuthenticatedUser,
     type ProfileSetupContext,
 } from "./ProfileSetupUI";
-import { bindPasswordToggles, errorMarkup, fieldMarkup, FieldLock } from "../ui/wallForm";
+import { beside, frame, pageField } from "../ui/page";
+import { bindPasswordToggles, FieldLock } from "../ui/wallForm";
 import { escapeHtml } from "../ui/wallList";
 
 export type { AuthenticatedUser, ProfileSetupContext };
@@ -40,12 +44,13 @@ export interface AuthMountOptions {
 export interface AuthUICallbacks {
     onSuccess: (user: AuthenticatedUser) => void;
     onProfileSetupRequired: (context: ProfileSetupContext) => void;
-    /** Called after moving between the sign-in pages. */
-    onModeChange?: (mode: AuthMode) => void;
 }
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MIN_PASSWORD_LENGTH = 8;
+
+const EMAIL_NOT_SENT = "The email couldn’t be sent. Please try again.";
+const PASSWORDS_DIFFER = "The passwords don’t match.";
 
 function isUnverifiedEmailError(error: {
     code?: string | null;
@@ -59,17 +64,6 @@ function isUnverifiedEmailError(error: {
     return msg.includes("not verified") || msg.includes("verify your email");
 }
 
-function formatResetError(code: string | null | undefined): string {
-    if (!code) {
-        return "This password reset link is invalid or has expired. Please request a new one.";
-    }
-    const normalized = code.toUpperCase();
-    if (normalized === "TOKEN_EXPIRED" || normalized === "EXPIRED") {
-        return "This password reset link has expired. Please request a new reset link.";
-    }
-    return "This password reset link is invalid or has already been used. Please request a new one.";
-}
-
 export class AuthUI {
     private container: HTMLElement;
     private rootEl: HTMLElement | null = null;
@@ -80,7 +74,8 @@ export class AuthUI {
     private pendingEmail = "";
     private resetToken: string | null = null;
     private resetTokenError: string | null = null;
-    private showSignInResendButton = false;
+    /** Forgot password shows that the link was sent, in place of the form. */
+    private resetSent = false;
 
     constructor(container: HTMLElement, callbacks: AuthUICallbacks) {
         this.container = container;
@@ -100,9 +95,10 @@ export class AuthUI {
         this.pendingEmail = options.email?.trim() ?? "";
         this.resetToken = options.resetToken?.trim() || null;
         this.resetTokenError = options.resetError?.trim() || null;
-        this.showSignInResendButton = false;
+        this.resetSent = false;
 
         this.render();
+        document.addEventListener("keydown", this.onKeyDown);
 
         if (options.initialError) {
             this.showError(options.initialError);
@@ -113,11 +109,18 @@ export class AuthUI {
     }
 
     public destroy(): void {
+        document.removeEventListener("keydown", this.onKeyDown);
         if (this.rootEl) {
             this.rootEl.remove();
             this.rootEl = null;
         }
     }
+
+    /** Escape goes back to sign in. */
+    private readonly onKeyDown = (event: KeyboardEvent): void => {
+        if (event.key !== "Escape" || event.isComposing || this.mode === "signin") return;
+        this.switchMode("signin");
+    };
 
     private switchMode(
         nextMode: AuthMode,
@@ -136,7 +139,7 @@ export class AuthUI {
             this.resetToken = null;
             this.resetTokenError = null;
         }
-        this.showSignInResendButton = false;
+        this.resetSent = false;
         this.render();
         if (options?.error) {
             this.showError(options.error);
@@ -144,10 +147,19 @@ export class AuthUI {
         if (options?.success) {
             this.showSuccess(options.success);
         }
+        this.focusFirst();
+    }
+
+    /** Shows the same page again after what it has to say has changed. */
+    private refresh(): void {
+        this.render();
+        this.focusFirst();
+    }
+
+    private focusFirst(): void {
         this.rootEl
             ?.querySelector<HTMLElement>("input:not([type=hidden]), button")
             ?.focus({ preventScroll: true });
-        this.callbacks.onModeChange?.(nextMode);
     }
 
     private render(): void {
@@ -156,13 +168,14 @@ export class AuthUI {
         }
 
         const screen = document.createElement("main");
-        screen.className = "tbg-wall";
+        screen.className = `tbg-page tbg-page--loose tbg-page--${this.mode}`;
         screen.innerHTML = this.getMarkup();
 
         this.container.appendChild(screen);
         this.rootEl = screen;
 
         this.bindEvents(screen);
+        background.show("loose", screen);
     }
 
     private getMarkup(): string {
@@ -182,169 +195,204 @@ export class AuthUI {
 
     private getBannersMarkup(): string {
         return `
-            ${errorMarkup("tbg-error-banner", "tbg-error-text")}
-            <p class="tbg-wall-error" id="tbg-success-banner" role="status" hidden>
-                <span id="tbg-success-text"></span>
-            </p>
+            <p id="tbg-error-banner" role="alert" hidden><span id="tbg-error-text"></span></p>
+            <p id="tbg-success-banner" role="status" hidden><span id="tbg-success-text"></span></p>
         `;
     }
 
     private getSignInMarkup(): string {
-        return `
-            <form class="tbg-wall-column tbg-wall-column--low" id="tbg-auth-form" novalidate>
-                <h1 class="tbg-wall-title tbg-wall-title--big">The Ball Game</h1>
-                ${this.getEmailMarkup()}
-                ${fieldMarkup({
+        return this.getFormMarkup(
+            beside(
+                "left",
+                `
+                <h1 class="tbg-page-title--big">The Ball Game</h1>
+                ${this.getEmailMarkup("right")}
+                ${pageField({
                     id: "tbg-password",
                     name: "password",
                     label: "Password",
                     type: "password",
                     autocomplete: "current-password",
+                    line: "right",
                 })}
                 ${this.getBannersMarkup()}
                 ${this.getSubmitMarkup()}
-                <button
-                    type="button"
-                    class="tbg-wall-quiet"
-                    id="tbg-signin-resend-btn"
-                    ${this.showSignInResendButton ? "" : "hidden"}
-                >Send the email again</button>
-                <button type="button" class="tbg-wall-quiet" id="tbg-forgot-link">Forgot password</button>
-                <button type="button" class="tbg-wall-quiet" id="tbg-switch-mode">Create an account</button>
-            </form>
-        `;
+                <div class="tbg-page-links">
+                    <button type="button" class="tbg-page-quiet" id="tbg-signin-resend-btn" hidden>Send the email again</button>
+                    <button type="button" class="tbg-page-quiet" id="tbg-switch-mode">Create an account</button>
+                    <button type="button" class="tbg-page-quiet" id="tbg-forgot-link">Forgot password</button>
+                </div>
+                `
+            )
+        );
     }
 
     private getSignUpMarkup(): string {
-        return `
-            <form class="tbg-wall-column tbg-wall-column--wide" id="tbg-auth-form" novalidate>
-                <h1 class="tbg-wall-title">Create an account</h1>
-                <div class="tbg-wall-pair">
-                    ${fieldMarkup({
+        return this.getFormMarkup(
+            frame({
+                top: "<h1>Create an account</h1>",
+                left: [
+                    pageField({
                         id: "tbg-display-name",
                         name: "displayName",
                         label: "Display name",
                         type: "text",
                         autocomplete: "name",
                         maxLength: MAX_DISPLAY_NAME_LENGTH,
-                    })}
-                    ${fieldMarkup({
+                        line: "left",
+                    }),
+                    pageField({
                         id: "tbg-username",
                         name: "username",
                         label: "Username",
                         type: "text",
-                        autocomplete: "username",
+                        autocomplete: "off",
                         maxLength: 24,
-                    })}
-                </div>
-                ${this.getEmailMarkup()}
-                <div class="tbg-wall-pair">${this.getNewPasswordMarkup("Password")}</div>
-                ${this.getBannersMarkup()}
-                ${this.getSubmitMarkup()}
-                <button type="button" class="tbg-wall-quiet" id="tbg-switch-mode">I already have one</button>
-            </form>
-        `;
+                        line: "left",
+                    }),
+                    this.getEmailMarkup("left"),
+                ].join(""),
+                right:
+                    this.getNewPasswordMarkup("Password", "right") +
+                    this.getConfirmPasswordMarkup(),
+                low: `
+                    ${this.getBannersMarkup()}
+                    ${this.getSubmitMarkup()}
+                    <div class="tbg-page-links">
+                        <button type="button" class="tbg-page-quiet" id="tbg-switch-mode">I already have one</button>
+                    </div>
+                `,
+            })
+        );
     }
 
     private getVerifyEmailMarkup(): string {
         const email = escapeHtml(this.pendingEmail);
-        return `
-            <form class="tbg-wall-column tbg-wall-column--low" id="tbg-auth-form" novalidate>
-                <h1 class="tbg-wall-title">${email ? "Check your email" : "Verify your email"}</h1>
-                ${
-                    email
-                        ? `
-                    <p class="tbg-wall-note">We sent a link to ${email}. Open it to finish creating your account.</p>
-                    <p class="tbg-wall-note">It works for 24 hours. If you can’t see it, look in your spam folder.</p>
-                    <input type="hidden" name="email" value="${email}" />
-                `
-                        : this.getEmailMarkup()
-                }
-                ${this.getBannersMarkup()}
-                ${this.getSubmitMarkup()}
-                ${this.getBackMarkup()}
-            </form>
-        `;
+        // Without an address, the player came from a link that failed.
+        const words = email
+            ? `
+                <h1>Check your email</h1>
+                <p class="tbg-page-note">We sent a link to ${email}. Open it to finish creating your account.</p>
+                <p class="tbg-page-note">It works for 24 hours. If you can’t see it, look in your spam folder.</p>
+                <input type="hidden" name="email" value="${email}" />
+            `
+            : `
+                <h1>That link didn’t work</h1>
+                <p class="tbg-page-note">It may be old or already used. Enter your email and we’ll send a new one.</p>
+                ${this.getEmailMarkup()}
+            `;
+        return this.getFormMarkup(
+            beside(
+                "above",
+                words + this.getBannersMarkup() + this.getSubmitMarkup() + this.getBackMarkup()
+            )
+        );
     }
 
     private getForgotPasswordMarkup(): string {
-        return `
-            <form class="tbg-wall-column tbg-wall-column--low" id="tbg-auth-form" novalidate>
-                <h1 class="tbg-wall-title">Forgot password</h1>
-                <p class="tbg-wall-note">Enter your email and we’ll send you a link to set a new one.</p>
-                ${this.getEmailMarkup()}
+        if (this.resetSent) {
+            return beside(
+                "right",
+                `
+                <h1>Check your email</h1>
+                <p class="tbg-page-note">If ${escapeHtml(this.pendingEmail)} has an account, a link to set a new password is on its way. It works for 1 hour.</p>
+                <button type="button" class="tbg-page-main" id="tbg-back-signin">Back to sign in</button>
+                <div class="tbg-page-links">
+                    <button type="button" class="tbg-page-quiet" id="tbg-request-new-reset">Use a different email</button>
+                </div>
+                `
+            );
+        }
+        return this.getFormMarkup(
+            beside(
+                "right",
+                `
+                <h1>Forgot password</h1>
+                <p class="tbg-page-note">Enter your email and we’ll send you a link to set a new one.</p>
+                ${this.getEmailMarkup("left")}
                 ${this.getBannersMarkup()}
                 ${this.getSubmitMarkup()}
                 ${this.getBackMarkup()}
-            </form>
-        `;
+                `
+            )
+        );
     }
 
     private getResetPasswordMarkup(): string {
         if (!this.resetToken || this.resetTokenError) {
-            return `
-                <div class="tbg-wall-column tbg-wall-column--low">
-                    <h1 class="tbg-wall-title">Reset link unavailable</h1>
-                    <p class="tbg-wall-error" id="tbg-error-banner" role="alert">
-                        <span id="tbg-error-text">${escapeHtml(formatResetError(this.resetTokenError))}</span>
-                    </p>
-                    <button type="button" class="tbg-wall-main" id="tbg-request-new-reset">Send a new link</button>
-                    ${this.getBackMarkup()}
-                </div>
-            `;
-        }
-        return `
-            <form class="tbg-wall-column tbg-wall-column--low" id="tbg-auth-form" novalidate>
-                <h1 class="tbg-wall-title">Set a new password</h1>
-                ${this.getNewPasswordMarkup("New password")}
-                ${this.getBannersMarkup()}
-                ${this.getSubmitMarkup()}
-                <button type="button" class="tbg-wall-quiet" id="tbg-request-new-reset" hidden>Send a new link</button>
+            return beside(
+                "right",
+                `
+                <h1>This link has expired</h1>
+                <p class="tbg-page-note">Links to set a new password work once, for 1 hour.</p>
+                <button type="button" class="tbg-page-main" id="tbg-request-new-reset">Send a new link</button>
                 ${this.getBackMarkup()}
-            </form>
-        `;
+                `
+            );
+        }
+        return this.getFormMarkup(
+            frame({
+                top: "<h1>Set a new password</h1>",
+                left: this.getNewPasswordMarkup("New password", "left"),
+                right: this.getConfirmPasswordMarkup(),
+                low: this.getBannersMarkup() + this.getSubmitMarkup() + this.getBackMarkup(),
+            })
+        );
     }
 
-    private getEmailMarkup(): string {
-        return fieldMarkup({
+    private getFormMarkup(content: string): string {
+        return `<form class="tbg-page-form" id="tbg-auth-form" novalidate>${content}</form>`;
+    }
+
+    private getEmailMarkup(line?: "left" | "right"): string {
+        return pageField({
             id: "tbg-email",
             name: "email",
             label: "Email",
             type: "email",
-            autocomplete: "email",
+            // The email is what players sign in with, so password managers should save it as the username.
+            autocomplete: "username",
             value: escapeHtml(this.pendingEmail),
+            line,
         });
     }
 
-    private getNewPasswordMarkup(label: string): string {
-        return [
-            fieldMarkup({
-                id: "tbg-password",
-                name: "password",
-                label,
-                type: "password",
-                autocomplete: "new-password",
-            }),
-            fieldMarkup({
-                id: "tbg-confirm-password",
-                name: "confirmPassword",
-                label: "Confirm password",
-                type: "password",
-                autocomplete: "new-password",
-            }),
-        ].join("");
+    private getNewPasswordMarkup(label: string, line: "left" | "right"): string {
+        return pageField({
+            id: "tbg-password",
+            name: "password",
+            label,
+            type: "password",
+            autocomplete: "new-password",
+            line,
+        });
+    }
+
+    private getConfirmPasswordMarkup(): string {
+        return pageField({
+            id: "tbg-confirm-password",
+            name: "confirmPassword",
+            label: "Confirm password",
+            type: "password",
+            autocomplete: "new-password",
+            line: "right",
+        });
     }
 
     private getSubmitMarkup(): string {
         return `
-            <button type="submit" class="tbg-wall-main" id="tbg-submit-btn">
+            <button type="submit" class="tbg-page-main" id="tbg-submit-btn">
                 <span id="tbg-submit-label">${this.getSubmitLabels().defaultLabel}</span>
             </button>
         `;
     }
 
     private getBackMarkup(): string {
-        return `<button type="button" class="tbg-wall-quiet" id="tbg-back-signin">Back to sign in</button>`;
+        return `
+            <div class="tbg-page-links">
+                <button type="button" class="tbg-page-quiet" id="tbg-back-signin">Back to sign in</button>
+            </div>
+        `;
     }
 
     private bindEvents(screen: HTMLElement): void {
@@ -354,7 +402,6 @@ export class AuthUI {
         const backSignInBtn = screen.querySelector<HTMLButtonElement>("#tbg-back-signin");
         const signInResendBtn = screen.querySelector<HTMLButtonElement>("#tbg-signin-resend-btn");
         const requestNewResetBtn = screen.querySelector<HTMLButtonElement>("#tbg-request-new-reset");
-
 
         bindPasswordToggles(screen);
 
@@ -455,7 +502,7 @@ export class AuthUI {
                 };
             case "verify-email":
                 return {
-                    defaultLabel: "Send it again",
+                    defaultLabel: this.pendingEmail ? "Send it again" : "Send a new link",
                     loadingLabel: "Sending...",
                 };
             case "forgot-password":
@@ -485,6 +532,7 @@ export class AuthUI {
         const { defaultLabel, loadingLabel } = this.getSubmitLabels();
         if (label) label.textContent = loading ? loadingLabel : defaultLabel;
         this.fields.set(this.rootEl.querySelector<HTMLElement>("#tbg-auth-form"), loading);
+        background.set({ busy: loading });
     }
 
     private async handleSignIn(form: HTMLFormElement): Promise<void> {
@@ -518,7 +566,6 @@ export class AuthUI {
 
             if (response.error) {
                 if (isUnverifiedEmailError(response.error)) {
-                    this.showSignInResendButton = true;
                     const resendBtn = this.rootEl?.querySelector<HTMLButtonElement>(
                         "#tbg-signin-resend-btn"
                     );
@@ -526,12 +573,13 @@ export class AuthUI {
                         resendBtn.hidden = false;
                     }
                     this.showError(
-                        "Please verify your email address before signing in. Check your inbox or resend the verification email below."
+                        "Verify your email before you sign in. The link is in your inbox."
                     );
                 } else {
                     this.showError(
-                        response.error.message ||
-                            "Invalid email or password. Please try again."
+                        response.error.code === "INVALID_EMAIL_OR_PASSWORD"
+                            ? "Wrong email or password."
+                            : response.error.message || "Could not sign in. Please try again."
                     );
                 }
                 this.setLoadingState(false);
@@ -575,10 +623,7 @@ export class AuthUI {
                         return;
                     }
 
-                    const message =
-                        profileErr instanceof Error
-                            ? profileErr.message
-                            : "Signed in, but failed to load your player profile. Please try again.";
+                    const message = describeError(profileErr);
                     this.showError(message);
                     this.setLoadingState(false);
                     return;
@@ -588,11 +633,7 @@ export class AuthUI {
             this.showError("Unable to complete sign-in. Please try again.");
             this.setLoadingState(false);
         } catch (err) {
-            const message =
-                err instanceof Error
-                    ? err.message
-                    : "A network error occurred while signing in.";
-            this.showError(message);
+            this.showError(describeError(err));
             this.setLoadingState(false);
         }
     }
@@ -614,25 +655,14 @@ export class AuthUI {
                 callbackURL: getEmailVerificationCallbackUrl(),
             });
 
+            this.setLoadingState(false);
             if (response.error) {
-                this.showError(
-                    response.error.message ||
-                        "Could not resend verification email. Please try again."
-                );
-                this.setLoadingState(false);
+                this.showError(EMAIL_NOT_SENT);
                 return;
             }
-
-            this.setLoadingState(false);
-            this.showSuccess(
-                `Verification email sent to ${email}. Please check your inbox.`
-            );
-        } catch (err) {
-            const message =
-                err instanceof Error
-                    ? err.message
-                    : "A network error occurred while sending the verification email.";
-            this.showError(message);
+            this.switchMode("verify-email", { email });
+        } catch {
+            this.showError(EMAIL_NOT_SENT);
             this.setLoadingState(false);
         }
     }
@@ -673,9 +703,7 @@ export class AuthUI {
         }
 
         if (password !== confirmPassword) {
-            this.showError(
-                "Passwords do not match. Please double-check your confirmation."
-            );
+            this.showError(PASSWORDS_DIFFER);
             return;
         }
 
@@ -758,8 +786,7 @@ export class AuthUI {
 
                     const errorMessage =
                         profileErr.status === 409
-                            ? profileErr.message ||
-                              "That username is already taken. Please choose another."
+                            ? USERNAME_TAKEN
                             : profileErr.message ||
                               "Account created, but we could not create your player profile. Please try again.";
 
@@ -772,10 +799,7 @@ export class AuthUI {
                     return;
                 }
 
-                const message =
-                    profileErr instanceof Error
-                        ? profileErr.message
-                        : "Account created, but a network error occurred while saving your player profile. Please try again.";
+                const message = describeError(profileErr);
 
                 this.callbacks.onProfileSetupRequired({
                     email: sessionEmail,
@@ -786,11 +810,7 @@ export class AuthUI {
                 return;
             }
         } catch (err) {
-            const message =
-                err instanceof Error
-                    ? err.message
-                    : "A network error occurred while creating your account.";
-            this.showError(message);
+            this.showError(describeError(err));
             this.setLoadingState(false);
         }
     }
@@ -809,7 +829,6 @@ export class AuthUI {
             return;
         }
 
-        this.pendingEmail = email;
         this.setLoadingState(true);
 
         try {
@@ -818,25 +837,20 @@ export class AuthUI {
                 callbackURL: getEmailVerificationCallbackUrl(),
             });
 
+            this.setLoadingState(false);
             if (response.error) {
-                this.showError(
-                    response.error.message ||
-                        "Could not resend verification email. Please try again."
-                );
-                this.setLoadingState(false);
+                this.showError(EMAIL_NOT_SENT);
                 return;
             }
-
-            this.setLoadingState(false);
-            this.showSuccess(
-                "Verification email resent! Please check your inbox and spam folder."
-            );
-        } catch (err) {
-            const message =
-                err instanceof Error
-                    ? err.message
-                    : "A network error occurred while resending the verification email.";
-            this.showError(message);
+            if (this.pendingEmail) {
+                this.showSuccess("Sent again.");
+                return;
+            }
+            // The first link failed. Now there is a new one, so say where it went.
+            this.pendingEmail = email;
+            this.refresh();
+        } catch {
+            this.showError(EMAIL_NOT_SENT);
             this.setLoadingState(false);
         }
     }
@@ -868,25 +882,15 @@ export class AuthUI {
                 redirectTo: getPasswordResetRedirectUrl(),
             });
 
+            this.setLoadingState(false);
             if (response.error) {
-                this.showError(
-                    response.error.message ||
-                        "Unable to send password reset email. Please try again."
-                );
-                this.setLoadingState(false);
+                this.showError(EMAIL_NOT_SENT);
                 return;
             }
-
-            this.setLoadingState(false);
-            this.showSuccess(
-                "If an account exists for that email, a password reset link has been sent. Please check your inbox."
-            );
-        } catch (err) {
-            const message =
-                err instanceof Error
-                    ? err.message
-                    : "A network error occurred while requesting a password reset.";
-            this.showError(message);
+            this.resetSent = true;
+            this.refresh();
+        } catch {
+            this.showError(EMAIL_NOT_SENT);
             this.setLoadingState(false);
         }
     }
@@ -896,10 +900,8 @@ export class AuthUI {
         this.clearError();
         this.clearSuccess();
 
-        if (!this.resetToken) {
-            this.showError(formatResetError("INVALID_TOKEN"));
-            return;
-        }
+        // Without one the form isn't shown.
+        if (!this.resetToken) return;
 
         const formData = new FormData(form);
         const password = String(formData.get("password") ?? "");
@@ -918,9 +920,7 @@ export class AuthUI {
         }
 
         if (password !== confirmPassword) {
-            this.showError(
-                "Passwords do not match. Please double-check your confirmation."
-            );
+            this.showError(PASSWORDS_DIFFER);
             return;
         }
 
@@ -941,20 +941,13 @@ export class AuthUI {
                     errMsg.toLowerCase().includes("expired");
 
                 if (isTokenErr) {
-                    this.showError(formatResetError(response.error.code));
-                    const requestNewBtn =
-                        this.rootEl?.querySelector<HTMLButtonElement>(
-                            "#tbg-request-new-reset"
-                        );
-                    if (requestNewBtn) {
-                        requestNewBtn.hidden = false;
-                    }
-                } else {
-                    this.showError(
-                        errMsg || "Unable to reset password. Please try again."
-                    );
+                    this.resetTokenError = response.error.code || "INVALID_TOKEN";
+                    this.setLoadingState(false);
+                    this.refresh();
+                    return;
                 }
 
+                this.showError(errMsg || "Unable to reset password. Please try again.");
                 this.setLoadingState(false);
                 return;
             }
@@ -962,14 +955,10 @@ export class AuthUI {
             this.setLoadingState(false);
             this.switchMode("signin", {
                 success:
-                    "Your password has been updated! Sign in with your new password.",
+                    "Your password is updated. Sign in with the new one.",
             });
         } catch (err) {
-            const message =
-                err instanceof Error
-                    ? err.message
-                    : "A network error occurred while updating your password.";
-            this.showError(message);
+            this.showError(describeError(err));
             this.setLoadingState(false);
         }
     }

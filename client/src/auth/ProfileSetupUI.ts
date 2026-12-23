@@ -5,7 +5,9 @@ import {
     ProfileApiError,
     type PlayerProfile,
 } from "../api/profile";
-import { errorMarkup, fieldMarkup, FieldLock } from "../ui/wallForm";
+import { background } from "../scene/background";
+import { frame, pageField } from "../ui/page";
+import { FieldLock } from "../ui/wallForm";
 
 export interface AuthenticatedUser {
     id: string;
@@ -24,6 +26,7 @@ export interface ProfileSetupContext {
 
 export const USERNAME_REGEX = /^[a-zA-Z0-9_]{3,24}$/;
 export const MAX_DISPLAY_NAME_LENGTH = 32;
+export const USERNAME_TAKEN = "That username is taken. Try another.";
 
 export function buildAuthenticatedUser(
     profile: PlayerProfile,
@@ -61,6 +64,13 @@ export function validateProfileInput(
     }
 
     return null;
+}
+
+/** What to say when a request failed. A lost connection only gives a technical message, so it gets our own. */
+export function describeError(err: unknown): string {
+    return err instanceof Error && !(err instanceof TypeError) && err.message
+        ? err.message
+        : "The game’s server can’t be reached. Please try again.";
 }
 
 function escapeHtml(value: string): string {
@@ -117,41 +127,42 @@ export class ProfileSetupUI {
 
         const initialDisplayName = escapeHtml(this.context.displayName ?? "");
         const initialUsername = escapeHtml(this.context.username ?? "");
-        const accountEmail = escapeHtml(this.context.email);
 
         const screen = document.createElement("main");
-        screen.className = "tbg-wall";
+        screen.className = "tbg-page tbg-page--loose";
 
+        const content = frame({
+            corner: `<button type="button" class="tbg-page-quiet" id="tbg-profile-signout">Sign out</button>`,
+            top: "<h1>Set up your player</h1>",
+            left: pageField({
+                id: "tbg-profile-display-name",
+                name: "displayName",
+                label: "Display name",
+                type: "text",
+                autocomplete: "name",
+                maxLength: MAX_DISPLAY_NAME_LENGTH,
+                value: initialDisplayName,
+                line: "left",
+            }),
+            right: pageField({
+                id: "tbg-profile-username",
+                name: "username",
+                label: "Username",
+                type: "text",
+                autocomplete: "off",
+                maxLength: 24,
+                value: initialUsername,
+                line: "right",
+            }),
+            low: `
+                <p id="tbg-error-banner" role="alert" hidden><span id="tbg-error-text"></span></p>
+                <button type="submit" class="tbg-page-main" id="tbg-submit-btn">
+                    <span id="tbg-submit-label">Save</span>
+                </button>
+            `,
+        });
         screen.innerHTML = `
-            <form class="tbg-wall-column" id="tbg-profile-setup-form" novalidate>
-                <h1 class="tbg-wall-title">Player setup</h1>
-                <p class="tbg-wall-note">Choose how other players will see you. You are signed in as ${accountEmail}.</p>
-                ${fieldMarkup({
-                    id: "tbg-profile-display-name",
-                    name: "displayName",
-                    label: "Display name",
-                    type: "text",
-                    autocomplete: "name",
-                    maxLength: MAX_DISPLAY_NAME_LENGTH,
-                    value: initialDisplayName,
-                })}
-                ${fieldMarkup({
-                    id: "tbg-profile-username",
-                    name: "username",
-                    label: "Username",
-                    type: "text",
-                    autocomplete: "username",
-                    maxLength: 24,
-                    value: initialUsername,
-                })}
-                ${errorMarkup("tbg-error-banner", "tbg-error-text")}
-                <button type="submit" class="tbg-wall-main" id="tbg-submit-btn">
-                    <span id="tbg-submit-label">Save player</span>
-                </button>
-                <button type="button" class="tbg-wall-quiet" id="tbg-profile-signout">
-                    Sign out
-                </button>
-            </form>
+            <form class="tbg-page-form" id="tbg-profile-setup-form" novalidate>${content}</form>
         `;
 
         this.container.appendChild(screen);
@@ -177,6 +188,8 @@ export class ProfileSetupUI {
                 this.callbacks.onSignOut();
             }
         });
+
+        background.show("loose", screen);
     }
 
     private showError(message: string): void {
@@ -204,8 +217,9 @@ export class ProfileSetupUI {
         if (!this.rootEl) return;
 
         const label = this.rootEl.querySelector<HTMLElement>("#tbg-submit-label");
-        if (label) label.textContent = loading ? "Saving..." : "Save player";
+        if (label) label.textContent = loading ? "Saving..." : "Save";
         this.fields.set(this.rootEl.querySelector<HTMLElement>("#tbg-profile-setup-form"), loading);
+        background.set({ busy: loading });
     }
 
     private async handleSubmit(form: HTMLFormElement): Promise<void> {
@@ -252,10 +266,7 @@ export class ProfileSetupUI {
                         }
                     }
 
-                    this.showError(
-                        err.message ||
-                            "That username is already taken. Please choose another."
-                    );
+                    this.showError(USERNAME_TAKEN);
                     this.setLoadingState(false);
                     return;
                 }
@@ -265,11 +276,7 @@ export class ProfileSetupUI {
                 return;
             }
 
-            const message =
-                err instanceof Error
-                    ? err.message
-                    : "A network error occurred while saving your player profile.";
-            this.showError(message);
+            this.showError(describeError(err));
             this.setLoadingState(false);
         }
     }

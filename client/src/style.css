@@ -54,6 +54,11 @@ body {
   overflow-x: hidden;
 }
 
+/* The ball and wall fill the page, however tall it is. */
+body {
+  position: relative;
+}
+
 #app {
   width: 100%;
   min-height: 100vh;
@@ -585,7 +590,7 @@ canvas {
    ========================================================================== */
 
 .tbg-scene {
-  position: fixed;
+  position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
@@ -599,6 +604,38 @@ canvas {
   visibility: visible;
 }
 
+/* A thin circle round the ball, and lines to it from the fields. */
+.tbg-lines {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  background: #06080a;
+  fill: none;
+  stroke: #40545e;
+  stroke-width: 1;
+  pointer-events: none;
+  animation: tbg-page-arrive 0.8s ease-out backwards;
+}
+
+.tbg-lines:not([data-on]) {
+  display: none;
+}
+
+[data-scene="on"] .tbg-lines {
+  background: none;
+}
+
+.tbg-lines .tbg-lit {
+  stroke: #78dcee;
+  stroke-width: 1.5;
+  filter: drop-shadow(0 0 5px #78dcee);
+}
+
+.tbg-lines-ends circle {
+  fill: #06080a;
+}
+
 /* The scene shows through the page, in place of the page's own background. */
 [data-scene="on"] .tbg-wall {
   background: none;
@@ -610,8 +647,365 @@ canvas {
 }
 
 /* ==========================================================================
-   Words on the Wall: sign in, create account, player setup, start-up,
-   main menu, create and join a room, match history
+   Pages Around the Ball (ui/page.ts): start-up, sign in, create account,
+   email and password pages, player setup
+   ========================================================================== */
+
+.tbg-page {
+  --text: #f2fbff;
+  --dim: #a9bcc6;
+  --soft: #b6c7d0;
+  --rule: #526873;
+  /* The empty square the ball sits in. */
+  --ball: min(48vh, 31vw, 27rem);
+
+  position: relative;
+  flex: 1;
+  display: grid;
+  grid-template:
+    ". top corner" auto
+    "left ball right" 1fr
+    ". low ." auto / minmax(0, 1fr) auto minmax(0, 1fr);
+  width: 100%;
+  min-height: 33rem;
+  padding: 1.5rem clamp(1.5rem, 4.5vw, 5rem) 1.6rem;
+  color: var(--text);
+  font: 400 1.1rem/1.35 Jost, "Century Gothic", "Segoe UI", sans-serif;
+  cursor: grab;
+  touch-action: pan-y;
+  animation: tbg-page-arrive 0.8s ease-out backwards;
+}
+
+@keyframes tbg-page-arrive {
+  from {
+    opacity: 0;
+  }
+}
+
+.tbg-page * {
+  min-width: 0;
+}
+
+/* The form's parts take their places on the page's grid. */
+.tbg-page-form {
+  display: contents;
+}
+
+.tbg-page-corner {
+  grid-area: corner;
+  justify-self: end;
+}
+
+.tbg-page-top {
+  grid-area: top;
+  justify-self: center;
+  text-align: center;
+}
+
+.tbg-page-low {
+  grid-area: low;
+  justify-self: center;
+  max-width: 34rem;
+  text-align: center;
+}
+
+.tbg-page-left,
+.tbg-page-right {
+  align-self: center;
+  width: 100%;
+  max-width: 19rem;
+}
+
+.tbg-page-left {
+  grid-area: left;
+  justify-self: end;
+}
+
+.tbg-page-right {
+  grid-area: right;
+}
+
+.tbg-page-ball {
+  grid-area: ball;
+  align-self: center;
+  width: var(--ball);
+  height: var(--ball);
+  margin: 0.8rem clamp(2.5rem, 6vw, 7rem);
+}
+
+.tbg-page-text {
+  grid-area: text;
+  align-self: center;
+  width: 100%;
+  max-width: 25rem;
+}
+
+/* The ball to the left of the words, */
+.tbg-page:has(.tbg-page-ball--left) {
+  --ball: min(66vh, 42vw, 38rem);
+  grid-template: "ball text" 1fr / auto minmax(0, 1fr);
+}
+
+.tbg-page-ball--left {
+  margin-left: clamp(0rem, 5vw, 9rem);
+}
+
+/* to their right, */
+.tbg-page:has(.tbg-page-ball--right) {
+  --ball: min(62vh, 40vw, 36rem);
+  grid-template: "text ball" 1fr / minmax(0, 1fr) auto;
+}
+
+.tbg-page-text--right {
+  justify-self: end;
+}
+
+.tbg-page-ball--right {
+  margin-right: clamp(0rem, 5vw, 9rem);
+}
+
+/* or above them. */
+.tbg-page:has(.tbg-page-ball--above) {
+  --ball: min(38vh, 24rem);
+  grid-template: "ball" auto "text" auto / minmax(0, 1fr);
+  align-content: center;
+}
+
+.tbg-page-ball--above {
+  margin: 0 auto 1rem;
+}
+
+.tbg-page-text--above {
+  justify-self: center;
+  max-width: 30rem;
+  text-align: center;
+}
+
+.tbg-page h1 {
+  font-size: 2.4rem;
+  line-height: 1.15;
+  font-weight: 300;
+  overflow-wrap: anywhere;
+}
+
+.tbg-page h1.tbg-page-title--big {
+  font-size: 3rem;
+}
+
+.tbg-page-text h1 {
+  margin-bottom: 1.3rem;
+}
+
+.tbg-page-note {
+  color: var(--soft);
+  font-size: 1.15rem;
+  overflow-wrap: anywhere;
+}
+
+.tbg-page-text .tbg-page-note {
+  margin-bottom: 1rem;
+}
+
+.tbg-page-text--above :is(h1, .tbg-page-note) {
+  margin-bottom: 0.6rem;
+}
+
+.tbg-page button {
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  transition: color 0.3s;
+}
+
+.tbg-page button.tbg-page-main {
+  min-height: 3rem;
+  font-size: 1.5rem;
+}
+
+.tbg-page-text button.tbg-page-main {
+  margin-top: 0.4rem;
+}
+
+.tbg-page-text--above button.tbg-page-main {
+  margin-top: 0;
+}
+
+.tbg-page button.tbg-page-quiet {
+  min-height: 2.75rem;
+  color: var(--soft);
+}
+
+.tbg-page button:hover:not(:disabled) {
+  color: #fff;
+}
+
+.tbg-page button:disabled {
+  cursor: default;
+}
+
+.tbg-page button.tbg-page-main:disabled {
+  color: var(--dim);
+}
+
+.tbg-page button:focus-visible {
+  outline: 1px solid var(--soft);
+  outline-offset: 6px;
+  border-radius: 2px;
+}
+
+/* On its own row, below the main button. */
+.tbg-page-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 2rem;
+}
+
+.tbg-page-low .tbg-page-links,
+.tbg-page-text--above .tbg-page-links {
+  justify-content: center;
+}
+
+/* Fields sit on the lines drawn by scene/background.ts, or on a border where there are none. */
+.tbg-page-field {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  column-gap: 0.8rem;
+  color: var(--soft);
+  text-align: left;
+  transition: border-color 0.4s;
+}
+
+.tbg-page-field label {
+  grid-column: 1 / -1;
+  font-size: 1.05rem;
+}
+
+.tbg-page-field input {
+  width: 100%;
+  height: 2.5rem;
+  border: 0;
+  border-radius: 0;
+  outline: 0;
+  background: none;
+  color: var(--text);
+  caret-color: var(--text);
+  font: 400 1.3rem Jost, "Century Gothic", "Segoe UI", sans-serif;
+}
+
+/* Browsers paint saved logins as a pale box. Hold that off, so the wall stays visible. */
+.tbg-page-field input:is(:autofill, :autofill:hover, :autofill:focus) {
+  -webkit-text-fill-color: var(--text);
+  filter: none;
+  transition: background-color 0s 99999s;
+}
+
+.tbg-page-field + .tbg-page-field {
+  margin-top: 1.4rem;
+}
+
+.tbg-page-text .tbg-page-field {
+  margin-bottom: 1.7rem;
+}
+
+.tbg-page-text .tbg-page-field + .tbg-page-field {
+  margin-top: 0;
+}
+
+.tbg-page-text--above .tbg-page-field {
+  max-width: 21rem;
+  margin-inline: auto;
+}
+
+.tbg-page-field:not([data-line]) {
+  border-bottom: 1px solid var(--rule);
+}
+
+/* One column, with the ball above the words. scene/background.ts uses the same width. */
+@media (max-width: 45rem) {
+  .tbg-page,
+  .tbg-page:has(.tbg-page-text) {
+    --ball: min(30vh, 66vw);
+    grid-template:
+      "corner" auto
+      "top" auto
+      "ball" auto
+      "left" auto
+      "right" auto
+      "text" auto
+      "low" auto / minmax(0, 1fr);
+    align-content: space-evenly;
+    padding: 1rem 1.4rem;
+  }
+
+  .tbg-page.tbg-page--signup {
+    --ball: min(22vh, 60vw);
+  }
+
+  .tbg-page:not(.tbg-page--loose) {
+    --ball: min(30vh, 62vw);
+    grid-template:
+      ". corner" auto
+      "top top" auto
+      "ball ball" auto
+      "left right" auto
+      "low low" auto
+      ". ." auto
+      ". ." auto / minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .tbg-page:has(.tbg-page-ball--above) {
+    align-content: center;
+  }
+
+  .tbg-page .tbg-page-ball {
+    margin: 0.4rem auto;
+  }
+
+  .tbg-page:not(.tbg-page--loose) .tbg-page-ball {
+    margin-block: 0.8rem;
+  }
+
+  .tbg-page :is(.tbg-page-left, .tbg-page-right, .tbg-page-text) {
+    align-self: start;
+    justify-self: center;
+    max-width: 21rem;
+  }
+
+  .tbg-page h1,
+  .tbg-page h1.tbg-page-title--big {
+    font-size: 2.1rem;
+  }
+
+  .tbg-page-field {
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .tbg-page-right .tbg-page-field,
+  .tbg-page-field + .tbg-page-field {
+    margin-top: 1.1rem;
+  }
+}
+
+.tbg-page-field:focus-within {
+  border-color: var(--text);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tbg-page,
+  .tbg-lines {
+    animation: none;
+  }
+
+  .tbg-page :is(button, .tbg-page-field) {
+    transition: none;
+  }
+}
+
+/* ==========================================================================
+   Words on the Wall: main menu, create and join a room, match history
    ========================================================================== */
 
 .tbg-wall {
@@ -672,12 +1066,6 @@ canvas {
   font-weight: 300;
 }
 
-.tbg-wall-title--big {
-  margin-bottom: calc(1.375 * var(--u));
-  font-size: calc(3.5 * var(--u));
-  line-height: 1.05;
-}
-
 .tbg-wall-note {
   font-size: calc(1.3 * var(--u));
   line-height: 1.35;
@@ -696,13 +1084,6 @@ canvas {
 }
 
 .tbg-wall-column--wide .tbg-wall-field {
-  width: 100%;
-}
-
-.tbg-wall-pair {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: calc(1.75 * var(--u));
   width: 100%;
 }
 
@@ -968,11 +1349,6 @@ canvas {
 
   .tbg-wall-against:empty {
     display: none;
-  }
-
-  .tbg-wall-pair {
-    grid-template-columns: 1fr;
-    gap: calc(1.375 * var(--u));
   }
 }
 
