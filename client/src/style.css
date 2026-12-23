@@ -418,6 +418,123 @@ body {
   color: #f87171;
 }
 
+/* Success Banner */
+.tbg-success-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 13px;
+  background: rgba(34, 197, 94, 0.12);
+  border: 1px solid rgba(34, 197, 94, 0.35);
+  border-radius: var(--radius-sm);
+  color: #86efac;
+  font-size: 0.85rem;
+  line-height: 1.4;
+}
+
+.tbg-success-banner[hidden] {
+  display: none;
+}
+
+.tbg-success-icon {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  color: var(--pitch-green-bright);
+}
+
+/* Label Row & Inline Links */
+.tbg-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tbg-inline-link {
+  background: none;
+  border: none;
+  padding: 0;
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--pitch-green-bright);
+  cursor: pointer;
+  transition: color 0.15s ease, opacity 0.15s ease;
+}
+
+.tbg-inline-link:hover:not(:disabled) {
+  color: #bbf7d0;
+  text-decoration: underline;
+}
+
+.tbg-inline-link:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Secondary Ghost Button */
+.tbg-secondary-btn {
+  width: 100%;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  font-weight: 600;
+  font-family: inherit;
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.tbg-secondary-btn[hidden] {
+  display: none;
+}
+
+.tbg-secondary-btn:hover:not(:disabled) {
+  background: rgba(34, 197, 94, 0.12);
+  border-color: var(--border-green);
+  color: var(--pitch-green-bright);
+}
+
+.tbg-secondary-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* Email Verification Info Box */
+.tbg-verify-box {
+  padding: 14px 16px;
+  background: rgba(34, 197, 94, 0.06);
+  border: 1px solid rgba(34, 197, 94, 0.22);
+  border-radius: var(--radius-md);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tbg-verify-text {
+  font-size: 0.88rem;
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+
+.tbg-verify-email-chip {
+  color: var(--pitch-green-bright);
+  word-break: break-word;
+}
+
+.tbg-verify-hint {
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
 /* Submit Button */
 .tbg-submit-btn {
   margin-top: 6px;
