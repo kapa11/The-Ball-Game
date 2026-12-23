@@ -1,14 +1,7 @@
 import type { MatchHistoryItem } from "../../../shared/protocol.ts";
 import { getMatchHistory, MatchesApiError } from "../api/matches";
-
-function escapeHtml(value: string): string {
-    return value
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;")
-        .replace(/'/g, "&#39;");
-}
+import { background } from "../scene/background";
+import { bindArrowKeys, escapeHtml, markChosen } from "../ui/wallList";
 
 export type PlayerMatchOutcome = "WIN" | "LOSS" | "DRAW" | "ABANDONED";
 
@@ -30,27 +23,42 @@ export function computeMatchOutcome(
     return playerWon ? "WIN" : "LOSS";
 }
 
-function formatDate(iso: string | null): string {
-    if (!iso) return "—";
-    const date = new Date(iso);
-    if (Number.isNaN(date.getTime())) return "—";
-    return date.toLocaleString(undefined, {
-        month: "short",
-        day: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-    });
+const OUTCOME_WORDS: Record<PlayerMatchOutcome, string> = {
+    WIN: "Won",
+    LOSS: "Lost",
+    DRAW: "Drew",
+    ABANDONED: "Abandoned",
+};
+
+/** "20 Dec", or "Dec 2025" for another year. */
+function shortDate(date: Date): string {
+    const thisYear = date.getFullYear() === new Date().getFullYear();
+    return date.toLocaleDateString(
+        "en-GB",
+        thisYear ? { day: "numeric", month: "short" } : { month: "short", year: "numeric" }
+    );
 }
 
 const PAGE_SIZE = 10;
+// The most the server sends at once.
+const MAX_PAGE_SIZE = 50;
+
+/** Where the player was in the list, so they can come back to it. */
+export interface HistoryPlace {
+    matchId: string;
+    /** How many matches were showing. */
+    shown: number;
+}
 
 export class MatchHistoryPanel {
     private readonly currentPlayerId: string;
-    private readonly onSelectMatch: (matchId: string) => void;
+    private readonly onSelectMatch: (place: HistoryPlace) => void;
     private rootEl: HTMLElement | null = null;
     private items: MatchHistoryItem[] = [];
     private seenIds = new Set<string>();
     private total = 0;
+    /** The match the ball is turned to. */
+    private chosenId: string | null = null;
     private hasMore = false;
     private isLoading = false;
     private isLoadingMore = false;
@@ -59,7 +67,7 @@ export class MatchHistoryPanel {
 
     constructor(
         currentPlayerId: string,
-        onSelectMatch: (matchId: string) => void
+        onSelectMatch: (place: HistoryPlace) => void
     ) {
         this.currentPlayerId = currentPlayerId;
         this.onSelectMatch = onSelectMatch;
@@ -67,35 +75,33 @@ export class MatchHistoryPanel {
 
     public getMarkup(): string {
         return `
-            <section class="tbg-history-section" id="tbg-history-section">
-                <div class="tbg-history-header">
-                    <div>
-                        <span class="tbg-panel-eyebrow">Match Archive</span>
-                        <h2 class="tbg-panel-title">Match History</h2>
-                    </div>
-                    <button
-                        type="button"
-                        class="tbg-btn-outline"
-                        id="tbg-history-refresh-btn"
-                    >
-                        Refresh
-                    </button>
+            <div class="tbg-wall-column tbg-wall-column--wide tbg-wall-column--history" id="tbg-history-section">
+                <h1 class="tbg-wall-title">Match history</h1>
+                <div class="tbg-wall-matches" id="tbg-history-body"></div>
+                <div class="tbg-wall-row">
+                    <button type="button" class="tbg-wall-quiet" data-back>Back</button>
+                    <button type="button" class="tbg-wall-quiet" id="tbg-history-refresh-btn">Refresh</button>
                 </div>
-                <div class="tbg-history-body" id="tbg-history-body"></div>
-            </section>
+            </div>
         `;
     }
 
-    public bindAndLoad(container: HTMLElement): void {
+    public bindAndLoad(container: HTMLElement, place?: HistoryPlace): void {
         this.rootEl = container.querySelector<HTMLElement>("#tbg-history-section");
-        const refreshBtn = container.querySelector<HTMLButtonElement>(
-            "#tbg-history-refresh-btn"
-        );
-        refreshBtn?.addEventListener("click", () => {
-            void this.loadInitial();
-        });
+        this.rootEl
+            ?.querySelector("#tbg-history-refresh-btn")
+            ?.addEventListener("click", () => void this.loadInitial());
+        // Somewhere to be while the list loads. Once it has, the chosen match takes over.
+        this.rootEl?.querySelector<HTMLElement>("[data-back]")?.focus({ preventScroll: true });
 
-        void this.loadInitial();
+        if (place) this.chosenId = place.matchId;
+        this.renderBody();
+        void this.loadInitial(place?.shown);
+    }
+
+    /** Leaves the page without forgetting what was loaded. */
+    public unbind(): void {
+        this.rootEl = null;
     }
 
     public destroy(): void {
@@ -103,53 +109,38 @@ export class MatchHistoryPanel {
         this.rootEl = null;
     }
 
-    private async loadInitial(): Promise<void> {
-        if (this.isLoading || this.isLoadingMore) return;
-        this.isLoading = true;
-        this.errorMessage = null;
-        this.renderBody();
-
-        try {
-            const response = await getMatchHistory(PAGE_SIZE, 0);
-            if (this.destroyed) return;
-
-            this.items = [];
-            this.seenIds.clear();
-            for (const item of response.matches) {
-                if (!this.seenIds.has(item.matchId)) {
-                    this.seenIds.add(item.matchId);
-                    this.items.push(item);
-                }
-            }
-            this.total = response.pagination.total;
-            this.hasMore = response.pagination.hasMore;
-        } catch (err) {
-            if (this.destroyed) return;
-            this.errorMessage =
-                err instanceof MatchesApiError || err instanceof Error
-                    ? err.message
-                    : "Unable to load match history.";
-        } finally {
-            if (!this.destroyed) {
-                this.isLoading = false;
-                this.renderBody();
-            }
-        }
+    private async loadInitial(count = PAGE_SIZE): Promise<void> {
+        const size = Math.max(PAGE_SIZE, Math.min(MAX_PAGE_SIZE, count));
+        await this.load("isLoading", size, "Unable to load match history.");
     }
 
     private async loadMore(): Promise<void> {
-        if (this.isLoading || this.isLoadingMore || !this.hasMore) return;
-        this.isLoadingMore = true;
+        if (!this.hasMore) return;
+        const before = this.items.length;
+        await this.load("isLoadingMore", PAGE_SIZE, "Unable to load more matches.");
+        // Carry on from the first of the new matches.
+        if (this.items.length > before) this.focusRow(before);
+    }
+
+    private async load(
+        kind: "isLoading" | "isLoadingMore",
+        size: number,
+        fallback: string
+    ): Promise<void> {
+        if (this.isLoading || this.isLoadingMore) return;
+        const fresh = kind === "isLoading";
+        this[kind] = true;
         this.errorMessage = null;
         this.renderBody();
 
         try {
-            const response = await getMatchHistory(
-                PAGE_SIZE,
-                this.items.length
-            );
+            const response = await getMatchHistory(size, fresh ? 0 : this.items.length);
             if (this.destroyed) return;
 
+            if (fresh) {
+                this.items = [];
+                this.seenIds.clear();
+            }
             for (const item of response.matches) {
                 if (!this.seenIds.has(item.matchId)) {
                     this.seenIds.add(item.matchId);
@@ -163,141 +154,148 @@ export class MatchHistoryPanel {
             this.errorMessage =
                 err instanceof MatchesApiError || err instanceof Error
                     ? err.message
-                    : "Unable to load more matches.";
+                    : fallback;
         } finally {
             if (!this.destroyed) {
-                this.isLoadingMore = false;
+                this[kind] = false;
                 this.renderBody();
             }
         }
     }
 
     private renderBody(): void {
-        if (!this.rootEl) return;
-        const body = this.rootEl.querySelector<HTMLElement>("#tbg-history-body");
-        if (!body) return;
+        const root = this.rootEl;
+        const body = root?.querySelector<HTMLElement>("#tbg-history-body");
+        if (!root || !body) return;
 
-        if (this.isLoading && this.items.length === 0) {
-            body.innerHTML = `
-                <div class="tbg-history-state">
-                    <span class="tbg-btn-spinner tbg-btn-spinner--green" aria-hidden="true"></span>
-                    <span>Loading match history...</span>
-                </div>
-            `;
-            return;
-        }
+        const refresh = root.querySelector<HTMLButtonElement>("#tbg-history-refresh-btn");
+        if (refresh) refresh.textContent = this.isLoading ? "Loading..." : "Refresh";
 
-        if (this.errorMessage && this.items.length === 0) {
-            body.innerHTML = `
-                <div class="tbg-history-state tbg-history-state--error">
-                    <p>${escapeHtml(this.errorMessage)}</p>
-                    <button type="button" class="tbg-btn-outline" id="tbg-history-retry-btn">
-                        Retry
-                    </button>
-                </div>
-            `;
-            body.querySelector<HTMLButtonElement>("#tbg-history-retry-btn")?.addEventListener(
-                "click",
-                () => void this.loadInitial()
-            );
-            return;
-        }
+        // Drawing the list again would drop the keyboard, so note where it was.
+        const active = document.activeElement;
+        const inList = active !== null && body.contains(active);
+        const waiting = inList || active === document.body || active?.hasAttribute("data-back") === true;
+        const scrolled = body.querySelector(".tbg-wall-list")?.scrollTop ?? 0;
 
-        if (this.items.length === 0) {
-            body.innerHTML = `
-                <div class="tbg-history-state">
-                    <p>No matches played yet. Create or join a private room to kick off your first match.</p>
-                </div>
-            `;
-            return;
-        }
-
-        const rows = this.items
-            .map((item) => {
-                const outcome = computeMatchOutcome(
-                    item.status,
-                    item.playerTeam,
-                    item.redScore,
-                    item.blueScore
-                );
-                const opponents = item.participants
-                    .filter((p) => p.playerId !== this.currentPlayerId)
-                    .map((p) => p.displayName || p.username);
-                const opponentLabel =
-                    opponents.length > 0
-                        ? `vs ${opponents.join(", ")}`
-                        : `${item.participants.length} participant(s)`;
-
-                return `
-                    <button
-                        type="button"
-                        class="tbg-history-row"
-                        data-match-id="${escapeHtml(item.matchId)}"
-                    >
-                        <span class="tbg-outcome-pill tbg-outcome-pill--${outcome.toLowerCase()}">
-                            ${outcome}
-                        </span>
-                        <div class="tbg-history-score">
-                            <span class="tbg-score-red">${item.redScore}</span>
-                            <span class="tbg-score-sep">-</span>
-                            <span class="tbg-score-blue">${item.blueScore}</span>
-                        </div>
-                        <div class="tbg-history-meta">
-                            <span class="tbg-history-opponents">${escapeHtml(opponentLabel)}</span>
-                            <span class="tbg-history-sub">
-                                Team ${item.playerTeam} · ${item.status} · ${escapeHtml(formatDate(item.endedAt ?? item.startedAt ?? item.createdAt))}
-                            </span>
-                        </div>
-                        <span class="tbg-history-chevron" aria-hidden="true">→</span>
-                    </button>
-                `;
-            })
-            .join("");
-
-        const inlineError = this.errorMessage
-            ? `<div class="tbg-error-banner" role="alert"><span>${escapeHtml(this.errorMessage)}</span></div>`
-            : "";
-
-        const loadMoreMarkup = this.hasMore
-            ? `
-                <div class="tbg-history-footer">
-                    <span class="tbg-history-count">Showing ${this.items.length} of ${this.total} matches</span>
-                    <button
-                        type="button"
-                        class="tbg-btn-outline"
-                        id="tbg-history-load-more"
-                        ${this.isLoadingMore ? "disabled" : ""}
-                    >
-                        ${this.isLoadingMore ? "Loading..." : "Load More"}
-                    </button>
-                </div>
-            `
-            : `
-                <div class="tbg-history-footer">
-                    <span class="tbg-history-count">Showing all ${this.total} match${this.total === 1 ? "" : "es"}</span>
-                </div>
-            `;
-
-        body.innerHTML = `
-            ${inlineError}
-            <div class="tbg-history-list">${rows}</div>
-            ${loadMoreMarkup}
-        `;
-
-        body.querySelectorAll<HTMLButtonElement>("[data-match-id]").forEach(
-            (btn) => {
-                btn.addEventListener("click", () => {
-                    const id = btn.getAttribute("data-match-id");
-                    if (id) {
-                        this.onSelectMatch(id);
-                    }
-                });
-            }
+        body.innerHTML = this.getBodyMarkup();
+        this.bindRows(body);
+        body.querySelector("#tbg-history-retry-btn")?.addEventListener(
+            "click",
+            () => void this.loadInitial(this.items.length)
         );
-
-        body.querySelector<HTMLButtonElement>("#tbg-history-load-more")?.addEventListener(
+        body.querySelector("#tbg-history-load-more")?.addEventListener(
             "click",
             () => void this.loadMore()
         );
+
+        const list = body.querySelector<HTMLElement>(".tbg-wall-list");
+        if (list) list.scrollTop = scrolled;
+        if (this.isLoading || this.isLoadingMore || !waiting) return;
+        if (this.items.length > 0) {
+            this.focusRow(Math.max(0, this.items.findIndex((item) => item.matchId === this.chosenId)));
+        } else {
+            const next = body.querySelector<HTMLElement>("button") ?? root.querySelector<HTMLElement>("[data-back]");
+            next?.focus({ preventScroll: true });
+        }
+    }
+
+    private getBodyMarkup(): string {
+        const error = this.errorMessage
+            ? `
+                <p class="tbg-wall-error" role="alert">${escapeHtml(this.errorMessage)}</p>
+                <button type="button" class="tbg-wall-quiet" id="tbg-history-retry-btn">Retry</button>
+            `
+            : "";
+        if (this.items.length === 0) {
+            if (error) return error;
+            return this.isLoading
+                ? `<p class="tbg-wall-note" role="status">Loading your matches...</p>`
+                : `<p class="tbg-wall-note">No matches yet. Create or join a room to play your first.</p>`;
+        }
+
+        const more = this.hasMore
+            ? `
+                <button type="button" class="tbg-wall-quiet" id="tbg-history-load-more" ${this.isLoadingMore ? "disabled" : ""}>
+                    ${this.isLoadingMore ? "Loading..." : `Load more (${this.items.length} of ${this.total})`}
+                </button>
+            `
+            : "";
+        const rows = this.items.map((item) => this.getRowMarkup(item)).join("");
+        return `${error}<div class="tbg-wall-list">${rows}${more}</div>`;
+    }
+
+    private getRowMarkup(item: MatchHistoryItem): string {
+        const outcome = computeMatchOutcome(
+            item.status,
+            item.playerTeam,
+            item.redScore,
+            item.blueScore
+        );
+        const red = item.playerTeam === "RED";
+        const own = red ? item.redScore : item.blueScore;
+        const other = red ? item.blueScore : item.redScore;
+
+        const others = item.participants.filter((p) => p.playerId !== this.currentPlayerId);
+        const names = (team: "RED" | "BLUE") =>
+            others.filter((p) => p.team === team).map((p) => p.displayName || p.username).join(", ");
+        const against = names(red ? "BLUE" : "RED");
+        const beside = names(item.playerTeam);
+
+        const iso = item.endedAt ?? item.startedAt ?? item.createdAt;
+        const date = new Date(iso);
+        const known = !Number.isNaN(date.getTime());
+        const details = [
+            `You played for ${red ? "red" : "blue"}`,
+            beside && `with ${beside}`,
+            against && `against ${against}`,
+            known && date.toLocaleString("en-GB", { dateStyle: "long", timeStyle: "short" }),
+        ].filter(Boolean).join(", ");
+
+        return `
+            <button
+                type="button"
+                class="tbg-wall-item tbg-wall-match"
+                data-match-id="${escapeHtml(item.matchId)}"
+                title="${escapeHtml(details)}"
+            >
+                <span>${OUTCOME_WORDS[outcome]}</span>
+                <span>${own} – ${other}</span>
+                <span>${known ? shortDate(date) : "—"}</span>
+                <span class="tbg-wall-against">${against ? `v ${escapeHtml(against)}` : ""}</span>
+            </button>
+        `;
+    }
+
+    private bindRows(body: HTMLElement): void {
+        const rows = [...body.querySelectorAll<HTMLButtonElement>("[data-match-id]")];
+        if (rows.length === 0) return;
+
+        // The ball turns to the match, in the colour of the team the player was on.
+        const choose = (index: number) => {
+            const item = this.items[index];
+            this.chosenId = item.matchId;
+            markChosen(rows, index);
+            // Tab goes to the chosen match, not through every one.
+            rows.forEach((row, i) => (row.tabIndex = i === index ? 0 : -1));
+            background.set({ match: index, team: item.playerTeam === "RED" ? 1 : 2 });
+        };
+        rows.forEach((row, index) => {
+            row.addEventListener("pointerenter", () => row.focus({ preventScroll: true }));
+            row.addEventListener("focus", () => choose(index));
+            row.addEventListener("click", () =>
+                this.onSelectMatch({
+                    matchId: this.items[index].matchId,
+                    shown: this.items.length,
+                })
+            );
+        });
+        bindArrowKeys(body.querySelector<HTMLElement>(".tbg-wall-list"), rows);
+        choose(Math.max(0, this.items.findIndex((item) => item.matchId === this.chosenId)));
+    }
+
+    private focusRow(index: number): void {
+        const row = this.rootEl?.querySelectorAll<HTMLElement>("[data-match-id]")[index];
+        row?.focus({ preventScroll: true });
+        row?.scrollIntoView({ block: "nearest" });
     }
 }

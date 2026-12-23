@@ -1,25 +1,34 @@
 import { auth } from "../auth/auth";
 import type { AuthenticatedUser } from "../auth/AuthUI";
+import { MatchHistoryPanel, type HistoryPlace } from "../matches/MatchHistoryPanel";
 import { RoomActionsPanel } from "../rooms/RoomActionsPanel";
 import type { CreateRoomInput, JoinRoomInput } from "../rooms/roomTypes";
-import { MatchHistoryPanel } from "../matches/MatchHistoryPanel";
+import { background } from "../scene/background";
+import { bindArrowKeys, escapeHtml, markChosen } from "../ui/wallList";
 
-function escapeHtml(value: string): string {
-    return value
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;")
-        .replace(/'/g, "&#39;");
+type DashboardView = "home" | "create" | "join" | "history";
+
+interface MenuItem {
+    name: string;
+    hint: string;
+    /** Where it leads. Sign out leads nowhere of its own. */
+    view: Exclude<DashboardView, "home"> | null;
 }
 
-function getInitials(name: string): string {
-    const parts = name.trim().split(/\s+/).filter(Boolean);
-    if (parts.length === 0) return "TB";
-    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+const MENU: readonly MenuItem[] = [
+    { name: "Create a room", hint: "Pick a name, a password and a team size.", view: "create" },
+    { name: "Join a room", hint: "Use the room name and password a friend gave you.", view: "join" },
+    { name: "Match history", hint: "Look back at the matches you have played.", view: "history" },
+    { name: "Sign out", hint: "See you next time.", view: null },
+];
+
+function greeting(hour = new Date().getHours()): string {
+    if (hour >= 5 && hour < 12) return "Good morning";
+    if (hour >= 12 && hour < 18) return "Good afternoon";
+    return "Good evening";
 }
 
+/** The main menu, and the pages it leads to. */
 export class DashboardUI {
     private readonly container: HTMLElement;
     private rootEl: HTMLElement | null = null;
@@ -27,6 +36,9 @@ export class DashboardUI {
     private readonly roomActionsPanel: RoomActionsPanel;
     private readonly matchHistoryPanel: MatchHistoryPanel;
     private readonly onSignOut: () => void;
+    private view: DashboardView = "home";
+    private choice = 0;
+    private isSigningOut = false;
 
     constructor(
         container: HTMLElement,
@@ -34,7 +46,7 @@ export class DashboardUI {
         callbacks: {
             onCreateRoom: (input: CreateRoomInput) => Promise<void>;
             onJoinRoom: (input: JoinRoomInput) => Promise<void>;
-            onSelectMatch: (matchId: string) => void;
+            onSelectMatch: (place: HistoryPlace) => void;
             onSignOut: () => void;
         }
     ) {
@@ -51,8 +63,22 @@ export class DashboardUI {
         );
     }
 
-    public mount(): void {
-        this.render();
+    /** Opens on the menu, or back in match history where the player left it. */
+    public mount(history?: HistoryPlace): void {
+        const screen = document.createElement("main");
+        screen.className = "tbg-wall";
+        screen.addEventListener("keydown", (event) => {
+            if (event.key === "Escape" && this.view !== "home") this.goBack();
+        });
+        this.container.appendChild(screen);
+        this.rootEl = screen;
+
+        if (history) {
+            this.choice = MENU.findIndex((item) => item.view === "history");
+            this.open("history", history);
+        } else {
+            this.open("home");
+        }
     }
 
     public destroy(): void {
@@ -63,110 +89,97 @@ export class DashboardUI {
         }
     }
 
-    private render(): void {
-        if (this.rootEl) {
-            this.rootEl.remove();
+    private goBack(): void {
+        // A room is on its way, so stay until it arrives or fails.
+        if (this.roomActionsPanel.busy) return;
+        this.open("home");
+    }
+
+    private open(view: DashboardView, history?: HistoryPlace): void {
+        const root = this.rootEl;
+        if (!root) return;
+        this.matchHistoryPanel.unbind();
+        this.view = view;
+
+        if (view === "home") {
+            root.innerHTML = this.getMenuMarkup();
+            background.show("home", root, { choice: this.choice });
+            this.bindMenu(root);
+            return;
         }
 
-        const displayName =
-            this.user.name || this.user.username || this.user.email.split("@")[0];
-        const handleText = this.user.username
-            ? `@${this.user.username}`
-            : this.user.email;
-        const initials = getInitials(displayName);
+        if (view === "history") {
+            root.innerHTML = this.matchHistoryPanel.getMarkup();
+            background.show("history", root);
+            this.matchHistoryPanel.bindAndLoad(root, history);
+        } else {
+            root.innerHTML =
+                view === "create"
+                    ? this.roomActionsPanel.getCreateMarkup()
+                    : this.roomActionsPanel.getJoinMarkup();
+            background.show(view, root);
+            this.roomActionsPanel.bindEvents(root);
+            root.querySelector("input")?.focus({ preventScroll: true });
+        }
+        root.querySelector("[data-back]")?.addEventListener("click", () => this.goBack());
+    }
 
-        const screen = document.createElement("div");
-        screen.className = "tbg-shell-screen";
-
-        screen.innerHTML = `
-            <div class="tbg-pitch-backdrop" aria-hidden="true">
-                <div class="tbg-pitch-glow-orb"></div>
-                <svg class="tbg-pitch-svg" viewBox="0 0 1200 720" xmlns="http://www.w3.org/2000/svg">
-                    <rect x="60" y="40" width="1080" height="640" rx="6" />
-                    <line x1="600" y1="40" x2="600" y2="680" />
-                    <circle cx="600" cy="360" r="92" />
-                    <circle cx="600" cy="360" r="4" fill="rgba(34, 197, 94, 0.25)" />
-                    <rect x="60" y="180" width="170" height="360" />
-                    <rect x="60" y="265" width="64" height="190" />
-                    <path d="M 230 290 A 85 85 0 0 1 230 430" />
-                    <rect x="970" y="180" width="170" height="360" />
-                    <rect x="1076" y="265" width="64" height="190" />
-                    <path d="M 970 290 A 85 85 0 0 0 970 430" />
-                </svg>
-            </div>
-
-            <div class="tbg-shell-layout">
-                <!-- Top Navigation / Account Header -->
-                <header class="tbg-topbar">
-                    <div class="tbg-topbar-brand">
-                        <div class="tbg-logo tbg-logo--sm">
-                            TB<span class="tbg-logo-accent">G</span>
-                        </div>
-                        <span class="tbg-topbar-divider" aria-hidden="true"></span>
-                        <span class="tbg-topbar-tag">Clubhouse Dashboard</span>
-                    </div>
-
-                    <div class="tbg-topbar-account">
-                        <div class="tbg-account-pill" title="${escapeHtml(this.user.email)}">
-                            <span class="tbg-account-avatar" aria-hidden="true">${escapeHtml(initials)}</span>
-                            <div class="tbg-account-meta">
-                                <span class="tbg-account-name">${escapeHtml(displayName)}</span>
-                                <span class="tbg-account-handle">${escapeHtml(handleText)}</span>
-                            </div>
-                        </div>
-                        <button
-                            type="button"
-                            class="tbg-btn-outline tbg-btn-outline--danger"
-                            id="tbg-dashboard-signout"
-                        >
-                            Sign Out
-                        </button>
-                    </div>
-                </header>
-
-                <!-- Hero Welcome Section -->
-                <main class="tbg-dashboard-main">
-                    <section class="tbg-welcome-banner">
-                        <div class="tbg-welcome-copy">
-                            <div class="tbg-brand-badge">
-                                <span class="tbg-brand-ball-dot"></span>
-                                <span class="tbg-brand-pill-text">Private Rooms V1</span>
-                            </div>
-                            <h1 class="tbg-welcome-title">
-                                Welcome to the pitch, <span class="tbg-text-accent">${escapeHtml(displayName)}</span>
-                            </h1>
-                            <p class="tbg-welcome-subtitle">
-                                Host a private match room for your squad or enter a room name and password to join a friend's lobby.
-                            </p>
-                        </div>
-                    </section>
-
-                    <!-- Create / Join Room Cards -->
-                    ${this.roomActionsPanel.getMarkup()}
-
-                    <!-- Match History Section -->
-                    ${this.matchHistoryPanel.getMarkup()}
-                </main>
+    private getMenuMarkup(): string {
+        const name = this.user.name || this.user.username || this.user.email.split("@")[0];
+        const items = MENU.map(
+            (item) => `
+                <button
+                    type="button"
+                    class="tbg-wall-item"
+                    ${item.view ? "" : `id="tbg-dashboard-signout"`}
+                    aria-describedby="tbg-menu-hint"
+                >${item.name}</button>
+            `
+        );
+        return `
+            <div class="tbg-wall-column tbg-wall-column--low tbg-wall-column--menu">
+                <h1 class="tbg-wall-note">${greeting()}, ${escapeHtml(name)}</h1>
+                <nav class="tbg-wall-menu" aria-label="Main menu">${items.join("")}</nav>
+                <p class="tbg-wall-note tbg-wall-hint" id="tbg-menu-hint"></p>
             </div>
         `;
+    }
 
-        this.container.appendChild(screen);
-        this.rootEl = screen;
+    private bindMenu(root: HTMLElement): void {
+        const items = [...root.querySelectorAll<HTMLButtonElement>(".tbg-wall-item")];
+        const hint = root.querySelector<HTMLElement>("#tbg-menu-hint");
 
-        this.roomActionsPanel.bindEvents(screen);
-        this.matchHistoryPanel.bindAndLoad(screen);
-
-        const signOutBtn = screen.querySelector<HTMLButtonElement>(
-            "#tbg-dashboard-signout"
-        );
-        signOutBtn?.addEventListener("click", async () => {
-            signOutBtn.disabled = true;
-            signOutBtn.textContent = "Signing out...";
-            try {
-                await auth.signOut();
-            } finally {
-                this.onSignOut();
-            }
+        // Pointing at an item or moving to it turns the ball to that item's panel.
+        const choose = (index: number) => {
+            this.choice = index;
+            markChosen(items, index);
+            if (hint) hint.textContent = MENU[index].hint;
+            background.set({ choice: index });
+        };
+        items.forEach((item, index) => {
+            // Moving the focus too keeps one item chosen, whichever way it was picked.
+            item.addEventListener("pointerenter", () => item.focus({ preventScroll: true }));
+            item.addEventListener("focus", () => choose(index));
+            item.addEventListener("click", () => {
+                const { view } = MENU[index];
+                if (view) this.open(view);
+                else void this.signOut(items, item);
+            });
         });
+        bindArrowKeys(root.querySelector<HTMLElement>(".tbg-wall-menu"), items);
+        choose(this.choice);
+        items[this.choice].focus({ preventScroll: true });
+    }
+
+    private async signOut(items: HTMLButtonElement[], item: HTMLButtonElement): Promise<void> {
+        if (this.isSigningOut) return;
+        this.isSigningOut = true;
+        for (const other of items) other.disabled = true;
+        item.textContent = "Signing out...";
+        try {
+            await auth.signOut();
+        } finally {
+            this.onSignOut();
+        }
     }
 }

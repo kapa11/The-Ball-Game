@@ -848,12 +848,8 @@ canvas {
 }
 
 /* The scene shows through the page, in place of the page's own background. */
-[data-scene="on"] :is(.tbg-wall, .tbg-shell-screen) {
+[data-scene="on"] .tbg-wall {
   background: none;
-}
-
-[data-scene="on"] .tbg-pitch-backdrop {
-  display: none;
 }
 
 [data-scene-drag] {
@@ -862,7 +858,8 @@ canvas {
 }
 
 /* ==========================================================================
-   Words on the Wall: sign in, create account, player setup, start-up
+   Words on the Wall: sign in, create account, player setup, start-up,
+   main menu, create and join a room, match history
    ========================================================================== */
 
 .tbg-wall {
@@ -1055,6 +1052,139 @@ canvas {
   display: none;
 }
 
+/* Menu items and match rows: the chosen one is brighter and steps to the right. */
+.tbg-wall-column--menu {
+  gap: 0;
+}
+
+.tbg-wall-menu {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: calc(0.5 * var(--u));
+  margin: calc(1.6 * var(--u)) 0 calc(1.75 * var(--u));
+}
+
+.tbg-wall-column h1.tbg-wall-note {
+  font-weight: 400;
+}
+
+.tbg-wall-column .tbg-wall-hint {
+  font-size: calc(1.2 * var(--u));
+}
+
+.tbg-wall-column button.tbg-wall-item {
+  height: calc(3.5 * var(--u));
+  color: #a9bcc6;
+  font-size: calc(2.35 * var(--u));
+  font-weight: 300;
+  text-align: left;
+  transition: color 0.45s, transform 0.6s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+.tbg-wall-column button.tbg-wall-item[data-on] {
+  color: var(--wall-text);
+  transform: translateX(14px);
+}
+
+.tbg-wall-column button.tbg-wall-item:focus-visible {
+  outline: 0;
+  text-decoration: underline 1px;
+  text-underline-offset: 0.3em;
+}
+
+.tbg-wall-matches {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: calc(0.75 * var(--u));
+  width: 100%;
+}
+
+/* A long list scrolls by itself, so the heading and Back stay where they are. */
+.tbg-wall-list {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: calc(0.125 * var(--u));
+  width: 100%;
+  max-height: max(
+    calc(6 * var(--u)),
+    min(calc(22 * var(--u)), calc(50vh + 1 * var(--u)), calc(100vh - 14 * var(--u)))
+  );
+  padding-right: 14px;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--wall-rule) transparent;
+  pointer-events: auto;
+}
+
+.tbg-wall-column button.tbg-wall-match {
+  display: grid;
+  grid-template-columns: calc(7.2 * var(--u)) calc(4.9 * var(--u)) calc(4.9 * var(--u)) minmax(0, 1fr);
+  flex: none;
+  align-items: center;
+  width: 100%;
+  height: calc(2.9 * var(--u));
+  font-size: calc(1.35 * var(--u));
+  font-weight: 400;
+}
+
+.tbg-wall-against {
+  overflow: hidden;
+  color: var(--wall-soft);
+  font-size: calc(1.1 * var(--u));
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tbg-wall-match[data-on] .tbg-wall-against {
+  color: inherit;
+}
+
+.tbg-wall-matches button.tbg-wall-quiet {
+  flex: none;
+  margin-top: 0;
+}
+
+.tbg-wall-sizes {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: calc(1.875 * var(--u));
+  border: 0;
+}
+
+.tbg-wall-sizes legend {
+  font-size: calc(1.1 * var(--u));
+  color: var(--wall-soft);
+}
+
+.tbg-wall-column button.tbg-wall-pick {
+  height: calc(3 * var(--u));
+  border-bottom: 1px solid transparent;
+  color: #a9bcc6;
+  font-size: calc(1.4 * var(--u));
+  transition: color 0.45s;
+}
+
+.tbg-wall-column button.tbg-wall-pick[aria-pressed="true"] {
+  border-bottom-color: var(--wall-text);
+  color: var(--wall-text);
+}
+
+.tbg-wall-row {
+  display: flex;
+  align-items: center;
+  gap: calc(2.25 * var(--u));
+  margin-top: calc(0.5 * var(--u));
+}
+
+.tbg-wall-row button:is(.tbg-wall-main, .tbg-wall-quiet) {
+  margin-top: 0;
+}
+
 @media (max-width: 700px), (max-height: 600px) {
   .tbg-wall {
     --u: 0.9rem;
@@ -1075,6 +1205,21 @@ canvas {
 
   .tbg-wall-field {
     width: 100%;
+  }
+
+  .tbg-wall-column button.tbg-wall-match {
+    grid-template-columns: calc(7 * var(--u)) calc(4.4 * var(--u)) minmax(0, 1fr);
+    height: auto;
+    padding-block: calc(0.6 * var(--u));
+    row-gap: calc(0.25 * var(--u));
+  }
+
+  .tbg-wall-against {
+    grid-column: 1 / -1;
+  }
+
+  .tbg-wall-against:empty {
+    display: none;
   }
 
   .tbg-wall-pair {

@@ -19,6 +19,7 @@ import {
     type MatchResultsFallback,
 } from "./matches/MatchResultsUI";
 import { SocketClient } from "./network/SocketClient";
+import type { HistoryPlace } from "./matches/MatchHistoryPanel";
 import type { RoomSessionState } from "./rooms/roomTypes";
 import { background } from "./scene/background";
 
@@ -311,7 +312,8 @@ function showProfileSetup(context: ProfileSetupContext): void {
     background.show("signup", appContainer);
 }
 
-function showDashboard(user: AuthenticatedUser): void {
+/** The main menu, or match history when the player is coming back from a match's details. */
+function showDashboard(user: AuthenticatedUser, history?: HistoryPlace): void {
     appContainer.innerHTML = "";
 
     // Establish the persistent authenticated Socket.IO connection upon entering Dashboard.
@@ -344,10 +346,10 @@ function showDashboard(user: AuthenticatedUser): void {
             dashboardUI.destroy();
             showRoomLobby(user, roomState);
         },
-        onSelectMatch: (matchId) => {
+        onSelectMatch: (place) => {
             cleanupDashboardListeners();
             dashboardUI.destroy();
-            showMatchDetail(user, matchId);
+            showMatchDetail(user, place);
         },
         onSignOut: () => {
             cleanupDashboardListeners();
@@ -377,8 +379,7 @@ function showDashboard(user: AuthenticatedUser): void {
         void startGame(user, room, matchId);
     });
 
-    dashboardUI.mount();
-    background.show("home", appContainer);
+    dashboardUI.mount(history);
 }
 
 function showRoomLobby(
@@ -437,14 +438,14 @@ function showMatchResults(
     resultsUI.mount();
 }
 
-function showMatchDetail(user: AuthenticatedUser, matchId: string): void {
+function showMatchDetail(user: AuthenticatedUser, place: HistoryPlace): void {
     background.hide();
     appContainer.innerHTML = "";
 
-    const detailUI = new MatchDetailUI(appContainer, user, matchId, {
+    const detailUI = new MatchDetailUI(appContainer, user, place.matchId, {
         onBack: () => {
             detailUI.destroy();
-            showDashboard(user);
+            showDashboard(user, place);
         },
         onSignOut: () => {
             detailUI.destroy();

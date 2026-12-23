@@ -1,4 +1,4 @@
-import { BallScene, type BallView } from "./BallScene";
+import { BallScene, type BallScreen, type BallView } from "./BallScene";
 
 /*
   One canvas and one ball for every page. Screens are torn down and rebuilt as the
@@ -11,7 +11,7 @@ import { BallScene, type BallView } from "./BallScene";
 
 // Dragging spins the ball, except when it starts on something the player can use or read.
 const NOT_THE_BALL =
-    "a, button, input, select, textarea, label, form, header, section, article, footer";
+    "a, button, input, select, textarea, label, .tbg-wall-list";
 
 class Background {
     private canvas: HTMLCanvasElement | null = null;
@@ -20,11 +20,16 @@ class Background {
     private dragging: number | null = null;
 
     /** Shows the scene behind a screen. `root` is where that screen's fields are. */
-    public show(view: BallView, root: HTMLElement): void {
+    public show(view: BallView, root: HTMLElement, more: Partial<BallScreen> = {}): void {
         this.start();
         this.showing = true;
-        this.scene?.show({ view, typed: countTyped(root) });
+        this.scene?.show({ ...more, view, typed: countTyped(root) });
         this.update();
+    }
+
+    /** Changes what the ball is doing on the screen that is showing. */
+    public set(change: Partial<BallScreen>): void {
+        if (this.showing) this.scene?.show(change);
     }
 
     /** Stops drawing and hides the scene, for screens with their own background. */
@@ -119,7 +124,9 @@ function wordsEnd(width: number): number {
 
 function countTyped(root: HTMLElement): number {
     let letters = 0;
-    for (const field of root.querySelectorAll("input")) letters += field.value.length;
+    for (const field of root.querySelectorAll<HTMLInputElement>("input:not([type=hidden])")) {
+        letters += field.value.length;
+    }
     return letters;
 }
 
