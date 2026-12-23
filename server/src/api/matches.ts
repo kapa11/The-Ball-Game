@@ -4,7 +4,8 @@ import {
     AuthConfigurationError,
     AuthServiceUnavailableError,
     type AuthenticatedUser,
-} from "../auth/neonAuth.ts";
+    type SessionCredentialsInput,
+} from "../auth/authCore.ts";
 import type { MatchReadStore } from "../db/matchReadRepository.ts";
 import { isTransientNetworkOrDnsError } from "../net/dnsResilience.ts";
 import {
@@ -24,7 +25,7 @@ const STRICT_NON_NEGATIVE_INT_REGEX = /^\d+$/;
 export interface MatchesHandlerDeps {
     store: MatchReadStore;
     validateToken: (
-        token: string,
+        token: string | SessionCredentialsInput,
         origin: string
     ) => Promise<AuthenticatedUser | null>;
 }
@@ -117,13 +118,14 @@ export function createMatchesRequestHandler(deps: MatchesHandlerDeps) {
 
         try {
             const token = getBearerToken(req);
-            if (!token) {
+            const cookieHeader = req.headers.cookie;
+            if (!token && !cookieHeader) {
                 sendJson(res, 401, { error: "Unauthorized" });
                 return;
             }
 
             const authenticatedUser = await deps.validateToken(
-                token,
+                token ?? { cookieHeader },
                 req.headers.origin ?? ""
             );
             if (!authenticatedUser) {

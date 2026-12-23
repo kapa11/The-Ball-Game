@@ -31,6 +31,7 @@ export class SocketClient {
         }
 
         const socket = io(SERVER_URL, {
+            withCredentials: true,
             auth: (cb) => {
                 void getSessionToken()
                     .then((token) => cb({ token }))
@@ -144,14 +145,33 @@ export class SocketClient {
         }
     }
 
-    public sendInput(input: PlayerInput): void {
+    public sendInput(
+        input: PlayerInput,
+        seq?: number,
+        options?: { isHeartbeat?: boolean }
+    ): boolean {
         if (!this.socket?.connected) {
-            return;
+            return false;
         }
+
+        // Skip redundant heartbeats if the underlying WebSocket send buffer
+        // already has queued backpressure to avoid FIFO packet pileups.
+        if (options?.isHeartbeat) {
+            const engine = this.socket.io.engine as
+                | { transport?: { ws?: { bufferedAmount?: number } } }
+                | undefined;
+            const bufferedAmount = engine?.transport?.ws?.bufferedAmount ?? 0;
+            if (bufferedAmount > 4096) {
+                return false;
+            }
+        }
+
         this.socket.emit("message", {
             type: "input",
+            ...(seq !== undefined ? { seq } : {}),
             ...input,
         });
+        return true;
     }
 
     public onRoomState(listener: (room: RoomStatePayload) => void): () => void {

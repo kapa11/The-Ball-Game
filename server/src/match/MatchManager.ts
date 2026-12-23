@@ -60,6 +60,8 @@ interface ActiveMatch {
     game: Game;
     inputs: PlayerInputs;
     lastRawKickState: Map<string, boolean>;
+    lastInputAtMs: Map<string, number>;
+    lastInputSeq: Map<string, number>;
     participants: Map<string, MatchParticipant>;
     createdAt: Date;
     startedAt: Date | null;
@@ -104,6 +106,7 @@ export interface MatchManagerOptions {
     goalPauseDurationSeconds?: number;
     tickRate?: number;
     broadcastIntervalMs?: number;
+    staleInputTimeoutMs?: number;
     autoTick?: boolean;
     now?: () => number;
     hooks?: MatchLifecycleHooks;
@@ -113,6 +116,7 @@ const DEFAULT_MIN_PLAYERS_TO_START = 2;
 const DEFAULT_MAX_PLAYERS_PER_TEAM = 5;
 const DEFAULT_TICK_RATE = 60;
 const DEFAULT_BROADCAST_INTERVAL_MS = 50;
+const DEFAULT_STALE_INPUT_TIMEOUT_MS = 750;
 
 function createNeutralInput(): PlayerInput {
     return {
@@ -136,6 +140,7 @@ export class MatchManager {
     private readonly goalPauseDurationSeconds: number;
     private readonly tickRate: number;
     private readonly broadcastIntervalMs: number;
+    private readonly staleInputTimeoutMs: number;
     private readonly autoTick: boolean;
     private readonly now: () => number;
     private readonly useWallClock: boolean;
@@ -154,6 +159,8 @@ export class MatchManager {
         this.tickRate = options.tickRate ?? DEFAULT_TICK_RATE;
         this.broadcastIntervalMs =
             options.broadcastIntervalMs ?? DEFAULT_BROADCAST_INTERVAL_MS;
+        this.staleInputTimeoutMs =
+            options.staleInputTimeoutMs ?? DEFAULT_STALE_INPUT_TIMEOUT_MS;
         this.autoTick = options.autoTick ?? true;
         this.now = options.now ?? Date.now;
         this.useWallClock = options.now !== undefined || this.autoTick;
@@ -179,6 +186,8 @@ export class MatchManager {
             }),
             inputs: new Map<string, PlayerInput>(),
             lastRawKickState: new Map<string, boolean>(),
+            lastInputAtMs: new Map<string, number>(),
+            lastInputSeq: new Map<string, number>(),
             participants: new Map<string, MatchParticipant>(),
             createdAt: new Date(this.now()),
             startedAt: null,
@@ -317,9 +326,13 @@ export class MatchManager {
                 match.game.addPlayer(player.playerId, existingParticipant.team);
             }
 
-            if (!match.inputs.has(player.playerId)) {
-                match.inputs.set(player.playerId, createNeutralInput());
-            }
+            // Reset per-player input tracking so a reconnecting or takeover client
+            // starting from seq = 1 is never rejected and stale kick/movement state
+            // from the previous socket cannot carry over.
+            match.lastInputSeq.delete(player.playerId);
+            match.lastInputAtMs.delete(player.playerId);
+            match.lastRawKickState.delete(player.playerId);
+            match.inputs.set(player.playerId, createNeutralInput());
 
             this.playerToMatchId.set(player.playerId, matchId);
 
@@ -390,6 +403,8 @@ export class MatchManager {
         match.game.removePlayer(playerId);
         match.inputs.delete(playerId);
         match.lastRawKickState.delete(playerId);
+        match.lastInputAtMs.delete(playerId);
+        match.lastInputSeq.delete(playerId);
 
         const summaryAfterLeave = this.toSummary(match);
         if (participant) {
@@ -440,6 +455,8 @@ export class MatchManager {
         match.game.resetForKickoff();
 
         match.lastRawKickState.clear();
+        match.lastInputAtMs.clear();
+        match.lastInputSeq.clear();
         for (const participant of match.participants.values()) {
             if (participant.connected) {
                 match.inputs.set(participant.playerId, createNeutralInput());
@@ -456,7 +473,11 @@ export class MatchManager {
         return summary;
     }
 
-    public updatePlayerInput(playerId: string, input: PlayerInput): boolean {
+    public updatePlayerInput(
+        playerId: string,
+        input: PlayerInput,
+        seq?: number
+    ): boolean {
         const matchId = this.playerToMatchId.get(playerId);
         if (!matchId) {
             return false;
@@ -471,6 +492,25 @@ export class MatchManager {
         if (!participant || !participant.connected) {
             return false;
         }
+
+        if (seq !== undefined) {
+            if (
+                typeof seq !== "number" ||
+                !Number.isSafeInteger(seq) ||
+                seq <= 0
+            ) {
+                return false;
+            }
+
+            const prevSeq = match.lastInputSeq.get(playerId);
+            if (prevSeq !== undefined && seq <= prevSeq) {
+                return false;
+            }
+
+            match.lastInputSeq.set(playerId, seq);
+        }
+
+        match.lastInputAtMs.set(playerId, this.now());
 
         const previousInput = match.inputs.get(playerId);
         const rawKick = input.kick === true;
@@ -498,6 +538,23 @@ export class MatchManager {
             return null;
         }
 
+        const nowMs = this.now();
+
+        // Neutralize directional inputs independently for any player whose
+        // last valid input packet is older than staleInputTimeoutMs.
+        for (const [playerId, playerInput] of match.inputs) {
+            const lastAt = match.lastInputAtMs.get(playerId);
+            if (
+                lastAt !== undefined &&
+                nowMs - lastAt >= this.staleInputTimeoutMs
+            ) {
+                playerInput.up = false;
+                playerInput.down = false;
+                playerInput.left = false;
+                playerInput.right = false;
+            }
+        }
+
         let hadKick = false;
         for (const playerInput of match.inputs.values()) {
             if (playerInput.kick) {
@@ -508,7 +565,6 @@ export class MatchManager {
 
         const prevRedScore = match.redScore;
         const prevBlueScore = match.blueScore;
-        const nowMs = this.now();
         const authoritativeElapsed =
             this.useWallClock && match.startedAt
                 ? Math.max(0, (nowMs - match.startedAt.getTime()) / 1000)
@@ -645,6 +701,8 @@ export class MatchManager {
 
         match.inputs.clear();
         match.lastRawKickState.clear();
+        match.lastInputAtMs.clear();
+        match.lastInputSeq.clear();
         this.activeMatches.delete(matchId);
     }
 

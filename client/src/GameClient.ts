@@ -12,6 +12,7 @@ import type { SimulationSnapshot } from "../../shared/game/game/SimulationSnapsh
 
 import type { SocketClient } from "./network/SocketClient";
 import { Input } from "./input/Input";
+import { InputTransmitter } from "./input/InputTransmitter";
 import { PlayerInputReader } from "./input/PlayerInputReader";
 
 import { FieldRenderer } from "./render/FieldRenderer";
@@ -45,6 +46,7 @@ export class GameClient {
 
     readonly input: Input;
     readonly playerInputReader: PlayerInputReader;
+    readonly inputTransmitter: InputTransmitter;
 
     readonly worldContainer: Container;
     readonly entitiesLayer: Container;
@@ -71,10 +73,30 @@ export class GameClient {
         this.matchId = initialMatchId ?? null;
         this.matchStatus = initialMatchId ? "PLAYING" : "WAITING";
 
+        // Set up bounded, sequenced input transmission and immediate blur/visibility flush
+        // before registering SocketClient callbacks so listeners can safely reset them.
+        this.inputTransmitter = new InputTransmitter((input, seq, options) =>
+            this.socketClient.sendInput(input, seq, options)
+        );
+        this.input = new Input({
+            onClearKeys: () => {
+                if (
+                    !this.destroyed &&
+                    this.socketClient.isConnected() &&
+                    this.matchStatus === "PLAYING"
+                ) {
+                    this.inputTransmitter.sendNeutral(performance.now());
+                }
+            },
+        });
+        this.playerInputReader = new PlayerInputReader(this.input);
+
         // Reuse the persistent authenticated Socket.IO connection.
         this.unsubscribers.push(
             this.socketClient.onDisconnect(() => {
                 this.matchStatus = "WAITING";
+                this.input.reset();
+                this.inputTransmitter.resetState();
             }),
             this.socketClient.onMessage((message: ServerMessage) => {
                 if (message.type === "welcome") {
@@ -90,6 +112,7 @@ export class GameClient {
             this.socketClient.onMatchJoined((data: MatchJoinedPayload) => {
                 this.matchId = data.matchId;
                 this.matchStatus = data.status;
+                this.inputTransmitter.resetState();
                 console.log(
                     `Joined match ${this.matchId} as ${data.team} (${data.status})`
                 );
@@ -97,6 +120,7 @@ export class GameClient {
             this.socketClient.onMatchStarted((data: MatchSummaryPayload) => {
                 this.matchId = data.matchId;
                 this.matchStatus = data.status;
+                this.inputTransmitter.resetState();
                 console.log(`Match started: ${this.matchId}`);
             }),
             this.socketClient.onMatchCompleted((data: MatchSummaryPayload) => {
@@ -133,10 +157,6 @@ export class GameClient {
                 console.log("Player left:", data.playerId);
             })
         );
-
-        // Set up input.
-        this.input = new Input();
-        this.playerInputReader = new PlayerInputReader(this.input);
 
         // Set up layered world container (stadium background -> pitch -> entities -> lighting).
         this.worldContainer = new Container();
@@ -232,11 +252,11 @@ export class GameClient {
             return;
         }
 
-        // Read keyboard input and send it to the server while the match is active.
+        // Read keyboard input and send only on state change or 100 ms heartbeat while active.
         const playerInput: PlayerInput = this.playerInputReader.read();
 
         if (this.socketClient.isConnected() && this.matchStatus === "PLAYING") {
-            this.socketClient.sendInput(playerInput);
+            this.inputTransmitter.sendIfNeeded(playerInput, performance.now());
         }
 
         // Reconcile rendered sprites against the latest authoritative server snapshot.

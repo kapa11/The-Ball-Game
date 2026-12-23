@@ -7,7 +7,7 @@ import {
     AuthConfigurationError,
     AuthServiceUnavailableError,
     validateSession,
-} from "../auth/neonAuth.ts";
+} from "../auth/betterAuth.ts";
 import {
     isTransientNetworkOrDnsError,
     withTransientDbRetry,
@@ -26,13 +26,14 @@ import {
 
 async function authenticate(req: IncomingMessage) {
     const token = getBearerToken(req);
+    const cookieHeader = req.headers.cookie;
 
-    if (!token) {
+    if (!token && !cookieHeader) {
         return null;
     }
 
     return validateSession(
-        token,
+        { token, cookieHeader },
         req.headers.origin ?? ""
     );
 }

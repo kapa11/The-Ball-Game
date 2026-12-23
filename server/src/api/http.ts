@@ -32,6 +32,8 @@ export function handleCors(
 
     if (origin) {
         res.setHeader("Access-Control-Allow-Origin", origin);
+        res.setHeader("Access-Control-Allow-Credentials", "true");
+        res.setHeader("Access-Control-Expose-Headers", "set-auth-token");
         res.setHeader("Vary", "Origin");
     }
 

@@ -26,6 +26,7 @@ async function matchesRequest<T>(path: string): Promise<T> {
 
     const response = await fetch(`${API_BASE_URL}${path}`, {
         method: "GET",
+        credentials: "include",
         headers: {
             Authorization: `Bearer ${token}`,
         },

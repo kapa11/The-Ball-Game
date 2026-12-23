@@ -16,9 +16,9 @@ import { handleProfileRequest } from "./api/profile.ts";
 import {
     assertAuthConfiguration,
     AuthServiceUnavailableError,
+    handleAuthRequest,
     validateSession,
-    warmUpJwks,
-} from "./auth/neonAuth.ts";
+} from "./auth/betterAuth.ts";
 import { db, pool } from "./db/client.ts";
 import { DrizzleMatchReadStore } from "./db/matchReadRepository.ts";
 import { players as playersTable } from "./db/schema.ts";
@@ -47,6 +47,11 @@ const httpServer = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     const pathname = url.pathname.replace(/\/+$/, "") || "/";
 
+    if (pathname === "/api/auth" || pathname.startsWith("/api/auth/")) {
+        void handleAuthRequest(req, res);
+        return;
+    }
+
     if (pathname === "/api/me") {
         void handleProfileRequest(req, res);
         return;
@@ -71,7 +76,8 @@ const io = new Server<
     SocketData
 >(httpServer, {
     cors: {
-        origin: ALLOWED_ORIGIN
+        origin: ALLOWED_ORIGIN,
+        credentials: true,
     }
 });
 
@@ -102,14 +108,15 @@ io.use(async (socket, next) => {
             socket.handshake.auth as Record<string, unknown> | undefined,
             socket.handshake.headers.authorization
         );
+        const cookieHeader = socket.handshake.headers.cookie;
 
-        if (!token) {
+        if (!token && !cookieHeader) {
             next(new Error("Authentication required"));
             return;
         }
 
         const authenticatedUser = await validateSession(
-            token,
+            { token, cookieHeader },
             socket.handshake.headers.origin ?? ""
         );
 
@@ -201,7 +208,6 @@ assertAuthConfiguration();
 
 httpServer.listen(PORT, () => {
     console.log(`HTTP and Socket.io server listening on port ${PORT}`);
-    void warmUpJwks();
 });
 
 const TICK_RATE = 60;
@@ -632,13 +638,20 @@ io.on("connection", async (socket) => {
             return;
         }
 
-        matchManager.updatePlayerInput(playerId, {
-            up: message.up === true,
-            down: message.down === true,
-            left: message.left === true,
-            right: message.right === true,
-            kick: message.kick === true,
-        });
+        const seq =
+            typeof message.seq === "number" ? message.seq : undefined;
+
+        matchManager.updatePlayerInput(
+            playerId,
+            {
+                up: message.up === true,
+                down: message.down === true,
+                left: message.left === true,
+                right: message.right === true,
+                kick: message.kick === true,
+            },
+            seq
+        );
     });
 
     socket.on("disconnect", (reason) => {

@@ -11,10 +11,9 @@
     "db:studio": "drizzle-kit studio"
   },
   "dependencies": {
-    "@neondatabase/auth": "^0.6.0-beta",
+    "better-auth": "^1.7.31",
     "dotenv": "^18.0.10",
     "drizzle-orm": "^0.45.4",
-    "jose": "^6.3.1",
     "pg": "^8.23.1",
     "socket.io": "^4.8.3"
   },

@@ -43,6 +43,7 @@ async function profileRequest<T>(
 
     const response = await fetch(`${API_BASE_URL}/api/me`, {
         method,
+        credentials: "include",
         headers: {
             Authorization: `Bearer ${token}`,
             ...(body ? { "Content-Type": "application/json" } : {}),

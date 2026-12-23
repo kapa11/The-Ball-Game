@@ -1,6 +1,11 @@
+export interface InputOptions {
+    onClearKeys?: () => void;
+}
+
 export class Input {
     private keys: Record<string, boolean> = {};
     private previousKeys: Record<string, boolean> = {};
+    private readonly onClearKeys?: () => void;
     private destroyed = false;
 
     private readonly handleKeyDown = (e: KeyboardEvent): void => {
@@ -12,16 +17,17 @@ export class Input {
     };
 
     private readonly handleBlur = (): void => {
-        this.clearKeys();
+        this.clearKeys(true);
     };
 
     private readonly handleVisibilityChange = (): void => {
         if (document.hidden) {
-            this.clearKeys();
+            this.clearKeys(true);
         }
     };
 
-    constructor() {
+    constructor(options: InputOptions = {}) {
+        this.onClearKeys = options.onClearKeys;
         window.addEventListener("keydown", this.handleKeyDown);
         window.addEventListener("keyup", this.handleKeyUp);
         window.addEventListener("blur", this.handleBlur);
@@ -36,12 +42,19 @@ export class Input {
         window.removeEventListener("keyup", this.handleKeyUp);
         window.removeEventListener("blur", this.handleBlur);
         document.removeEventListener("visibilitychange", this.handleVisibilityChange);
-        this.clearKeys();
+        this.clearKeys(false);
     }
 
-    private clearKeys(): void {
+    public reset(): void {
+        this.clearKeys(false);
+    }
+
+    private clearKeys(notify: boolean): void {
         this.keys = {};
         this.previousKeys = {};
+        if (notify) {
+            this.onClearKeys?.();
+        }
     }
 
     isDown(code: string): boolean {

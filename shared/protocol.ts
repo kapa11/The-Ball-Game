@@ -8,6 +8,7 @@ export type PlayerInput = {
 
 export type ClientMessage = {
     type: "input";
+    seq?: number;
 } & PlayerInput;
 
 export type NetworkPlayer = {

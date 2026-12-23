@@ -1,11 +1,16 @@
 import { Input } from "./Input";
 import type { PlayerInput } from "./PlayerInput";
+import { createNeutralPlayerInput } from "./InputTransmitter";
 
 export class PlayerInputReader {
     private input: Input;
 
     constructor(input: Input) {
         this.input = input;
+    }
+
+    static neutral(): PlayerInput {
+        return createNeutralPlayerInput();
     }
 
     read(): PlayerInput {
