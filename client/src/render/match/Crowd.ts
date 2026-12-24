@@ -134,7 +134,8 @@ export class Crowd {
             this.clock = 0;
             this.generation(ball);
         }
-        this.push += ((-ball.x / HX) * 0.62 - this.push) * (1 - Math.exp(-dt * 0.35));
+        // After a goal the ball lies in the net, but nobody is attacking.
+        this.push += ((playing ? -ball.x / HX : 0) * 0.62 - this.push) * (1 - Math.exp(-dt * 0.35));
         if (cheer.on && (cheer.t += dt) > CROWD.goalSeconds + CROWD.bigGoalSeconds * cheer.size) cheer.on = false;
 
         // A shot on its way in lifts the stand behind that goal, and a slow Mexican wave goes round when play is quiet.
@@ -209,8 +210,8 @@ export class Crowd {
                 this.joys[k] += (joy - this.joys[k]) * up * lively;
                 this.life[k] += (want - this.life[k]) * (want > this.life[k] ? up : down) * lively;
                 this.rise[k] += (lean * lively - this.rise[k]) * (lean > this.rise[k] ? up : down);
-                this.side[k] +=
-                    ((joy > 0.25 ? cheer.team : this.owner[k]) - this.side[k]) * turn * lively;
+                const turned = joy > 0.25 && cheer.t < CROWD.goalColour + CROWD.goalColourBack * random[(k * 13) % COUNT];
+                this.side[k] += ((turned ? cheer.team : this.owner[k]) - this.side[k]) * turn * lively;
             }
         }
         this.write();

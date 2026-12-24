@@ -60,6 +60,13 @@ export const CROWD = {
     /** A goal: how much the scorers' fans light up, and for how many seconds. */
     goalLight: 0.52,
     goalSeconds: 6.5,
+    /**
+     * Fans on the other side take the scorers' colour for this many seconds, then go back one by
+     * one over the next few. Play starts again after 4, so most are back by then. However big the
+     * goal is, only the cheering lasts longer.
+     */
+    goalColour: 2,
+    goalColourBack: 2.1,
     /** A Mexican wave: chance per second when play is quiet, and how much fans light up as it passes. */
     waveChance: 0.14,
     waveLight: 0.6,
