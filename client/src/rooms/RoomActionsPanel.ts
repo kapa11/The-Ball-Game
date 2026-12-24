@@ -62,6 +62,7 @@ export class RoomActionsPanel {
                     type="button"
                     class="tbg-page-pick"
                     data-players="${players}"
+                    data-bold="${players / 2} v ${players / 2}"
                     aria-pressed="${players === DEFAULT_MAX_PLAYERS}"
                 >${players / 2} v ${players / 2}</button>
             `
@@ -84,11 +85,10 @@ export class RoomActionsPanel {
                     })}
                     ${pageField({
                         id: "tbg-create-password",
-                        name: "password",
+                        name: "roomPassword",
                         label: "Password",
-                        type: "password",
-                        // Stops the browser filling in the player's own account password.
-                        autocomplete: "new-password",
+                        type: "secret",
+                        autocomplete: "off",
                         maxLength: 32,
                         line: "left",
                     })}
@@ -124,10 +124,10 @@ export class RoomActionsPanel {
                     })}
                     ${pageField({
                         id: "tbg-join-password",
-                        name: "password",
+                        name: "roomPassword",
                         label: "Password",
-                        type: "password",
-                        autocomplete: "new-password",
+                        type: "secret",
+                        autocomplete: "off",
                         maxLength: 32,
                         line: "right",
                     })}
@@ -183,7 +183,7 @@ export class RoomActionsPanel {
 
         const formData = new FormData(form);
         const roomName = String(formData.get("roomName") ?? "").trim();
-        const password = String(formData.get("password") ?? "").trim();
+        const password = String(formData.get("roomPassword") ?? "").trim();
         const rawMax = Number(formData.get("maxPlayers") ?? DEFAULT_MAX_PLAYERS);
 
         if (roomName.length < 3 || roomName.length > 36) {
@@ -236,7 +236,7 @@ export class RoomActionsPanel {
 
         const formData = new FormData(form);
         const roomName = String(formData.get("roomName") ?? "").trim();
-        const password = String(formData.get("password") ?? "").trim();
+        const password = String(formData.get("roomPassword") ?? "").trim();
 
         if (!roomName) {
             this.setBannerError(root, "join", "Please enter the room name.");

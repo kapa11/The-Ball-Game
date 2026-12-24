@@ -5,8 +5,9 @@ export function bindPasswordToggles(root: HTMLElement): void {
         const name = button.getAttribute("aria-label")?.replace("Show ", "") ?? "password";
         button.addEventListener("click", () => {
             if (!input) return;
-            const show = input.type === "password";
-            input.type = show ? "text" : "password";
+            const show = button.textContent === "Show";
+            if (input.matches(".tbg-page-secret")) input.toggleAttribute("data-shown", show);
+            else input.type = show ? "text" : "password";
             button.textContent = show ? "Hide" : "Show";
             button.setAttribute("aria-label", `${show ? "Hide" : "Show"} ${name}`);
         });

@@ -1,5 +1,6 @@
 import type { MatchHistoryItem, MatchHistoryResponse } from "../../../shared/protocol.ts";
 import { getMatchHistory, MatchesApiError } from "../api/matches";
+import { TEAM_NAMES } from "../rooms/roomTypes";
 import { background } from "../scene/background";
 import { bindPointing, escapeHtml, markChosen } from "../ui/list";
 
@@ -359,7 +360,7 @@ export class MatchHistoryPanel {
         const date = matchDate(item);
         const known = !Number.isNaN(date.getTime());
         const details = [
-            `You played for ${red ? "red" : "blue"}`,
+            `You played for ${TEAM_NAMES[item.playerTeam].toLowerCase()}`,
             beside && `with ${beside}`,
             against && `against ${against}`,
             known && date.toLocaleString("en-GB", { dateStyle: "long", timeStyle: "short" }),
@@ -373,7 +374,7 @@ export class MatchHistoryPanel {
                 data-line="short"
                 title="${escapeHtml(details)}"
             >
-                <span>${OUTCOME_WORDS[outcome]}</span>
+                <span data-outcome="${outcome}">${OUTCOME_WORDS[outcome]}</span>
                 <span>${own} – ${other}</span>
                 <span>${escapeHtml(against)}</span>
                 <span>${known ? shortDate(date) : "—"}</span>

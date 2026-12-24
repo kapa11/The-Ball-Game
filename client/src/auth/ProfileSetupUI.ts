@@ -8,6 +8,7 @@ import {
 import { background } from "../scene/background";
 import { frame, pageField } from "../ui/page";
 import { FieldLock } from "../ui/form";
+import { escapeHtml } from "../ui/list";
 
 export interface AuthenticatedUser {
     id: string;
@@ -71,15 +72,6 @@ export function describeError(err: unknown): string {
     return err instanceof Error && !(err instanceof TypeError) && err.message
         ? err.message
         : "The game’s server can’t be reached. Please try again.";
-}
-
-function escapeHtml(value: string): string {
-    return value
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;")
-        .replace(/'/g, "&#39;");
 }
 
 export interface ProfileSetupCallbacks {

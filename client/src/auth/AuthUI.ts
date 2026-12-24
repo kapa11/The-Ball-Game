@@ -455,7 +455,8 @@ export class AuthUI {
         });
     }
 
-    private showError(message: string): void {
+    /** Red, unless it only says what to do next. */
+    private showError(message: string, look: "wrong" | "calm" = "wrong"): void {
         if (!this.rootEl) return;
         this.clearSuccess();
         const banner = this.rootEl.querySelector<HTMLElement>("#tbg-error-banner");
@@ -463,6 +464,7 @@ export class AuthUI {
         if (!banner || !text) return;
 
         text.textContent = message;
+        banner.toggleAttribute("data-calm", look === "calm");
         banner.hidden = false;
     }
 
@@ -577,7 +579,8 @@ export class AuthUI {
                         resendBtn.hidden = false;
                     }
                     this.showError(
-                        "Verify your email before you sign in. The link is in your inbox."
+                        "Verify your email before you sign in. The link is in your inbox.",
+                        "calm"
                     );
                 } else {
                     this.showError(

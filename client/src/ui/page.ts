@@ -8,7 +8,7 @@
   left, right, short for a list row whose line stops at its near end, or level for a row
   on the right with a line of its own, marked data-level, that the ball's line leads into.
   data-on or data-lit lights that line up. Fields light up by themselves.
-  data-team makes it red or blue.
+  data-team makes it orange (the server's red team) or blue.
 
   Their styles are the .tbg-page rules in style.css.
 */
@@ -56,7 +56,8 @@ export interface PageField {
     id: string;
     name: string;
     label: string;
-    type: "text" | "email" | "password";
+    /** A secret is hidden like a password, but browsers don't take it for the player's own login. */
+    type: "text" | "email" | "password" | "secret";
     autocomplete: string;
     maxLength?: number;
     /** Already escaped for HTML. */
@@ -81,13 +82,14 @@ export function pageField(field: PageField): string {
             <input
                 id="${id}"
                 name="${name}"
-                type="${type}"
+                type="${type === "secret" ? "text" : type}"
+                ${type === "secret" ? `class="tbg-page-secret" autocapitalize="off" spellcheck="false"` : ""}
                 autocomplete="${autocomplete}"
                 ${maxLength ? `maxlength="${maxLength}"` : ""}
                 ${value ? `value="${value}"` : ""}
                 required
             />
-            ${type === "password" ? toggle : ""}
+            ${type === "password" || type === "secret" ? toggle : ""}
         </div>
     `;
 }

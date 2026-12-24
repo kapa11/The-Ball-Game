@@ -3,6 +3,27 @@
    ========================================================================== */
 
 :root {
+  /*
+    What colours mean, on every page.
+    Cyan is the usual accent: the ball's lines, the timeline. Orange and blue are the teams and
+    nothing else, and orange is always the server's RED team. Green is a win and yellow a loss.
+    Red is only for something that went wrong. What the player has picked or switched on is
+    neon green. The ball's own colours are in scene/BallScene.ts.
+  */
+  --accent: #78dcee;
+  --pick: #5dff7a;
+  --win: #5dff7a;
+  --loss: #f0cc34;
+  --wrong: #ff7088;
+  --orange: #ffab73;
+  --orange-line: #8a5130;
+  --orange-lit: #ff8f45;
+  --orange-glow: #ff6d1f;
+  --blue: #93c4ff;
+  --blue-line: #3d6187;
+  --blue-lit: #74b2ff;
+  --blue-glow: #4a94f5;
+
   --bg-void: #060907;
 
   --pitch-green: #22c55e;
@@ -183,8 +204,8 @@ body {
 }
 
 .tbg-live-team--red .tbg-live-team-dot {
-  background: #ef4444;
-  box-shadow: 0 0 8px rgba(239, 68, 68, 0.7);
+  background: var(--orange-lit);
+  box-shadow: 0 0 8px var(--orange-glow);
 }
 
 .tbg-live-team--blue .tbg-live-team-dot {
@@ -332,27 +353,27 @@ canvas {
 }
 
 .tbg-lines .tbg-lines-red {
-  stroke: #8a4543;
+  stroke: var(--orange-line);
 }
 
 .tbg-lines .tbg-lines-blue {
-  stroke: #3d6187;
+  stroke: var(--blue-line);
 }
 
 .tbg-lines .tbg-lit {
-  stroke: #78dcee;
+  stroke: var(--accent);
   stroke-width: 1.5;
-  filter: drop-shadow(0 0 5px #78dcee);
+  filter: drop-shadow(0 0 5px var(--accent));
 }
 
 .tbg-lines .tbg-lit.tbg-lines-red {
-  stroke: #ff7d78;
-  filter: drop-shadow(0 0 5px #ff5a54);
+  stroke: var(--orange-lit);
+  filter: drop-shadow(0 0 5px var(--orange-glow));
 }
 
 .tbg-lines .tbg-lit.tbg-lines-blue {
-  stroke: #74b2ff;
-  filter: drop-shadow(0 0 5px #4a94f5);
+  stroke: var(--blue-lit);
+  filter: drop-shadow(0 0 5px var(--blue-glow));
 }
 
 /* They go quickly when the page changes, and come back once the ball has moved. */
@@ -371,7 +392,7 @@ canvas {
 }
 
 .tbg-lines .tbg-lines-reach {
-  stroke: #78dcee;
+  stroke: var(--accent);
   stroke-width: 2;
 }
 
@@ -390,6 +411,8 @@ canvas {
   --dim: #afc0c9;
   --soft: #d5e2e8;
   --rule: #526873;
+  /* What could be picked, and buttons that can't be pressed yet. */
+  --off: #8b9ca6;
   /* The empty square that the ball and its halo sit in. */
   --ball: min(53vh, 34vw, 29.75rem);
   /* The room to each side of it. */
@@ -657,7 +680,7 @@ canvas {
   color: var(--soft);
 }
 
-.tbg-page button:hover:not(:disabled, [aria-disabled="true"], .tbg-page-item) {
+.tbg-page button:hover:not(:disabled, [aria-disabled="true"], [aria-pressed="true"], .tbg-page-item) {
   color: #fff;
 }
 
@@ -666,7 +689,7 @@ canvas {
 }
 
 .tbg-page button.tbg-page-main:is(:disabled, [aria-disabled="true"]) {
-  color: var(--dim);
+  color: var(--off);
 }
 
 .tbg-page button:focus-visible {
@@ -675,15 +698,56 @@ canvas {
   border-radius: 2px;
 }
 
-/* Something to choose. The chosen one is brighter. */
-.tbg-page button.tbg-page-item,
-.tbg-page button.tbg-page-pick {
+/* Something to go to. The one the ball is turned to is brighter. */
+.tbg-page button.tbg-page-item {
   color: var(--dim);
   transition: color 0.45s;
 }
 
-.tbg-page button:is(.tbg-page-item[data-on], .tbg-page-pick[aria-pressed="true"]) {
+.tbg-page button.tbg-page-item[data-on] {
   color: var(--text);
+}
+
+/* Something to pick, or to switch on. */
+.tbg-page button.tbg-page-pick {
+  color: var(--off);
+  font-weight: 400;
+}
+
+.tbg-page :is(button[aria-pressed="true"], .tbg-page-set, .tbg-page-other) {
+  color: var(--pick);
+  font-weight: 700;
+}
+
+/* As wide as its boldest words, so nothing moves when they change. */
+.tbg-page button[data-bold]::after {
+  content: attr(data-bold);
+  display: block;
+  height: 0;
+  overflow: hidden;
+  font-weight: 700;
+  visibility: hidden;
+}
+
+/* How a match ended for the player. */
+.tbg-page [data-outcome="WIN"] {
+  --ended: var(--win);
+}
+
+.tbg-page [data-outcome="LOSS"] {
+  --ended: var(--loss);
+}
+
+.tbg-page :is(h1, .tbg-page-item[data-on] > span)[data-outcome] {
+  color: var(--ended, inherit);
+}
+
+.tbg-page-item:not([data-on]) > [data-outcome]:is([data-outcome="WIN"], [data-outcome="LOSS"]) {
+  color: color-mix(in srgb, var(--ended) 55%, var(--off));
+}
+
+.tbg-page :is([role="alert"]:not([data-calm]), [data-wrong]) {
+  color: var(--wrong);
 }
 
 html:not([data-keys]) .tbg-page-item:focus-visible {
@@ -812,6 +876,11 @@ html:not([data-keys]) .tbg-page-item:focus-visible {
   font-size: 1.3rem;
 }
 
+/* Hidden like a password. */
+.tbg-page-secret:not([data-shown]) {
+  -webkit-text-security: disc;
+}
+
 /* Browsers paint saved logins as a pale box. Hold that off, so the wall stays visible. */
 .tbg-page-field input:is(:autofill, :autofill:hover, :autofill:focus) {
   -webkit-text-fill-color: var(--text);
@@ -852,11 +921,11 @@ html:not([data-keys]) .tbg-page-item:focus-visible {
 }
 
 .tbg-page-red {
-  color: #ff9a96;
+  color: var(--orange);
 }
 
 .tbg-page-blue {
-  color: #93c4ff;
+  color: var(--blue);
 }
 
 .tbg-page ul {
@@ -965,7 +1034,6 @@ html:not([data-keys]) .tbg-page-item:focus-visible {
 .tbg-page-set {
   display: block;
   font-size: 1.2rem;
-  font-weight: 500;
   line-height: 2.6rem;
 }
 
@@ -977,7 +1045,6 @@ html:not([data-keys]) .tbg-page-item:focus-visible {
   border: 0;
   border-bottom: 1px solid var(--text);
   background: none;
-  color: var(--text);
   font: inherit;
   font-size: 1.2rem;
 }
@@ -1127,8 +1194,8 @@ html:not([data-keys]) .tbg-page-item:focus-visible {
 .tbg-page-times {
   position: relative;
   height: 1.5px;
-  background: #78dcee;
-  box-shadow: 0 0 8px -1px #78dcee;
+  background: var(--accent);
+  box-shadow: 0 0 8px -1px var(--accent);
 }
 
 .tbg-page-times i {
@@ -1137,7 +1204,7 @@ html:not([data-keys]) .tbg-page-item:focus-visible {
   width: 9px;
   height: 9px;
   margin: -4.5px;
-  border: 1.5px solid #78dcee;
+  border: 1.5px solid var(--accent);
   border-radius: 50%;
   background: #06080a;
 }

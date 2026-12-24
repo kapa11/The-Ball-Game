@@ -1,5 +1,6 @@
 import "@fontsource/chakra-petch/400.css";
 import "@fontsource/chakra-petch/500.css";
+import "@fontsource/chakra-petch/700.css";
 import "./style.css";
 import { Application } from "pixi.js";
 import { GameClient } from "./GameClient";
@@ -25,7 +26,7 @@ import {
 } from "./matches/MatchResultsUI";
 import { SocketClient } from "./network/SocketClient";
 import type { HistoryPlace } from "./matches/MatchHistoryPanel";
-import type { RoomSessionState } from "./rooms/roomTypes";
+import { TEAM_NAMES, type RoomSessionState } from "./rooms/roomTypes";
 import { background } from "./scene/background";
 import { frame } from "./ui/page";
 
@@ -87,7 +88,7 @@ async function startGame(
     scoreboard.innerHTML = `
         <div class="tbg-live-team tbg-live-team--red">
             <span class="tbg-live-team-dot"></span>
-            <span class="tbg-live-team-label">RED</span>
+            <span class="tbg-live-team-label">${TEAM_NAMES.RED.toUpperCase()}</span>
             <strong class="tbg-live-score" id="tbg-live-red-score">0</strong>
         </div>
         <div class="tbg-live-clock-wrap">
@@ -503,7 +504,7 @@ function clearUrlAuthParams(): void {
 
 /** Has the font ready before the first page, so its words don't change width. A slow one isn't waited for. */
 function loadFont(): Promise<unknown> {
-    const files = [400, 500].map((weight) => document.fonts.load(`${weight} 1em "Chakra Petch"`));
+    const files = [400, 500, 700].map((weight) => document.fonts.load(`${weight} 1em "Chakra Petch"`));
     return Promise.race([
         Promise.allSettled(files),
         new Promise((resolve) => setTimeout(resolve, 1000)),

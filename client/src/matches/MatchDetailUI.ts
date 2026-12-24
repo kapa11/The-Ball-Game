@@ -5,6 +5,7 @@ import type {
 import { getMatchDetail } from "../api/matches";
 import { auth } from "../auth/auth";
 import type { AuthenticatedUser } from "../auth/AuthUI";
+import { TEAM_NAMES } from "../rooms/roomTypes";
 import { background } from "../scene/background";
 import { escapeHtml } from "../ui/list";
 import { beside } from "../ui/page";
@@ -151,10 +152,10 @@ export class MatchDetailUI {
         if (!root) return;
         const { redScore, blueScore, status, participants } = match;
         const me = participants.find((p) => p.playerId === this.user.playerId);
-        const title =
+        const outcome =
             status === "PLAYING" || status === "WAITING"
-                ? "Still being played"
-                : OUTCOME_TITLES[computeMatchOutcome(status, me?.team ?? "RED", redScore, blueScore)];
+                ? null
+                : computeMatchOutcome(status, me?.team ?? "RED", redScore, blueScore);
 
         const start = new Date(match.startedAt ?? match.createdAt);
         const end = match.endedAt ? new Date(match.endedAt) : null;
@@ -167,13 +168,13 @@ export class MatchDetailUI {
             return `
                 <div class="tbg-page-half">
                     <strong class="tbg-page-score" ${own < other ? "data-lost" : ""} ${own > 9 ? "data-long" : ""}>${own}</strong>
-                    <h2 class="tbg-page-${team.toLowerCase()}">${team === "RED" ? "Red" : "Blue"}</h2>
+                    <h2 class="tbg-page-${team.toLowerCase()}">${TEAM_NAMES[team]}</h2>
                     <ul>${players.map((p) => this.getPlayerMarkup(p)).join("")}</ul>
                 </div>
             `;
         };
         this.setWords(`
-            <h1>${title}</h1>
+            <h1 ${outcome ? `data-outcome="${outcome}"` : ""}>${outcome ? OUTCOME_TITLES[outcome] : "Still being played"}</h1>
             <p class="tbg-page-note">${showDay(start)}</p>
             <div class="tbg-page-halves">
                 ${half("RED", redScore, blueScore)}

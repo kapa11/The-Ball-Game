@@ -2,7 +2,7 @@ import type { MatchDetailResponse } from "../../../shared/protocol.ts";
 import { getMatchDetail } from "../api/matches";
 import { auth } from "../auth/auth";
 import type { AuthenticatedUser } from "../auth/AuthUI";
-import type { RoomPlayer, RoomTeam } from "../rooms/roomTypes";
+import { TEAM_NAMES, type RoomPlayer, type RoomTeam } from "../rooms/roomTypes";
 import { background } from "../scene/background";
 import { escapeHtml } from "../ui/list";
 import { frame } from "../ui/page";
@@ -102,10 +102,10 @@ export class MatchResultsUI {
             : (this.fallback.players ?? []).map((p) => ({ ...p, left: false }));
 
         const me = players.find((p) => p.playerId === this.user.playerId);
-        const title =
+        const outcome =
             me || status === "ABANDONED"
-                ? OUTCOME_TITLES[computeMatchOutcome(status, me?.team ?? "RED", redScore, blueScore)]
-                : "Full time";
+                ? computeMatchOutcome(status, me?.team ?? "RED", redScore, blueScore)
+                : null;
         const note =
             status === "ABANDONED"
                 ? this.fallback.reason === "Match initialization failed"
@@ -118,7 +118,7 @@ export class MatchResultsUI {
         const team = (name: RoomTeam, own: number, other: number) => {
             const list = players.filter((p) => p.team === name);
             return `
-                <h2 class="tbg-page-${name.toLowerCase()}">${name === "RED" ? "Red" : "Blue"}</h2>
+                <h2 class="tbg-page-${name.toLowerCase()}">${TEAM_NAMES[name]}</h2>
                 <strong class="tbg-page-score" ${own < other ? "data-lost" : ""}>${own}</strong>
                 <ul class="tbg-page-seats">${list.map((p) => this.getPlayerMarkup(p)).join("")}</ul>
             `;
@@ -126,7 +126,7 @@ export class MatchResultsUI {
         root.innerHTML = frame({
             corner: `<button type="button" class="tbg-page-quiet" id="tbg-results-signout">Sign out</button>`,
             top: `
-                <h1 class="tbg-page-title--big" tabindex="-1">${title}</h1>
+                <h1 class="tbg-page-title--big" tabindex="-1" ${outcome ? `data-outcome="${outcome}"` : ""}>${outcome ? OUTCOME_TITLES[outcome] : "Full time"}</h1>
                 ${note ? `<p class="tbg-page-note">${note}</p>` : ""}
             `,
             left: team("RED", redScore, blueScore),

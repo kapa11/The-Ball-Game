@@ -8,10 +8,11 @@ import {
 import { auth } from "../auth/auth";
 import type { AuthenticatedUser } from "../auth/AuthUI";
 import type { SocketClient } from "../network/SocketClient";
-import type {
-    RoomPlayer,
-    RoomSessionState,
-    RoomTeam,
+import {
+    TEAM_NAMES,
+    type RoomPlayer,
+    type RoomSessionState,
+    type RoomTeam,
 } from "../rooms/roomTypes";
 import type { Seat } from "../scene/BallScene";
 import { background } from "../scene/background";
@@ -19,7 +20,6 @@ import { escapeHtml } from "../ui/list";
 import { frame } from "../ui/page";
 
 const TEAMS: readonly RoomTeam[] = ["RED", "BLUE"];
-const TEAM_NAMES: Record<RoomTeam, string> = { RED: "Red", BLUE: "Blue" };
 
 type RuleName = "length" | "goals";
 
@@ -59,7 +59,7 @@ const RULE_NAMES = Object.keys(RULES) as RuleName[];
 
 /** The server's words for things that can go wrong here, and ours. */
 const LOBBY_ERRORS: Record<string, string> = {
-    "RED team is full": "The red team is full.",
+    "RED team is full": "The orange team is full.",
     "BLUE team is full": "The blue team is full.",
     "You are not in a room": "You’re no longer in this room. Leave it and join again.",
     "Room not found": "You’re no longer in this room. Leave it and join again.",
@@ -219,9 +219,9 @@ export class RoomLobbyUI {
             const { label, usual, min, max } = RULES[name];
             const picks = [...usual.map(String), "other"].map(
                 (value) => `
-                    <button type="button" class="tbg-page-pick" data-value="${value}">${
+                    <button type="button" class="tbg-page-pick" data-value="${value}" data-bold="${
                         value === "other" ? "Other" : value
-                    }</button>
+                    }">${value === "other" ? "Other" : value}</button>
                 `
             );
             return `
@@ -256,7 +256,7 @@ export class RoomLobbyUI {
             lowLeft: rule("length"),
             low: `
                 <div class="tbg-page-go">
-                    <button type="button" class="tbg-page-main" id="tbg-toggle-ready-btn"></button>
+                    <button type="button" class="tbg-page-main" id="tbg-toggle-ready-btn" data-bold="Ready up"></button>
                     <button type="button" class="tbg-page-main" id="tbg-start-match-btn">Start match</button>
                 </div>
                 <p class="tbg-page-why" id="tbg-lobby-status" role="status"></p>
@@ -299,7 +299,14 @@ export class RoomLobbyUI {
         for (const name of RULE_NAMES) this.updateRule(name);
 
         const ready = this.find("#tbg-toggle-ready-btn");
-        if (ready) ready.textContent = me?.isReady ? "Not ready" : "Ready up";
+        if (ready) {
+            const isReady = me?.isReady === true;
+            ready.textContent = isReady ? "Ready" : "Ready up";
+            ready.setAttribute("aria-pressed", String(isReady));
+            if (isReady) ready.setAttribute("aria-label", "Ready, press to cancel");
+            else ready.removeAttribute("aria-label");
+            ready.title = isReady ? "Press to cancel" : "";
+        }
         const start = this.find("#tbg-start-match-btn");
         if (start) {
             if (!isHost && start === document.activeElement) ready?.focus({ preventScroll: true });
@@ -310,6 +317,7 @@ export class RoomLobbyUI {
         const status = this.find("#tbg-lobby-status");
         const words = this.error ?? waitingFor;
         if (status && status.textContent !== words) status.textContent = words;
+        status?.toggleAttribute("data-wrong", this.error !== null);
 
         background.set({ seats: this.getSeats() });
     }

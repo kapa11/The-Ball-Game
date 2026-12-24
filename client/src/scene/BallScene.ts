@@ -86,9 +86,9 @@ const C = {
     six: [0.03, 0.034, 0.042] as Vec3,
     five: [0.058, 0.066, 0.08] as Vec3,
     // Team panels, and how far the other panels step back when teams show.
-    red: [0.52, 0.13, 0.14] as Vec3,
+    orange: [0.62, 0.25, 0.05] as Vec3,
     blue: [0.17, 0.36, 0.6] as Vec3,
-    redLine: [0.95, 0.3, 0.3] as Vec3,
+    orangeLine: [1, 0.46, 0.13] as Vec3,
     blueLine: [0.36, 0.66, 1] as Vec3,
     calm: [0.03, 0.034, 0.042] as Vec3,
     back: 0.5,
@@ -156,7 +156,7 @@ export type BallView =
 
 /** A panel in a team's colour: a seat in the lobby, or a goal. */
 export interface Seat {
-    /** 1 red, on the left. 2 blue, on the right. */
+    /** 1 orange, on the left. 2 blue, on the right. */
     team: 1 | 2;
     /** 0 dark, 1 raised, 2 highest and brightest. */
     state: 0 | 1 | 2;
@@ -172,7 +172,7 @@ export interface BallScreen {
     choice: number;
     /** Row in match history. */
     match: number;
-    /** That row's panel colour: 0 the ball's own, 1 red, 2 blue. */
+    /** That row's panel colour: 0 the ball's own, 1 orange, 2 blue. */
     team: 0 | 1 | 2;
     /** Players a side: 1, 2 or 3. */
     teamSize: number;
@@ -1038,7 +1038,7 @@ export class BallScene {
             return { q, up, far };
         }
         if (view === "score") {
-            // One panel for every goal, red on the left and blue on the right, with the winner's
+            // One panel for every goal, orange on the left and blue on the right, with the winner's
             // brighter. There is room for eight a side.
             const places = this.panels
                 .map((p) => ({ p, v: Q.rot(q, p.c) }))
@@ -1056,7 +1056,7 @@ export class BallScene {
             return { q, up, far };
         }
 
-        // Creating a room: one lifted panel for each player, red on the left and blue on the right.
+        // Creating a room: one lifted panel for each player, orange on the left and blue on the right.
         const seen = near(c)
             .slice(0, 19)
             .map((p) => ({ p, v: Q.rot(q, p.c) }))
@@ -1088,7 +1088,7 @@ export class BallScene {
         this.turn(dt, still, plan.q);
         const inverse: Quat = [-this.q[0], -this.q[1], -this.q[2], this.q[3]];
 
-        // While teams are showing, the rest of the ball steps back so red and blue are easy to tell apart.
+        // While teams are showing, the rest of the ball steps back so orange and blue are easy to tell apart.
         const shades = view === "lobby" || view === "score";
         const teams = shades || view === "create" || view === "history";
         const e = ease(3.4);
@@ -1102,11 +1102,11 @@ export class BallScene {
             let tint = teams ? V.mix(p.rest, C.calm, C.back) : p.rest;
             let line = V.mul(this.seam, teams ? 0.26 : 1);
             if (up && up[1] !== 0) {
-                tint = up[1] === 1 ? C.red : C.blue;
+                tint = up[1] === 1 ? C.orange : C.blue;
                 line = V.mul(tint, 1.5);
                 if (shades) {
                     tint = V.mul(tint, up[2]);
-                    line = V.mul(up[1] === 1 ? C.redLine : C.blueLine, 0.35 + up[2] * 0.6);
+                    line = V.mul(up[1] === 1 ? C.orangeLine : C.blueLine, 0.35 + up[2] * 0.6);
                 }
             } else if (up) {
                 tint = V.mul(this.seam, view === "loose" ? 0.5 : 0.66);
