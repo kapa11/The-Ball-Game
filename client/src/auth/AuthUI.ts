@@ -21,8 +21,8 @@ import {
     type ProfileSetupContext,
 } from "./ProfileSetupUI";
 import { beside, frame, pageField } from "../ui/page";
-import { bindPasswordToggles, FieldLock } from "../ui/wallForm";
-import { escapeHtml } from "../ui/wallList";
+import { bindPasswordToggles, FieldLock } from "../ui/form";
+import { escapeHtml } from "../ui/list";
 
 export type { AuthenticatedUser, ProfileSetupContext };
 

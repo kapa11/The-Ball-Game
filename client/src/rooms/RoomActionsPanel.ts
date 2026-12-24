@@ -4,10 +4,37 @@ import type {
     MaxPlayersOption,
 } from "./roomTypes";
 import { background } from "../scene/background";
-import { bindPasswordToggles, errorMarkup, fieldMarkup, FieldLock } from "../ui/wallForm";
+import { bindPasswordToggles, FieldLock } from "../ui/form";
+import { beside, pageField } from "../ui/page";
 
 const ALLOWED_MAX_PLAYERS: readonly MaxPlayersOption[] = [2, 4, 6];
 const DEFAULT_MAX_PLAYERS: MaxPlayersOption = 4;
+
+/** Our words for what the server says when it can't open a room. */
+const ROOM_ERRORS: Record<string, string> = {
+    "A room with that name already exists": "A room with that name already exists. Try another name.",
+    "Room not found": "Wrong room name or password.",
+    "Incorrect room password": "Wrong room name or password.",
+    "Room is full": "That room is full.",
+    "Match has already started in this room": "The match in that room has already started.",
+};
+
+function describeRoomError(err: unknown, fallback: string): string {
+    if (!(err instanceof Error) || !err.message) return fallback;
+    return ROOM_ERRORS[err.message] ?? err.message;
+}
+
+const BACK = `
+    <div class="tbg-page-leave">
+        <button type="button" class="tbg-page-quiet" data-back>Back</button>
+    </div>
+`;
+
+function errorMarkup(form: "create" | "join"): string {
+    return `
+        <p id="tbg-${form}-error" role="alert" hidden><span id="tbg-${form}-error-text"></span></p>
+    `;
+}
 
 export class RoomActionsPanel {
     private readonly onCreateRoom: (input: CreateRoomInput) => Promise<void>;
@@ -33,71 +60,81 @@ export class RoomActionsPanel {
             (players) => `
                 <button
                     type="button"
-                    class="tbg-wall-pick"
+                    class="tbg-page-pick"
                     data-players="${players}"
                     aria-pressed="${players === DEFAULT_MAX_PLAYERS}"
                 >${players / 2} v ${players / 2}</button>
             `
         );
         return `
-            <form class="tbg-wall-column" id="tbg-create-room-form" novalidate>
-                <h1 class="tbg-wall-title">Create a room</h1>
-                ${fieldMarkup({
-                    id: "tbg-room-name",
-                    name: "roomName",
-                    label: "Room name",
-                    type: "text",
-                    autocomplete: "off",
-                    maxLength: 36,
-                })}
-                ${fieldMarkup({
-                    id: "tbg-create-password",
-                    name: "password",
-                    label: "Password",
-                    type: "password",
-                    // Stops the browser filling in the player's own account password.
-                    autocomplete: "new-password",
-                    maxLength: 32,
-                })}
-                <fieldset class="tbg-wall-sizes">
-                    <legend>Team size</legend>
-                    <input type="hidden" id="tbg-max-players" name="maxPlayers" value="${DEFAULT_MAX_PLAYERS}" />
-                    ${sizes.join("")}
-                </fieldset>
-                ${errorMarkup("tbg-create-error", "tbg-create-error-text")}
-                <div class="tbg-wall-row">
-                    <button type="submit" class="tbg-wall-main" id="tbg-create-submit-btn">Create room</button>
-                    <button type="button" class="tbg-wall-quiet" data-back>Back</button>
-                </div>
+            <form class="tbg-page-form" id="tbg-create-room-form" novalidate>
+                ${BACK}
+                ${beside(
+                    "right",
+                    `
+                    <h1>Create a room</h1>
+                    ${pageField({
+                        id: "tbg-room-name",
+                        name: "roomName",
+                        label: "Room name",
+                        type: "text",
+                        autocomplete: "off",
+                        maxLength: 36,
+                        line: "left",
+                    })}
+                    ${pageField({
+                        id: "tbg-create-password",
+                        name: "password",
+                        label: "Password",
+                        type: "password",
+                        // Stops the browser filling in the player's own account password.
+                        autocomplete: "new-password",
+                        maxLength: 32,
+                        line: "left",
+                    })}
+                    <div class="tbg-page-size" role="group" aria-label="Team size" data-line="left" data-lit>
+                        <span>Team size</span>
+                        <input type="hidden" id="tbg-max-players" name="maxPlayers" value="${DEFAULT_MAX_PLAYERS}" />
+                        <div class="tbg-page-options">${sizes.join("")}</div>
+                    </div>
+                    ${errorMarkup("create")}
+                    <button type="submit" class="tbg-page-main" id="tbg-create-submit-btn">Create room</button>
+                    `
+                )}
             </form>
         `;
     }
 
     public getJoinMarkup(): string {
         return `
-            <form class="tbg-wall-column tbg-wall-column--low" id="tbg-join-room-form" novalidate>
-                <h1 class="tbg-wall-title">Join a room</h1>
-                ${fieldMarkup({
-                    id: "tbg-join-name",
-                    name: "roomName",
-                    label: "Room name",
-                    type: "text",
-                    autocomplete: "off",
-                    maxLength: 36,
-                })}
-                ${fieldMarkup({
-                    id: "tbg-join-password",
-                    name: "password",
-                    label: "Password",
-                    type: "password",
-                    autocomplete: "new-password",
-                    maxLength: 32,
-                })}
-                ${errorMarkup("tbg-join-error", "tbg-join-error-text")}
-                <div class="tbg-wall-row">
-                    <button type="submit" class="tbg-wall-main" id="tbg-join-submit-btn">Join room</button>
-                    <button type="button" class="tbg-wall-quiet" data-back>Back</button>
-                </div>
+            <form class="tbg-page-form" id="tbg-join-room-form" novalidate>
+                ${BACK}
+                ${beside(
+                    "left",
+                    `
+                    <h1>Join a room</h1>
+                    ${pageField({
+                        id: "tbg-join-name",
+                        name: "roomName",
+                        label: "Room name",
+                        type: "text",
+                        autocomplete: "off",
+                        maxLength: 36,
+                        line: "right",
+                    })}
+                    ${pageField({
+                        id: "tbg-join-password",
+                        name: "password",
+                        label: "Password",
+                        type: "password",
+                        autocomplete: "new-password",
+                        maxLength: 32,
+                        line: "right",
+                    })}
+                    ${errorMarkup("join")}
+                    <button type="submit" class="tbg-page-main" id="tbg-join-submit-btn">Join room</button>
+                    `
+                )}
             </form>
         `;
     }
@@ -184,7 +221,7 @@ export class RoomActionsPanel {
             this.setBannerError(
                 root,
                 "create",
-                err instanceof Error ? err.message : "Unable to create room."
+                describeRoomError(err, "The room couldn’t be created. Please try again.")
             );
             this.setSubmitting(root, "create", false);
         }
@@ -225,7 +262,7 @@ export class RoomActionsPanel {
             this.setBannerError(
                 root,
                 "join",
-                err instanceof Error ? err.message : "Unable to join room."
+                describeRoomError(err, "The room couldn’t be joined. Please try again.")
             );
             this.setSubmitting(root, "join", false);
         }

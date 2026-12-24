@@ -4,7 +4,8 @@ import { MatchHistoryPanel, type HistoryPlace } from "../matches/MatchHistoryPan
 import { RoomActionsPanel } from "../rooms/RoomActionsPanel";
 import type { CreateRoomInput, JoinRoomInput } from "../rooms/roomTypes";
 import { background } from "../scene/background";
-import { bindArrowKeys, bindPointing, escapeHtml, markChosen } from "../ui/wallList";
+import { bindPointing, escapeHtml, markChosen, showFocus } from "../ui/list";
+import { frame } from "../ui/page";
 
 type DashboardView = "home" | "create" | "join" | "history";
 
@@ -58,7 +59,8 @@ export class DashboardUI {
         );
         this.matchHistoryPanel = new MatchHistoryPanel(
             user.playerId,
-            callbacks.onSelectMatch
+            callbacks.onSelectMatch,
+            () => this.open("create")
         );
     }
 
@@ -70,10 +72,8 @@ export class DashboardUI {
     /** Opens on the menu, or back in match history where the player left it. */
     public mount(history?: HistoryPlace): void {
         const screen = document.createElement("main");
-        screen.className = "tbg-wall";
-        screen.addEventListener("keydown", (event) => {
-            if (event.key === "Escape" && !event.isComposing && this.view !== "home") this.goBack();
-        });
+        // On the document, so keys also work after a click on the wall.
+        document.addEventListener("keydown", this.onKeyDown);
         this.container.appendChild(screen);
         this.rootEl = screen;
 
@@ -86,11 +86,49 @@ export class DashboardUI {
     }
 
     public destroy(): void {
+        document.removeEventListener("keydown", this.onKeyDown);
         this.matchHistoryPanel.destroy();
         if (this.rootEl) {
             this.rootEl.remove();
             this.rootEl = null;
         }
+    }
+
+    private readonly onKeyDown = (event: KeyboardEvent): void => {
+        if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+        if (event.key === "Escape") {
+            if (this.view !== "home") this.goBack();
+            return;
+        }
+        if (event.key === "Tab") showFocus(true);
+        if (this.view !== "home" && this.view !== "history") return;
+        if (!["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
+        if (this.view === "home") {
+            this.moveInMenu(event.key);
+        } else {
+            if (event.key === "ArrowLeft" || event.key === "ArrowRight") return;
+            this.matchHistoryPanel.move(event.key === "ArrowDown" ? 1 : -1);
+        }
+        showFocus(true);
+        event.preventDefault();
+    };
+
+    /** The menu is two by two beside the ball, and one column on narrow screens. */
+    private moveInMenu(key: string): void {
+        const { choice } = this;
+        const items = this.rootEl?.querySelectorAll<HTMLElement>(".tbg-page-item");
+        const narrow = window.matchMedia("(max-width: 45rem)").matches;
+        const forward = key === "ArrowDown" || key === "ArrowRight";
+        const beside: Record<string, number> = {
+            ArrowDown: choice | 2,
+            ArrowUp: choice & 1,
+            ArrowLeft: choice & 2,
+            ArrowRight: choice | 1,
+        };
+        const next = narrow ? (choice + (forward ? 1 : 3)) % 4 : beside[key];
+        items?.forEach((item) => {
+            if (item.dataset.item === String(next)) item.focus({ preventScroll: true });
+        });
     }
 
     private goBack(): void {
@@ -104,6 +142,8 @@ export class DashboardUI {
         if (!root) return;
         this.matchHistoryPanel.unbind();
         this.view = view;
+        showFocus(false);
+        root.className = `tbg-page tbg-page--${view}`;
 
         if (view === "home") {
             root.innerHTML = this.getMenuMarkup();
@@ -114,7 +154,6 @@ export class DashboardUI {
 
         if (view === "history") {
             root.innerHTML = this.matchHistoryPanel.getMarkup();
-            background.show("history", root);
             this.matchHistoryPanel.bindAndLoad(root, history);
         } else {
             root.innerHTML =
@@ -130,25 +169,28 @@ export class DashboardUI {
 
     private getMenuMarkup(): string {
         const name = this.user.name || this.user.username || this.user.email.split("@")[0];
-        const items = MENU.map(
-            (item) => `
-                <button
-                    type="button"
-                    class="tbg-wall-item"
-                    ${item.view ? "" : `id="tbg-dashboard-signout"`}
-                >${item.name}</button>
-            `
-        );
-        return `
-            <div class="tbg-wall-column tbg-wall-column--low tbg-wall-column--menu">
-                <h1 class="tbg-wall-note">${greeting()}, ${escapeHtml(name)}</h1>
-                <nav class="tbg-wall-menu" aria-label="Main menu">${items.join("")}</nav>
-            </div>
+        const item = (index: number, side: "left" | "right") => `
+            <button
+                type="button"
+                class="tbg-page-item"
+                data-item="${index}"
+                style="--item: ${index}"
+                data-line="${side}"
+                data-dim
+                ${MENU[index].view ? "" : `id="tbg-dashboard-signout"`}
+            >${MENU[index].name}</button>
         `;
+        return frame({
+            top: `<h1 class="tbg-page-note">${greeting()}, ${escapeHtml(name)}</h1>`,
+            left: item(0, "left") + item(2, "left"),
+            right: item(1, "right") + item(3, "right"),
+        });
     }
 
     private bindMenu(root: HTMLElement): void {
-        const items = [...root.querySelectorAll<HTMLButtonElement>(".tbg-wall-item")];
+        const items = [
+            ...root.querySelectorAll<HTMLButtonElement>(".tbg-page-item"),
+        ].sort((a, b) => Number(a.dataset.item) - Number(b.dataset.item));
 
         // Pointing at an item or moving to it turns the ball to that item's panel.
         const choose = (index: number) => {
@@ -165,7 +207,6 @@ export class DashboardUI {
             });
         });
         bindPointing(items);
-        bindArrowKeys(root.querySelector<HTMLElement>(".tbg-wall-menu"), items);
         choose(this.choice);
         items[this.choice].focus({ preventScroll: true });
     }

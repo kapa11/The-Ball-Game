@@ -123,6 +123,15 @@ const glv = (a: Vec3): string => `vec3(${a.map((v) => v.toFixed(3)).join(",")})`
 const HALF_HEIGHT = 4.5;
 /** Where the camera sits, with the ball's centre at 0. */
 const EYE: Vec3 = [0, 0.5, 6.2];
+/** On the main menu the chosen panel turns to its item: two on the left, two on the right. */
+const TOWARDS_ITEM = [
+    V.norm([-0.75, 0.38, 0.75]),
+    V.norm([0.75, 0.38, 0.75]),
+    V.norm([-0.75, -0.3, 0.75]),
+    V.norm([0.75, -0.3, 0.75]),
+];
+/** In match history it turns to the list on the right. */
+const TOWARDS_LIST = V.norm([0.45, 0.05, 1]);
 /** How many areas of words the wall can dim behind. The shader has the same number. */
 const MAX_WORDS = 8;
 /** How briskly the ball moves to its place on a new page. At 6.5 it takes about a second. */
@@ -167,8 +176,6 @@ export interface BallPlace {
     r: number;
     /** Areas of words, which the wall dims behind: centre x and y, half the width and half the height. */
     words: Words[];
-    /** 1 dims the ball too, for pages that put words on top of it. */
-    dim: number;
 }
 
 export type Words = [number, number, number, number];
@@ -375,7 +382,7 @@ const SKIN_VERTEX = `attribute float edge; varying float ed; attribute vec3 pos;
 vec3 rot(vec4 q,vec3 v){ vec3 t=2.*cross(q.xyz,v); return v+q.w*t+cross(q.xyz,t); }
 void main(){ ed=edge; w=rot(turn,pos-c)+at; n=rot(turn,nor); gl_Position=vp*vec4(w,1.); }`;
 const SKIN_FRAGMENT = `${HAZE}
-varying float ed; uniform vec3 line; uniform float gloss; varying vec3 n; varying vec3 w; uniform vec3 eye; uniform vec3 tint; uniform float lit; uniform vec3 lamp; uniform vec2 res; uniform float dim;
+varying float ed; uniform vec3 line; uniform float gloss; varying vec3 n; varying vec3 w; uniform vec3 eye; uniform vec3 tint; uniform float lit; uniform vec3 lamp; uniform vec2 res;
 void main(){ vec3 N=normalize(n), E=normalize(eye-w); vec3 L=normalize(vec3(-.55,.8,.55));
   float k=max(0.,dot(N,L)*.62+.38); k*=k; float sky=.5+.5*N.y; float f=pow(1.-max(0.,dot(N,E)),3.);
   vec3 toL=lamp-w; float p=max(0.,dot(N,normalize(toL))*.7+.3)/(1.+dot(toL,toL)*.55);
@@ -386,7 +393,7 @@ void main(){ vec3 N=normalize(n), E=normalize(eye-w); vec3 L=normalize(vec3(-.55
   float bar=ed>1.5?.16:smoothstep(.785,.805,ed)*(1.-smoothstep(.835,.855,ed)), halo=ed>1.5?0.:.13*smoothstep(.45,.80,ed)*(1.-smoothstep(.84,1.,ed)); c=mix(c,line,bar)+line*halo;
   vec2 uv=gl_FragCoord.xy/res*2.-1.; float far=1.-exp(-max(0.,eye.z-w.z-5.6)*.26);
   c=mix(c,haze(uv),clamp(far,0.,.86));
-  gl_FragColor=vec4(c*mix(1.,.27,dim)+grain(gl_FragCoord.xy),1.); }`;
+  gl_FragColor=vec4(c+grain(gl_FragCoord.xy),1.); }`;
 
 const DUST_VERTEX = `attribute vec3 pos; uniform mat4 vp; uniform float size; varying float a; void main(){ gl_Position=vp*vec4(pos,1.); gl_PointSize=size/gl_Position.w; a=.30/(1.+abs(gl_Position.w-6.)*.4); }`;
 const DUST_FRAGMENT = `varying float a; void main(){ float d=length(gl_PointCoord-.5)*2.; gl_FragColor=vec4(${glv(C.dust)},a*smoothstep(1.,.0,d)); }`;
@@ -451,7 +458,7 @@ export class BallScene {
 
     // The page. The ball eases from where it is to where the page wants it.
     private goal: BallPlace = {
-        width: 1280, height: 720, x: 640, y: 360, r: 150, words: padWords([], 640, 360), dim: 0,
+        width: 1280, height: 720, x: 640, y: 360, r: 150, words: padWords([], 640, 360),
     };
     private place: BallPlace = { ...this.goal };
     /** How fast the ball is moving and growing, in pixels a second. */
@@ -820,7 +827,6 @@ export class BallScene {
         const amount = 1 - Math.exp(-dt * 3.6);
         const move = (from: number, to: number) => from + (to - from) * amount;
         place.words = place.words.map((w, i) => w.map((v, k) => move(v, goal.words[i][k])) as Words);
-        place.dim = move(place.dim, goal.dim);
     }
 
     /** How far the ball still has to go, in pixels. */
@@ -978,12 +984,12 @@ export class BallScene {
         if (view === "home") {
             const p = this.faces[choice];
             up.set(p, [0.17, 0, 1]);
-            return { q: Q.between(p.c, front), up, far };
+            return { q: Q.between(p.c, TOWARDS_ITEM[choice]), up, far };
         }
         if (view === "history") {
             const p = near(this.faces[2].c)[match % 32];
             up.set(p, [0.17, team, 1]);
-            return { q: Q.between(p.c, front), up, far };
+            return { q: Q.between(p.c, TOWARDS_LIST), up, far };
         }
         if (view === "join") {
             const c = this.faces[1].c;
@@ -1110,7 +1116,7 @@ export class BallScene {
         if (!this.graphics) return;
         const { gl, room, skin, dust } = this.graphics;
         const { width, height } = this.canvas;
-        const { width: pageWidth, height: pageHeight, x, y, r, words, dim } = this.place;
+        const { width: pageWidth, height: pageHeight, x, y, r, words } = this.place;
         const halfWidth = this.halfWidth();
 
         // The camera follows the pointer a little, and always looks straight at the ball.
@@ -1176,7 +1182,6 @@ export class BallScene {
         gl.uniformMatrix4fv(skin.u.vp, false, view);
         gl.uniform3fv(skin.u.eye, eye);
         gl.uniform2f(skin.u.res, width, height);
-        gl.uniform1f(skin.u.dim, dim);
         gl.uniform3f(
             skin.u.lamp,
             (((this.ptr[0] + 1) / 2) * pageWidth - x) / r,

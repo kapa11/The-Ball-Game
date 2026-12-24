@@ -1,17 +1,19 @@
-import type { WallField } from "./wallForm";
-
 /*
   Layouts for the pages that sit around the ball. Each one leaves an empty square where
   the ball goes, so words can't run into it. scene/background.ts measures that square,
   moves the ball there and draws the thin lines.
 
   data-dim marks words that the wall should be darker behind.
-  data-line marks a field with a line to the ball, and says which side of the ball it is on.
+  data-line marks something with a line to the ball, and says which side of the ball it is on:
+  left, right, or short for a list row whose line stops at its near end.
+  data-on or data-lit lights that line up. Fields light up by themselves.
 
   Their styles are the .tbg-page rules in style.css.
 */
 
 export interface PageParts {
+    /** The top left corner, for the way back. */
+    leave?: string;
     /** The top right corner. */
     corner?: string;
     top?: string;
@@ -22,8 +24,9 @@ export interface PageParts {
 
 /** The ball in the middle, with words above, below and on each side. */
 export function frame(parts: PageParts): string {
-    const { corner = "", top = "", left = "", right = "", low = "" } = parts;
+    const { leave = "", corner = "", top = "", left = "", right = "", low = "" } = parts;
     return `
+        <div class="tbg-page-leave">${leave}</div>
         <div class="tbg-page-corner">${corner}</div>
         <div class="tbg-page-top" data-dim>${top}</div>
         <div class="tbg-page-left" data-dim>${left}</div>
@@ -41,7 +44,15 @@ export function beside(ball: "left" | "right" | "above", words: string): string 
     `;
 }
 
-export interface PageField extends WallField {
+export interface PageField {
+    id: string;
+    name: string;
+    label: string;
+    type: "text" | "email" | "password";
+    autocomplete: string;
+    maxLength?: number;
+    /** Already escaped for HTML. */
+    value?: string;
     line?: "left" | "right";
 }
 

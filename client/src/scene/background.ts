@@ -1,6 +1,5 @@
 import {
     BallScene,
-    type BallPlace,
     type BallScreen,
     type BallSpot,
     type BallView,
@@ -13,7 +12,6 @@ import {
 
   A page made with ui/page.ts leaves an empty square for the ball. This measures it,
   moves the ball there, and draws thin lines from the page's fields to the halo round it.
-  Pages with one column of words have no square, so there the ball sits to the right.
 
   The halo belongs to the ball. It is made once, stays the same size next to the ball on
   every page, and moves with it frame by frame. The lines belong to a page: they fade out
@@ -25,7 +23,7 @@ import {
 
 // Dragging spins the ball, except when it starts on something the player can use or read.
 const NOT_THE_BALL =
-    "a, button, input, select, textarea, label, .tbg-wall-list";
+    "a, button, input, select, textarea, label";
 
 /** Below this width pages are one column, with no room for lines. Matches style.css. */
 const NARROW = window.matchMedia("(max-width: 45rem)");
@@ -33,22 +31,27 @@ const NARROW = window.matchMedia("(max-width: 45rem)");
 /** The halo's size next to the ball's. Just enough to hold the ball when its panels are open. */
 const HALO = 1.5;
 
+/** How far a bent list's circle is outside the ball's, and where its middle row starts. In pixels. */
+const BEND_GAP = 34;
+const BEND_START = 74;
+
 /** How long the lines take to fade out, in milliseconds. Matches style.css. */
 const LINES_FADE_MS = 130;
 
-/** The clear strip round the ball beside a column, as a part of the window's height. */
-const MARGIN = 0.04;
-/** Where the ball sits across a window with room to spare. */
-const ACROSS = 0.7245;
-
-/** A field that has a line to the halo: the line's outer end, where the words start, and its height. */
+/** Something on the page that has a line to the halo. */
 interface Row {
     side: -1 | 1;
+    /** Runs straight from the row's near end to the halo, without passing under the words. */
+    short: boolean;
+    /** The line's outer end, where the words start, and its height. */
     outer: number;
     inner: number;
     level: number;
     lit: boolean;
 }
+
+/** Which part of a long list is showing, from 0 to 1. */
+export type Reach = [from: number, to: number];
 
 class Background {
     private canvas: HTMLCanvasElement | null = null;
@@ -65,6 +68,7 @@ class Background {
     /** The fields that lines are drawn from. After a page change these stay the old ones until the lines have faded. */
     private rows: Row[] = [];
     private linesOn = false;
+    private reach: Reach | null = null;
     private changedAt = 0;
     private windowSize = "";
     /** Watches the size of everything the ball's place depends on. */
@@ -77,12 +81,13 @@ class Background {
         const fresh = !this.showing;
         this.showing = true;
         this.root = root;
+        this.reach = null;
         this.setLines(false);
         this.scene?.show({ busy: false, ...more, view, typed: countTyped(root) });
 
         this.sizes.disconnect();
         if (this.canvas) this.sizes.observe(this.canvas);
-        for (const part of root.querySelectorAll("[data-ball], [data-dim], .tbg-wall-column")) {
+        for (const part of root.querySelectorAll("[data-ball], [data-dim]")) {
             this.sizes.observe(part);
         }
         this.update();
@@ -91,7 +96,15 @@ class Background {
 
     /** Changes what the ball is doing on the screen that is showing. */
     public set(change: Partial<BallScreen>): void {
-        if (this.showing) this.scene?.show(change);
+        if (!this.showing) return;
+        this.scene?.show(change);
+        this.measureRows();
+    }
+
+    /** Marks on the halo which part of a long list is showing. Null for none. */
+    public setReach(reach: Reach | null): void {
+        this.reach = reach;
+        this.measureRows();
     }
 
     /** Stops drawing and hides the scene, for screens with their own background. */
@@ -183,18 +196,14 @@ class Background {
             ];
         };
 
-        const words = [...root.querySelectorAll("[data-dim], .tbg-wall-column")]
+        const words = [...root.querySelectorAll("[data-dim]")]
             .map(measure)
             .filter(([, , , halfHeight]) => halfHeight > 4);
 
         const slot = root.querySelector("[data-ball]");
-        let ball: Pick<BallPlace, "x" | "y" | "r" | "dim">;
-        if (slot) {
-            const [x, y, half] = measure(slot);
-            ball = { x, y, r: (half - 1) / HALO, dim: 0 };
-        } else {
-            ball = besideColumn(page.width, window.innerHeight);
-        }
+        if (!slot) return;
+        const [x, y, half] = measure(slot);
+        const ball = { x, y, r: (half - 1) / HALO };
         if (this.scene?.ok) {
             this.scene.layout(
                 { width: page.width, height: page.height, ...ball, words },
@@ -202,7 +211,7 @@ class Background {
                 snap
             );
         } else {
-            this.moveHalo({ x: ball.x, y: ball.y, r: ball.r, settled: true });
+            this.moveHalo({ ...ball, settled: true });
         }
         this.measureRows();
     }
@@ -235,29 +244,61 @@ class Background {
     /** Finds where the page's fields are, and which are in use. */
     private measureRows(): void {
         const { canvas, root } = this;
-        if (!canvas || !root || !this.linesOn) return;
+        if (!canvas || !root) return;
+        this.bendLists(root);
+        if (!this.linesOn) return;
         const page = canvas.getBoundingClientRect();
         const fields = NARROW.matches ? [] : [...root.querySelectorAll<HTMLElement>("[data-line]")];
-        this.rows = fields.map((field) => {
+        this.rows = fields.flatMap((field) => {
             const box = field.getBoundingClientRect();
-            const input = field.querySelector("input");
+            const input = field.querySelector("input:not([type=hidden])");
+            const lit =
+                field.matches("[data-on], [data-lit]") ||
+                (input instanceof HTMLInputElement &&
+                    (input.value !== "" || input === document.activeElement));
+            const short = field.dataset.line === "short";
+            // Rows in a list only have a line while they are chosen.
+            if (short && !lit) return [];
             const side = field.dataset.line === "left" ? -1 : 1;
             return {
                 side,
+                short,
                 outer: (side < 0 ? box.left : box.right) - page.left,
                 inner: (side < 0 ? box.right : box.left) - page.left,
-                level: box.bottom - page.top,
-                lit: input !== null && (input.value !== "" || input === document.activeElement),
+                level: (short ? box.top + box.height / 2 : box.bottom) - page.top,
+                lit,
             };
         });
         this.drawLines();
+    }
+
+    /** Lists marked data-bend curve round the ball. */
+    private bendLists(root: HTMLElement): void {
+        const half = (root.querySelector("[data-ball]")?.clientWidth ?? 0) / 2;
+        for (const list of root.querySelectorAll<HTMLElement>("[data-bend]")) {
+            const rows = [...list.children].filter((row) => row instanceof HTMLElement);
+            const reach = half * 0.912 + BEND_GAP;
+            rows.forEach((row, i) => {
+                const y = (i - (rows.length - 1) / 2) * row.offsetHeight;
+                const inward = reach - Math.sqrt(Math.max(0, reach * reach - y * y));
+                row.style.marginLeft = NARROW.matches ? "" : `${BEND_START - inward}px`;
+            });
+        }
     }
 
     private drawLines(): void {
         const { x, y, r } = this.ring;
         let paths = "";
         let dots = "";
-        for (const { side, outer, inner, level, lit } of this.rows) {
+        for (const { side, short, outer, inner, level, lit } of this.rows) {
+            if (short) {
+                const start = inner - 12;
+                const angle = Math.atan2(level - y, start - x);
+                const [endX, endY] = [x + r * Math.cos(angle), y + r * Math.sin(angle)];
+                paths += `<path class="tbg-lit" d="M${px(start)} ${px(level)}L${px(endX)} ${px(endY)}"/>`;
+                dots += `<circle class="tbg-lit" cx="${px(endX)}" cy="${px(endY)}" r="3.5"/>`;
+                continue;
+            }
             // Straight in when the field is level with the ball. Otherwise along, then across at 45 degrees.
             const furthest = r * 0.62;
             const from = level - y;
@@ -272,6 +313,14 @@ class Background {
             const look = lit ? `class="tbg-lit"` : "";
             paths += `<path ${look} d="M${px(outer)} ${px(level)}H${px(turn)}${end}"/>`;
             dots += `<circle ${look} cx="${px(touch)}" cy="${px(y + to)}" r="${lit ? 3.5 : 2}"/>`;
+        }
+        if (this.reach && !NARROW.matches) {
+            const point = (part: number) => {
+                const angle = Math.PI * 0.56 * (part - 0.5);
+                return `${px(x + r * Math.cos(angle))} ${px(y + r * Math.sin(angle))}`;
+            };
+            const [from, to] = this.reach;
+            paths += `<path class="tbg-lines-reach" d="M${point(from)}A${px(r)} ${px(r)} 0 0 1 ${point(to)}"/>`;
         }
         if (this.toFields) this.toFields.innerHTML = paths + dots;
     }
@@ -308,23 +357,6 @@ class Background {
 }
 
 const px = (value: number): string => value.toFixed(1);
-
-/** The ball's place on pages with one column of words. Without room beside them it goes behind, darker. */
-function besideColumn(width: number, height: number): Pick<BallPlace, "x" | "y" | "r" | "dim"> {
-    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-    // Where the widest column ends, with a small gap. Matches .tbg-wall-column in style.css.
-    const wordsEnd = Math.max(1.5 * rem, Math.min(16 * rem, width * 0.0875)) + 29 * rem;
-    const margin = height * MARGIN;
-    const beside = (width - margin - wordsEnd) / 2;
-    const s = Math.max(0, Math.min(1, (beside - 150) / 50));
-    const side = s * s * (3 - 2 * s);
-    const mix = (behind: number, next: number) => behind + (next - behind) * side;
-
-    const ball = Math.min(440, height * 0.5, mix(width * 0.8, beside * 1.8));
-    const room = Math.min(height / 2 - margin, mix(width / 2 - margin, beside));
-    const across = Math.max(wordsEnd + room, Math.min(width - margin - room, width * ACROSS));
-    return { x: mix(width / 2, across), y: height / 2, r: ball / 2.1, dim: 1 - side };
-}
 
 function countTyped(root: HTMLElement): number {
     let letters = 0;

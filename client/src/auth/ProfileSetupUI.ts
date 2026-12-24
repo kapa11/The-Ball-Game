@@ -7,7 +7,7 @@ import {
 } from "../api/profile";
 import { background } from "../scene/background";
 import { frame, pageField } from "../ui/page";
-import { FieldLock } from "../ui/wallForm";
+import { FieldLock } from "../ui/form";
 
 export interface AuthenticatedUser {
     id: string;
