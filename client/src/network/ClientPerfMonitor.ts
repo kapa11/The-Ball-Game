@@ -22,7 +22,7 @@ export interface ClientPerfMonitorOptions {
     rttWindowCapacity?: number;
     /** Ring-buffer capacity for input-to-ack delay samples. Default: 120. */
     ackWindowCapacity?: number;
-    /** Ring-buffer capacity for snapshot interval & jitter samples. Default: 200 (~10s at 20 Hz). */
+    /** Ring-buffer capacity for snapshot interval & jitter samples. Default: 300 (~10s at 30 Hz). */
     snapshotWindowCapacity?: number;
     /** Maximum unacknowledged input timestamps retained. Default: 256. */
     maxTrackedSentInputs?: number;
@@ -30,7 +30,7 @@ export interface ClientPerfMonitorOptions {
 
 const DEFAULT_RTT_CAPACITY = 60;
 const DEFAULT_ACK_CAPACITY = 120;
-const DEFAULT_SNAPSHOT_CAPACITY = 200;
+const DEFAULT_SNAPSHOT_CAPACITY = 300;
 const DEFAULT_MAX_TRACKED_SENT_INPUTS = 256;
 
 /**

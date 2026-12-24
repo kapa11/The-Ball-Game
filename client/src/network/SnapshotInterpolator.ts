@@ -5,7 +5,7 @@ import { Field } from "../../../shared/game/objects/Field.ts";
 import { Player } from "../../../shared/game/objects/Player.ts";
 
 export interface SnapshotInterpolatorOptions {
-    /** How far behind the estimated server timeline to render, in milliseconds. Default: 100 ms. */
+    /** How far behind the estimated server timeline to render, in milliseconds. Default: 75 ms (2.25x 30 Hz interval). */
     interpolationDelayMs?: number;
     /** Maximum forward extrapolation when no future snapshot is available, in milliseconds. Default: 100 ms. */
     maxExtrapolationMs?: number;
@@ -13,10 +13,30 @@ export interface SnapshotInterpolatorOptions {
     bufferCapacity?: number;
     /** Distance in world units above which a position jump snaps instead of interpolating. Default: 150. */
     teleportThreshold?: number;
-    /** Max upward clock-gap drift per snapshot in ms (conservative min-filter). Default: 0.2 ms. */
+    /** Max upward clock-gap drift per snapshot in ms (conservative min-filter). Default: 0.15 ms (~4.5 ms/s at 30 Hz). */
     clockGapDriftMs?: number;
     /** Expected server simulation tick rate for fallback timestamp synthesis. Default: 60 Hz. */
     serverTickRate?: number;
+}
+
+export interface SnapshotInterpolatorMetrics {
+    bufferedCount: number;
+    lastAcceptedTick: number;
+    interpolationDelayMs: number;
+    maxExtrapolationMs: number;
+    /**
+     * Match-cumulative count of sampled frames rendered in GameState.PLAYING
+     * (reset on reset()). Excludes non-PLAYING phases (COUNTDOWN, GOAL_SCORED,
+     * RESETTING, FINISHED) where extrapolation is disabled, keeping the
+     * denominator consistent with extrapolationFrames and freezeFrames.
+     */
+    totalSampleFrames: number;
+    /** Match-cumulative count of PLAYING frames that required forward extrapolation. */
+    extrapolationFrames: number;
+    /** Match-cumulative count of PLAYING frames frozen past maxExtrapolationMs. */
+    freezeFrames: number;
+    /** Match-cumulative PLAYING-phase extrapolation ratio: extrapolationFrames / totalSampleFrames. */
+    extrapolationRatio: number;
 }
 
 interface BufferedSnapshot {
@@ -26,11 +46,25 @@ interface BufferedSnapshot {
     readonly receivedAtMs: number;
 }
 
-const DEFAULT_INTERPOLATION_DELAY_MS = 100;
+/**
+ * 75 ms = 2.25 x 33.33 ms (nominal 30 Hz snapshot interval).
+ *
+ * Delay budget & limitations:
+ * - Theoretical single-packet positive-jitter headroom is 41.67 ms (75 - 33.33 ms),
+ *   assuming steady 33.33 ms server emission and an accurate `clockGap`.
+ * - Server event-loop/scheduling stalls consume part of this headroom directly
+ *   (e.g., a 25 ms server stall leaves ~16.67 ms for network jitter).
+ * - A single dropped/delayed 30 Hz snapshot spans 66.67 ms, leaving ~8.33 ms of
+ *   margin before bounded extrapolation engages.
+ * - Under a sustained upward RTT step exceeding the remaining headroom, `clockGap`
+ *   adapts upward at `clockGapDriftMs` per snapshot (~4.5 ms/s at 30 Hz), so brief
+ *   bounded extrapolation occurs until `clockGap` catches up.
+ */
+const DEFAULT_INTERPOLATION_DELAY_MS = 75;
 const DEFAULT_MAX_EXTRAPOLATION_MS = 100;
 const DEFAULT_BUFFER_CAPACITY = 32;
 const DEFAULT_TELEPORT_THRESHOLD = 150;
-const DEFAULT_CLOCK_GAP_DRIFT_MS = 0.2;
+const DEFAULT_CLOCK_GAP_DRIFT_MS = 0.15;
 const DEFAULT_SERVER_TICK_RATE = 60;
 
 const MIN_X = Field.WORLD_MARGIN_X - Field.GOAL_DEPTH;
@@ -117,6 +151,7 @@ export class SnapshotInterpolator {
     private lastAcceptedTick = -1;
     private clockGap = Infinity;
     private lastRenderTimeMs: number | null = null;
+    private totalSampleFrames = 0;
     private extrapolationFrames = 0;
     private freezeFrames = 0;
 
@@ -176,17 +211,19 @@ export class SnapshotInterpolator {
         return this.lastRenderTimeMs;
     }
 
-    public getMetrics(): {
-        bufferedCount: number;
-        lastAcceptedTick: number;
-        extrapolationFrames: number;
-        freezeFrames: number;
-    } {
+    public getMetrics(): SnapshotInterpolatorMetrics {
         return {
             bufferedCount: this.buffer.length,
             lastAcceptedTick: this.lastAcceptedTick,
+            interpolationDelayMs: this.interpolationDelayMs,
+            maxExtrapolationMs: this.maxExtrapolationMs,
+            totalSampleFrames: this.totalSampleFrames,
             extrapolationFrames: this.extrapolationFrames,
             freezeFrames: this.freezeFrames,
+            extrapolationRatio:
+                this.totalSampleFrames > 0
+                    ? this.extrapolationFrames / this.totalSampleFrames
+                    : 0,
         };
     }
 
@@ -195,6 +232,7 @@ export class SnapshotInterpolator {
         this.lastAcceptedTick = -1;
         this.clockGap = Infinity;
         this.lastRenderTimeMs = null;
+        this.totalSampleFrames = 0;
         this.extrapolationFrames = 0;
         this.freezeFrames = 0;
         this.playerLookupA.clear();
@@ -307,32 +345,48 @@ export class SnapshotInterpolator {
         const first = this.buffer[0];
         const last = this.buffer[this.buffer.length - 1];
 
+        let result: SimulationSnapshot;
+
         // Case 1: Render time is at or before our oldest buffered snapshot.
         if (renderTimeMs <= first.serverTimeMs || this.buffer.length === 1) {
             if (renderTimeMs <= first.serverTimeMs) {
-                return this.writeExactSnapshot(first.snapshot, first.serverTimeMs);
+                result = this.writeExactSnapshot(
+                    first.snapshot,
+                    first.serverTimeMs
+                );
+            } else {
+                result = this.writeExtrapolatedSnapshot(last, renderTimeMs);
             }
-            return this.writeExtrapolatedSnapshot(last, renderTimeMs);
-        }
-
-        // Case 2: Render time is beyond our newest snapshot -> bounded extrapolation / freeze.
-        if (renderTimeMs >= last.serverTimeMs) {
-            return this.writeExtrapolatedSnapshot(last, renderTimeMs);
-        }
-
-        // Case 3: Find bracketing pair [A, B] where A.serverTimeMs <= renderTimeMs <= B.serverTimeMs.
-        let indexA = 0;
-        for (let i = 0; i < this.buffer.length - 1; i++) {
-            if (this.buffer[i + 1].serverTimeMs >= renderTimeMs) {
-                indexA = i;
-                break;
+        } else if (renderTimeMs >= last.serverTimeMs) {
+            // Case 2: Render time is beyond our newest snapshot -> bounded extrapolation / freeze.
+            result = this.writeExtrapolatedSnapshot(last, renderTimeMs);
+        } else {
+            // Case 3: Find bracketing pair [A, B] where A.serverTimeMs <= renderTimeMs <= B.serverTimeMs.
+            let indexA = 0;
+            for (let i = 0; i < this.buffer.length - 1; i++) {
+                if (this.buffer[i + 1].serverTimeMs >= renderTimeMs) {
+                    indexA = i;
+                    break;
+                }
             }
+
+            const entryA = this.buffer[indexA];
+            const entryB = this.buffer[indexA + 1];
+
+            result = this.writeInterpolatedSnapshot(
+                entryA,
+                entryB,
+                renderTimeMs
+            );
         }
 
-        const entryA = this.buffer[indexA];
-        const entryB = this.buffer[indexA + 1];
+        // Count only PLAYING-phase frames so totalSampleFrames uses the exact
+        // same phase eligibility rule as extrapolationFrames and freezeFrames.
+        if (result.phase === GameState.PLAYING) {
+            this.totalSampleFrames += 1;
+        }
 
-        return this.writeInterpolatedSnapshot(entryA, entryB, renderTimeMs);
+        return result;
     }
 
     private acquireOutputPlayer(

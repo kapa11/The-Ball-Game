@@ -624,3 +624,513 @@ describe("M8.2 Client SnapshotInterpolator", () => {
         assert.equal(atB.players.find((p) => p.id === "p3_new")?.lastProcessedInputSeq, 2);
     });
 });
+
+describe("M8.6.4 30 Hz Client SnapshotInterpolator Tuning", () => {
+    it("defaults to 75 ms interpolation delay and interpolates chronologically under realistic <= 38 ms arrival jitter with zero extrapolation", () => {
+        const interp = new SnapshotInterpolator();
+        const initialMetrics = interp.getMetrics();
+        assert.equal(initialMetrics.interpolationDelayMs, 75);
+        assert.equal(initialMetrics.maxExtrapolationMs, 100);
+        assert.equal(initialMetrics.totalSampleFrames, 0);
+        assert.equal(initialMetrics.extrapolationRatio, 0);
+
+        // Build a 30 Hz snapshot schedule (every 2 physics ticks = 33.3333 ms)
+        // with positive arrival jitter up to 38 ms (within 41.67 ms theoretical headroom).
+        const stepMs = 1000 / 30;
+        const renderStepMs = 1000 / 60;
+        const baseOffsetMs = 5_000;
+        const jitterPatternMs = [
+            0, 12, 28, 35, 18, 5, 32, 0, 22, 38, 10, 0, 25, 36, 14, 0, 30, 8,
+        ];
+
+        const scheduled = jitterPatternMs.map((jitterMs, i) => {
+            const serverTimeMs = 1_000 + i * stepMs;
+            return {
+                recvAtMs: serverTimeMs + baseOffsetMs + jitterMs,
+                snapshot: makeSnapshot({
+                    tick: 1 + i * 2,
+                    serverTimeMs,
+                    ball: {
+                        x: 400 + i * 10,
+                        y: 400,
+                        vx: 300,
+                        vy: 0,
+                    },
+                }),
+            };
+        });
+
+        // Chronological simulation: advance client clock at 60 Hz, pushing ONLY
+        // snapshots that have actually arrived (recvAtMs <= localNowMs) before sampling.
+        let nextToDeliver = 0;
+        let prevBallX = -Infinity;
+        let prevRenderTime = -Infinity;
+        let framesSampled = 0;
+
+        const simStartMs = scheduled[0].recvAtMs;
+        const simEndMs = scheduled[scheduled.length - 1].recvAtMs;
+
+        for (
+            let localNowMs = simStartMs;
+            localNowMs <= simEndMs + renderStepMs;
+            localNowMs += renderStepMs
+        ) {
+            while (
+                nextToDeliver < scheduled.length &&
+                scheduled[nextToDeliver].recvAtMs <= localNowMs + 1e-6
+            ) {
+                const pkt = scheduled[nextToDeliver++];
+                interp.push(pkt.snapshot, pkt.recvAtMs);
+            }
+
+            const out = interp.sample(localNowMs)!;
+            assert.ok(out);
+            assert.ok(
+                out.ball.x >= prevBallX - 1e-6,
+                `Ball moved backwards: ${out.ball.x} < ${prevBallX}`
+            );
+            assert.ok(
+                (out.serverTimeMs ?? 0) >= prevRenderTime - 1e-6,
+                `renderTime moved backwards: ${out.serverTimeMs} < ${prevRenderTime}`
+            );
+            prevBallX = out.ball.x;
+            prevRenderTime = out.serverTimeMs ?? 0;
+            framesSampled += 1;
+        }
+
+        const metrics = interp.getMetrics();
+        assert.equal(nextToDeliver, scheduled.length);
+        assert.equal(metrics.totalSampleFrames, framesSampled);
+        assert.equal(metrics.extrapolationFrames, 0);
+        assert.equal(metrics.freezeFrames, 0);
+        assert.equal(metrics.extrapolationRatio, 0);
+    });
+
+    it("enters bounded extrapolation when positive jitter exceeds the 41.67 ms headroom and recovers cleanly", () => {
+        const interp = new SnapshotInterpolator(); // 75 ms delay, 100 ms max extrapolation
+        const stepMs = 1000 / 30;
+        const renderStepMs = 1000 / 60;
+        const baseOffsetMs = 5_000;
+
+        // Packet 5 suffers a 55 ms positive jitter spike (> 41.67 ms headroom).
+        const jitterPatternMs = [0, 5, 0, 8, 0, 55, 10, 0, 5, 0];
+        const scheduled = jitterPatternMs.map((jitterMs, i) => {
+            const serverTimeMs = 1_000 + i * stepMs;
+            return {
+                recvAtMs: serverTimeMs + baseOffsetMs + jitterMs,
+                snapshot: makeSnapshot({
+                    tick: 1 + i * 2,
+                    serverTimeMs,
+                    ball: {
+                        x: 400 + i * 10,
+                        y: 400,
+                        vx: 300,
+                        vy: 0,
+                    },
+                }),
+            };
+        });
+
+        let nextToDeliver = 0;
+        let extrapDuringSpike = 0;
+        let extrapAfterRecovery = 0;
+        const spikeArrivalMs = scheduled[5].recvAtMs;
+
+        for (
+            let localNowMs = scheduled[0].recvAtMs;
+            localNowMs <= scheduled[scheduled.length - 1].recvAtMs;
+            localNowMs += renderStepMs
+        ) {
+            while (
+                nextToDeliver < scheduled.length &&
+                scheduled[nextToDeliver].recvAtMs <= localNowMs + 1e-6
+            ) {
+                const pkt = scheduled[nextToDeliver++];
+                interp.push(pkt.snapshot, pkt.recvAtMs);
+            }
+
+            const beforeExtrap = interp.getMetrics().extrapolationFrames;
+            const out = interp.sample(localNowMs)!;
+            assert.ok(out);
+            const deltaExtrap =
+                interp.getMetrics().extrapolationFrames - beforeExtrap;
+            if (localNowMs < spikeArrivalMs) {
+                extrapDuringSpike += deltaExtrap;
+            } else {
+                extrapAfterRecovery += deltaExtrap;
+            }
+        }
+
+        const metrics = interp.getMetrics();
+        assert.ok(
+            extrapDuringSpike > 0,
+            "Jitter exceeding 41.67 ms headroom must trigger bounded extrapolation"
+        );
+        assert.equal(
+            metrics.freezeFrames,
+            0,
+            "55 ms jitter spike (~13.3 ms overshoot) must stay well below 100 ms freeze cap"
+        );
+        assert.equal(
+            extrapAfterRecovery,
+            0,
+            "Must recover cleanly back to zero extrapolation once subsequent snapshots arrive"
+        );
+        assert.ok(
+            metrics.extrapolationRatio > 0 && metrics.extrapolationRatio < 1
+        );
+    });
+
+    it("counts only PLAYING-phase frames in totalSampleFrames so non-PLAYING phases do not dilute extrapolationRatio", () => {
+        const interp = new SnapshotInterpolator(); // 75 ms delay
+
+        // 10 frames during GOAL_SCORED (even well past latest snapshot) -> 0 totalSampleFrames, 0 extrapolationFrames
+        interp.push(
+            makeSnapshot({
+                tick: 1,
+                serverTimeMs: 1_000,
+                phase: GameState.GOAL_SCORED,
+            }),
+            1_000
+        );
+        for (let i = 0; i < 10; i++) {
+            interp.sample(1_050 + i * 25);
+        }
+        assert.equal(interp.getMetrics().totalSampleFrames, 0);
+        assert.equal(interp.getMetrics().extrapolationFrames, 0);
+        assert.equal(interp.getMetrics().extrapolationRatio, 0);
+
+        // Transition to PLAYING -> 2 interpolated/exact frames + 1 extrapolated frame = 1/3 ratio
+        interp.push(
+            makeSnapshot({
+                tick: 3,
+                serverTimeMs: 1_400,
+                phase: GameState.PLAYING,
+            }),
+            1_400
+        );
+        interp.push(
+            makeSnapshot({
+                tick: 5,
+                serverTimeMs: 1_433.33,
+                phase: GameState.PLAYING,
+            }),
+            1_433.33
+        );
+        interp.sample(1_475); // renderTime = 1400 (PLAYING, exact)
+        interp.sample(1_490); // renderTime = 1415 (PLAYING, interpolated)
+        interp.sample(1_530); // renderTime = 1455 (PLAYING, extrapolated +21.67 ms)
+
+        // Subsequent FINISHED phase samples must not dilute PLAYING ratio
+        interp.push(
+            makeSnapshot({
+                tick: 7,
+                serverTimeMs: 1_550,
+                phase: GameState.FINISHED,
+            }),
+            1_550
+        );
+        for (let i = 0; i < 5; i++) {
+            interp.sample(1_650 + i * 20);
+        }
+
+        const metrics = interp.getMetrics();
+        assert.equal(metrics.totalSampleFrames, 3);
+        assert.equal(metrics.extrapolationFrames, 1);
+        assert.ok(Math.abs(metrics.extrapolationRatio - 1 / 3) < 1e-9);
+    });
+
+    it("preserves bounded extrapolation and freeze protection with the 75 ms default delay on 30 Hz streams", () => {
+        const interp = new SnapshotInterpolator();
+        const stepMs = 1000 / 30;
+
+        interp.push(
+            makeSnapshot({
+                tick: 1,
+                serverTimeMs: 1_000,
+                players: [
+                    { id: "p1", team: "RED", x: 400, y: 400, vx: 200, vy: 0 },
+                ],
+                ball: { x: 500, y: 400, vx: 100, vy: 0 },
+            }),
+            1_000
+        );
+        interp.push(
+            makeSnapshot({
+                tick: 3,
+                serverTimeMs: 1_000 + stepMs,
+                players: [
+                    {
+                        id: "p1",
+                        team: "RED",
+                        x: 400 + (200 * stepMs) / 1000,
+                        y: 400,
+                        vx: 200,
+                        vy: 0,
+                    },
+                ],
+                ball: {
+                    x: 500 + (100 * stepMs) / 1000,
+                    y: 400,
+                    vx: 100,
+                    vy: 0,
+                },
+            }),
+            1_000 + stepMs
+        );
+
+        // Mid-interval interpolation: localNow = 1075 + stepMs/2 -> renderTime = 1000 + stepMs/2 (t = 0.5)
+        const mid = interp.sample(1_075 + stepMs / 2)!;
+        assert.ok(Math.abs(mid.ball.x - (500 + (100 * stepMs) / 2000)) < 1e-5);
+        assert.equal(interp.getMetrics().extrapolationFrames, 0);
+
+        // Starvation by 50 ms past latest snapshot (within 100 ms cap): extrapolates smoothly
+        const extrap = interp.sample(1_075 + stepMs + 50)!;
+        const expectedExtrapBallX = 500 + (100 * (stepMs + 50)) / 1000;
+        assert.ok(Math.abs(extrap.ball.x - expectedExtrapBallX) < 1e-5);
+        assert.equal(extrap.ball.vx, 100);
+        assert.equal(interp.getMetrics().extrapolationFrames, 1);
+        assert.equal(interp.getMetrics().freezeFrames, 0);
+
+        // Starvation by 200 ms past latest snapshot (> 100 ms cap): freezes cleanly at +100 ms
+        const frozen = interp.sample(1_075 + stepMs + 200)!;
+        const expectedFrozenBallX = 500 + (100 * (stepMs + 100)) / 1000;
+        assert.ok(Math.abs(frozen.ball.x - expectedFrozenBallX) < 1e-5);
+        assert.equal(frozen.ball.vx, 0);
+        assert.equal(frozen.players[0].vx, 0);
+
+        const metrics = interp.getMetrics();
+        assert.equal(metrics.totalSampleFrames, 3);
+        assert.equal(metrics.extrapolationFrames, 2);
+        assert.equal(metrics.freezeFrames, 1);
+        assert.ok(Math.abs(metrics.extrapolationRatio - 2 / 3) < 1e-9);
+    });
+
+    it("handles TCP-style burst arrivals sharing identical localReceiveTimeMs with stable clock estimation and smooth recovery", () => {
+        const interp = new SnapshotInterpolator();
+        const stepMs = 1000 / 30;
+        const renderStepMs = 1000 / 60;
+        const baseOffsetMs = 4_000;
+
+        // Packets 0..2 arrive normally; packets 3..5 are TCP head-of-line blocked
+        // and arrive together in a single burst at the arrival time of packet 5;
+        // packets 6..8 resume normally.
+        const burstRecvMs = 1_000 + 5 * stepMs + baseOffsetMs;
+        const scheduled = Array.from({ length: 9 }, (_, i) => {
+            const serverTimeMs = 1_000 + i * stepMs;
+            const recvAtMs =
+                i >= 3 && i <= 5 ? burstRecvMs : serverTimeMs + baseOffsetMs;
+            return {
+                recvAtMs,
+                snapshot: makeSnapshot({
+                    tick: 1 + i * 2,
+                    serverTimeMs,
+                    ball: {
+                        x: 400 + i * 10,
+                        y: 400,
+                        vx: 300,
+                        vy: 0,
+                    },
+                }),
+            };
+        });
+
+        let nextToDeliver = 0;
+        let prevRenderTime = -Infinity;
+        let prevBallX = -Infinity;
+        let extrapAfterBurst = 0;
+
+        for (
+            let localNowMs = scheduled[0].recvAtMs;
+            localNowMs <= scheduled[scheduled.length - 1].recvAtMs;
+            localNowMs += renderStepMs
+        ) {
+            while (
+                nextToDeliver < scheduled.length &&
+                scheduled[nextToDeliver].recvAtMs <= localNowMs + 1e-6
+            ) {
+                const pkt = scheduled[nextToDeliver++];
+                interp.push(pkt.snapshot, pkt.recvAtMs);
+            }
+
+            const beforeExtrap = interp.getMetrics().extrapolationFrames;
+            const out = interp.sample(localNowMs)!;
+            assert.ok(out);
+            assert.ok((out.serverTimeMs ?? 0) >= prevRenderTime - 1e-6);
+            assert.ok(out.ball.x >= prevBallX - 1e-6);
+            assert.ok(out.ball.x <= 490); // never shoots wildly ahead
+            prevRenderTime = out.serverTimeMs ?? 0;
+            prevBallX = out.ball.x;
+
+            if (localNowMs >= burstRecvMs) {
+                extrapAfterBurst +=
+                    interp.getMetrics().extrapolationFrames - beforeExtrap;
+            }
+        }
+
+        const metrics = interp.getMetrics();
+        assert.equal(metrics.freezeFrames, 0, "Burst stall (~100 ms) must not freeze");
+        assert.equal(
+            extrapAfterBurst,
+            0,
+            "Clock estimation must stay anchored after burst so normal interpolation resumes immediately"
+        );
+    });
+
+    it("handles a single dropped 30 Hz snapshot cleanly with +5 ms jitter (zero extrapolation) and +15 ms jitter (brief bounded extrapolation)", () => {
+        const stepMs = 1000 / 30;
+        // 120 Hz / unaligned render sampling (8.33 ms, +4 ms VSync phase offset)
+        // ensures brief ~6.67 ms overshoot windows are actually observed instead
+        // of being skipped by lock-step 60 Hz alignment with the server clock.
+        const renderStepMs = 1000 / 120;
+        const baseOffsetMs = 3_000;
+
+        function runDropScenario(postDropJitterMs: number) {
+            const interp = new SnapshotInterpolator();
+            // Drop index 3 (ticks jump from 5 to 9, a 66.67 ms gap).
+            const scheduled = [0, 1, 2, 4, 5, 6, 7].map((i) => {
+                const serverTimeMs = 1_000 + i * stepMs;
+                const jitter = i === 4 ? postDropJitterMs : 0;
+                return {
+                    recvAtMs: serverTimeMs + baseOffsetMs + jitter,
+                    snapshot: makeSnapshot({
+                        tick: 1 + i * 2,
+                        serverTimeMs,
+                        ball: {
+                            x: 400 + i * 10,
+                            y: 400,
+                            vx: 300,
+                            vy: 0,
+                        },
+                    }),
+                };
+            });
+
+            let nextToDeliver = 0;
+            let extrapAfterRecovery = 0;
+            const postDropArrivalMs = scheduled[3].recvAtMs;
+
+            for (
+                let localNowMs = scheduled[0].recvAtMs + 4;
+                localNowMs <= scheduled[scheduled.length - 1].recvAtMs + renderStepMs;
+                localNowMs += renderStepMs
+            ) {
+                while (
+                    nextToDeliver < scheduled.length &&
+                    scheduled[nextToDeliver].recvAtMs <= localNowMs + 1e-6
+                ) {
+                    const pkt = scheduled[nextToDeliver++];
+                    interp.push(pkt.snapshot, pkt.recvAtMs);
+                }
+                const beforeExtrap = interp.getMetrics().extrapolationFrames;
+                const out = interp.sample(localNowMs)!;
+                assert.ok(out);
+                if (localNowMs >= postDropArrivalMs) {
+                    extrapAfterRecovery +=
+                        interp.getMetrics().extrapolationFrames - beforeExtrap;
+                }
+            }
+            return { metrics: interp.getMetrics(), extrapAfterRecovery };
+        }
+
+        // Case A: +5 ms jitter -> 66.67 + 5 = 71.67 ms <= 75 ms -> zero extrapolation
+        const lowJitter = runDropScenario(5);
+        assert.equal(lowJitter.metrics.extrapolationFrames, 0);
+        assert.equal(lowJitter.metrics.freezeFrames, 0);
+        assert.equal(lowJitter.extrapAfterRecovery, 0);
+
+        // Case B: +15 ms jitter -> 66.67 + 15 = 81.67 ms > 75 ms -> brief bounded extrapolation (~6.67 ms), zero freeze, full recovery
+        const highJitter = runDropScenario(15);
+        assert.ok(
+            highJitter.metrics.extrapolationFrames > 0,
+            "66.67 ms gap + 15 ms jitter exceeds 75 ms delay and must enter bounded extrapolation"
+        );
+        assert.equal(highJitter.metrics.freezeFrames, 0);
+        assert.equal(highJitter.extrapAfterRecovery, 0);
+    });
+
+    it("recovers smoothly via clockGap drift under a sustained +50 ms RTT increase with monotonic renderTime and bounded extrapolation", () => {
+        const interp = new SnapshotInterpolator(); // 75 ms delay, 0.15 ms/snapshot drift
+        const stepMs = 1000 / 30;
+        // Offset render phase (+12 ms from server epoch) so 60 Hz frames land
+        // inside the ~8.33 ms overshoot window prior to each delayed packet's arrival.
+        const renderStepMs = 1000 / 60;
+        const baseOffsetMs = 2_000;
+
+        // 10 snapshots at baseline latency (+0 ms), then 100 snapshots (~3.33 s) at +50 ms latency step.
+        // Excess above 41.67 ms headroom is 8.33 ms; at 0.15 ms/snapshot drift, clockGap absorbs
+        // 8.33 ms within ~56 snapshots (~1.87 s), after which extrapolation must cease.
+        const totalSnapshots = 110;
+        const stepIndex = 10;
+        const scheduled = Array.from({ length: totalSnapshots }, (_, i) => {
+            const serverTimeMs = 1_000 + i * stepMs;
+            const addedLatencyMs = i >= stepIndex ? 50 : 0;
+            return {
+                recvAtMs: serverTimeMs + baseOffsetMs + addedLatencyMs,
+                snapshot: makeSnapshot({
+                    tick: 1 + i * 2,
+                    serverTimeMs,
+                    ball: {
+                        x: 200 + i * 5,
+                        y: 400,
+                        vx: 150,
+                        vy: 0,
+                    },
+                }),
+            };
+        });
+
+        let nextToDeliver = 0;
+        let prevRenderTime = -Infinity;
+        let extrapDuringTransition = 0;
+        let extrapPostConvergence = 0;
+        const convergenceCheckStartMs = scheduled[80].recvAtMs; // 70 snapshots (~2.33 s) after step
+
+        for (
+            let localNowMs = scheduled[0].recvAtMs + 12;
+            localNowMs <= scheduled[scheduled.length - 1].recvAtMs + renderStepMs;
+            localNowMs += renderStepMs
+        ) {
+            while (
+                nextToDeliver < scheduled.length &&
+                scheduled[nextToDeliver].recvAtMs <= localNowMs + 1e-6
+            ) {
+                const pkt = scheduled[nextToDeliver++];
+                interp.push(pkt.snapshot, pkt.recvAtMs);
+            }
+
+            const beforeExtrap = interp.getMetrics().extrapolationFrames;
+            const out = interp.sample(localNowMs)!;
+            assert.ok(out);
+            assert.ok(
+                (out.serverTimeMs ?? 0) >= prevRenderTime - 1e-6,
+                `renderTime must remain monotonic during RTT step: ${out.serverTimeMs} < ${prevRenderTime}`
+            );
+            prevRenderTime = out.serverTimeMs ?? 0;
+
+            const deltaExtrap =
+                interp.getMetrics().extrapolationFrames - beforeExtrap;
+            if (localNowMs < convergenceCheckStartMs) {
+                extrapDuringTransition += deltaExtrap;
+            } else {
+                extrapPostConvergence += deltaExtrap;
+            }
+        }
+
+        const metrics = interp.getMetrics();
+        assert.ok(
+            extrapDuringTransition > 0,
+            "Sustained +50 ms latency step initially exceeds 41.67 ms headroom and triggers bounded extrapolation"
+        );
+        assert.equal(
+            metrics.freezeFrames,
+            0,
+            "Extrapolation during +50 ms latency step must remain bounded well below 100 ms freeze cap"
+        );
+        assert.equal(
+            extrapPostConvergence,
+            0,
+            "After clockGap drifts upward to absorb the +50 ms step, extrapolation must return to 0"
+        );
+    });
+});

@@ -413,10 +413,59 @@ describe("M8.6.2 Performance Instrumentation", () => {
         const im = interpolator.getMetrics();
         assert.equal(im.bufferedCount, 1);
         assert.equal(im.lastAcceptedTick, 1);
+        assert.equal(im.interpolationDelayMs, 100);
+        assert.equal(im.maxExtrapolationMs, 100);
+        assert.equal(im.totalSampleFrames, 2);
         assert.equal(im.extrapolationFrames, 2);
         assert.equal(im.freezeFrames, 1);
+        assert.equal(im.extrapolationRatio, 1);
+
+        // Non-PLAYING phase samples must not dilute PLAYING-only totalSampleFrames or extrapolationRatio
+        interpolator.push(
+            makeSnapshot({
+                tick: 2,
+                serverTimeMs: 1_300,
+                phase: GameState.GOAL_SCORED,
+            }),
+            1_300
+        );
+        interpolator.sample(1_450);
+        interpolator.sample(1_500);
+        assert.equal(interpolator.getMetrics().totalSampleFrames, 2);
+        assert.equal(interpolator.getMetrics().extrapolationRatio, 1);
 
         interpolator.reset();
         assert.equal(interpolator.getMetrics().extrapolationFrames, 0);
+        assert.equal(interpolator.getMetrics().totalSampleFrames, 0);
+    });
+
+    it("records ~33.33 ms broadcast intervals under default 30 Hz MatchManager cadence", () => {
+        let monoMs = 1_000;
+        const mm = new MatchManager({
+            autoTick: false,
+            monotonicNow: () => monoMs,
+            hooks: {
+                onMatchSnapshot: () => {
+                    // no-op
+                },
+            },
+        });
+        const m = mm.createMatch();
+        mm.addPlayer(m.matchId, makePlayer(1), "RED");
+        mm.addPlayer(m.matchId, makePlayer(2), "BLUE");
+        mm.startMatch(m.matchId);
+
+        for (let i = 0; i < 20; i++) {
+            monoMs += 16.67;
+            mm.advanceMatchClock(m.matchId);
+        }
+
+        const telemetry = mm.getMatchTimingTelemetry(m.matchId)!;
+        assert.equal(telemetry.broadcastIntervalMs.count, 9);
+        assert.ok(
+            telemetry.broadcastIntervalMs.p50 >= 33 &&
+                telemetry.broadcastIntervalMs.p50 <= 34,
+            `Expected ~33.34 ms 30 Hz broadcast interval p50, got ${telemetry.broadcastIntervalMs.p50}`
+        );
     });
 });

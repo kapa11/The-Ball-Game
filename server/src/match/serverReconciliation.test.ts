@@ -1392,4 +1392,219 @@ describe("M8.5 C-lite Reconciliation — Two-Dimensional (seq, ticks) Acknowledg
         assert.equal(predictor.getLastAcknowledgedTicks(), 0);
         assert.equal(predictor.getLastReconciledTick(), -1);
     });
+
+    it("M8.6.4: default 30 Hz MatchManager snapshots + 75 ms SnapshotInterpolator + LocalPlayerPredictor reconcile cleanly and preserve authority boundaries under 40 ms RTT", () => {
+        const oneWayMs = 20; // 40 ms RTT
+        let simMs = 1000;
+
+        const downlink: Array<{
+            deliverAtMs: number;
+            snapshot: SimulationSnapshot;
+        }> = [];
+
+        // Uses MatchManager default 30 Hz broadcast cadence (every 2 ticks at 60 Hz)
+        const mm = new MatchManager({
+            autoTick: false,
+            monotonicNow: () => simMs,
+            hooks: {
+                onMatchSnapshot: (_id, snap) => {
+                    downlink.push({
+                        deliverAtMs: simMs + oneWayMs,
+                        snapshot: snap,
+                    });
+                },
+            },
+        });
+        const p1 = makeIdentity(1);
+        const p2 = makeIdentity(2);
+        const match = mm.createMatch();
+        mm.addPlayer(match.matchId, p1, "RED");
+        mm.addPlayer(match.matchId, p2, "BLUE");
+        mm.startMatch(match.matchId);
+
+        // Give the ball initial velocity and drive remote player p2 so both remote
+        // player and ball move authoritatively across the simulation.
+        const underlyingGame = (
+            mm as unknown as {
+                activeMatches: Map<
+                    string,
+                    {
+                        game: {
+                            ball: { velocity: { x: number; y: number } };
+                        };
+                    }
+                >;
+            }
+        ).activeMatches.get(match.matchId)!.game;
+        underlyingGame.ball.velocity.x = 0;
+        underlyingGame.ball.velocity.y = 120;
+
+        const uplink: Array<{
+            deliverAtMs: number;
+            input: PlayerInput;
+            seq: number;
+        }> = [];
+
+        const transmitter = new InputTransmitter(
+            (input, seq) => {
+                uplink.push({
+                    deliverAtMs: simMs + oneWayMs,
+                    input: { ...input },
+                    seq,
+                });
+                return true;
+            },
+            { heartbeatIntervalMs: 100 }
+        );
+        const predictor = new LocalPlayerPredictor();
+        const interpolator = new SnapshotInterpolator(); // default 75 ms delay
+
+        // Deliver initial kickoff snapshot with consistent oneWayMs latency (no artificial latency step).
+        const initialSnap = mm.getCurrentSnapshot(match.matchId)!;
+        const initialRecvAtMs = simMs + oneWayMs;
+        predictor.syncFromAuthoritativeSnapshot(
+            initialSnap,
+            p1.playerId,
+            initialRecvAtMs
+        );
+        interpolator.push(initialSnap, initialRecvAtMs);
+
+        const moveRight: PlayerInput = { ...NEUTRAL, right: true };
+        const moveDown: PlayerInput = { ...NEUTRAL, down: true };
+        const initialX = predictor.getPredictedState()!.x;
+        const initialRemoteY = initialSnap.players.find(
+            (p) => p.id === p2.playerId
+        )!.y;
+        const initialBallY = initialSnap.ball.y;
+        let snapshotsDelivered = 0;
+        let checkedAuthorityFrames = 0;
+        let remoteSeq = 0;
+
+        for (let step = 1; step <= 60; step++) {
+            // Advance slightly above 16.6667 ms so each step executes exactly 1 fixed physics tick
+            simMs += 16.67;
+
+            // Keep remote player p2 actively moving on the server (every 6 ticks ~100 ms heartbeat)
+            if (step === 1 || step % 6 === 0) {
+                remoteSeq += 1;
+                mm.updatePlayerInput(p2.playerId, moveDown, remoteSeq);
+            }
+
+            while (uplink.length > 0 && uplink[0].deliverAtMs <= simMs + 1e-6) {
+                const pkt = uplink.shift()!;
+                mm.updatePlayerInput(p1.playerId, pkt.input, pkt.seq);
+            }
+
+            while (
+                downlink.length > 0 &&
+                downlink[0].deliverAtMs <= simMs + 1e-6
+            ) {
+                const pkt = downlink.shift()!;
+                const prevX = predictor.getPredictedState()!.x;
+                predictor.syncFromAuthoritativeSnapshot(
+                    pkt.snapshot,
+                    p1.playerId,
+                    pkt.deliverAtMs
+                );
+                const afterX = predictor.getPredictedState()!.x;
+                assert.ok(
+                    Math.abs(afterX - prevX) < 1e-5,
+                    `Unexpected 30 Hz reconciliation jump at step ${step}: prevX=${prevX}, afterX=${afterX}`
+                );
+                interpolator.push(pkt.snapshot, pkt.deliverAtMs);
+                snapshotsDelivered += 1;
+            }
+
+            transmitter.sendIfNeeded(moveRight, simMs);
+            predictor.update(1 / 60, moveRight, transmitter.getLastSeq(), simMs);
+            assert.equal(mm.advanceMatchClock(match.matchId), 1);
+
+            const interpolated = interpolator.sample(simMs);
+            assert.ok(interpolated);
+            // Copy interpolated remote + ball values BEFORE composeSnapshot runs
+            const interpLocal = interpolated.players.find(
+                (p) => p.id === p1.playerId
+            )!;
+            const interpRemote = {
+                ...interpolated.players.find((p) => p.id === p2.playerId)!,
+            };
+            const interpBall = { ...interpolated.ball };
+
+            const rendered = predictor.composeSnapshot(interpolated);
+            assert.ok(rendered);
+
+            const predictedRenderPos = predictor.getRenderedPosition()!;
+            const renderedLocal = rendered.players.find(
+                (p) => p.id === p1.playerId
+            )!;
+            const renderedRemote = rendered.players.find(
+                (p) => p.id === p2.playerId
+            )!;
+
+            // 1. Local player MUST come from LocalPlayerPredictor (not the 75 ms delayed interpolated state).
+            assert.equal(renderedLocal.x, predictedRenderPos.x);
+            assert.equal(renderedLocal.y, predictedRenderPos.y);
+            if (step >= 10) {
+                assert.ok(
+                    renderedLocal.x > interpLocal.x,
+                    `Expected predicted local player (${renderedLocal.x}) ahead of 75 ms delayed interpolated local (${interpLocal.x})`
+                );
+            }
+
+            // 2. Remote player MUST come verbatim from the interpolated authoritative snapshot.
+            assert.equal(renderedRemote.x, interpRemote.x);
+            assert.equal(renderedRemote.y, interpRemote.y);
+            assert.equal(renderedRemote.vx, interpRemote.vx);
+            assert.equal(renderedRemote.vy, interpRemote.vy);
+
+            // 3. Ball MUST come verbatim from the interpolated authoritative snapshot.
+            assert.equal(rendered.ball.x, interpBall.x);
+            assert.equal(rendered.ball.y, interpBall.y);
+            assert.equal(rendered.ball.vx, interpBall.vx);
+            assert.equal(rendered.ball.vy, interpBall.vy);
+            checkedAuthorityFrames += 1;
+        }
+
+        // Confirm remote player and ball actually moved and were tracked authoritatively.
+        const finalRendered = predictor.composeSnapshot(
+            interpolator.sample(simMs)
+        )!;
+        assert.ok(
+            finalRendered.players.find((p) => p.id === p2.playerId)!.y >
+                initialRemoteY,
+            "Remote player must have moved authoritatively via interpolated snapshots"
+        );
+        assert.ok(
+            finalRendered.ball.y > initialBallY,
+            "Ball must have moved authoritatively via interpolated snapshots"
+        );
+        assert.equal(checkedAuthorityFrames, 60);
+
+        // 60 ticks at 30 Hz (minus ~1 in-flight downlink snapshot) -> >= 28 snapshots delivered
+        assert.ok(
+            snapshotsDelivered >= 28,
+            `Expected >= 28 snapshots delivered at 30 Hz over 60 ticks, got ${snapshotsDelivered}`
+        );
+        assert.equal(
+            interpolator.getMetrics().extrapolationFrames,
+            0,
+            "Steady 30 Hz stream at 40 ms RTT must not extrapolate with 75 ms delay"
+        );
+        assert.equal(
+            predictor.getMetrics(simMs).hardSnapCount,
+            0,
+            "Continuous movement must produce zero hard snaps"
+        );
+
+        const expected = stepReferencePlayer(
+            initialX,
+            Field.WORLD_MARGIN_Y + Field.PITCH_HEIGHT / 2,
+            0,
+            0,
+            Array.from({ length: 60 }, () => moveRight)
+        );
+        assert.ok(
+            Math.abs(predictor.getPredictedState()!.x - expected.x) < 1e-4
+        );
+    });
 });

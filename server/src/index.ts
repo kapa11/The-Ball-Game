@@ -276,7 +276,9 @@ httpServer.listen(PORT, () => {
 });
 
 const TICK_RATE = 60;
-const BROADCAST_INTERVAL = 50;
+const BROADCAST_RATE_HZ = 30;
+const BROADCAST_INTERVAL_MS = 1000 / BROADCAST_RATE_HZ;
+const BROADCAST_EVERY_N_TICKS = TICK_RATE / BROADCAST_RATE_HZ;
 
 const roomManager = new RoomManager({
     hooks: {
@@ -302,7 +304,8 @@ matchPersistence.startBackgroundRetry();
 
 const matchManager = new MatchManager({
     tickRate: TICK_RATE,
-    broadcastIntervalMs: BROADCAST_INTERVAL,
+    broadcastIntervalMs: BROADCAST_INTERVAL_MS,
+    broadcastEveryNTicks: BROADCAST_EVERY_N_TICKS,
     hooks: {
         onMatchCreated: (summary) => {
             console.log(`Match created: ${summary.matchId} (${summary.status})`);

@@ -119,6 +119,7 @@ interface ActiveMatch {
     expectedCallbackAtMs: number | null;
     loopTimer: ReturnType<typeof setTimeout> | null;
     lastBroadcastTick: number;
+    lastSnapshotServerTimeMs: number;
     telemetry: InternalTimingTelemetry;
 }
 
@@ -155,6 +156,8 @@ export interface MatchManagerOptions {
     goalPauseDurationSeconds?: number;
     tickRate?: number;
     broadcastIntervalMs?: number;
+    /** Explicit periodic snapshot cadence in physics ticks (overrides broadcastIntervalMs derivation). */
+    broadcastEveryNTicks?: number;
     staleInputTimeoutMs?: number;
     maxCatchUpSteps?: number;
     autoTick?: boolean;
@@ -170,13 +173,14 @@ export interface MatchManagerOptions {
 const DEFAULT_MIN_PLAYERS_TO_START = 2;
 const DEFAULT_MAX_PLAYERS_PER_TEAM = 5;
 const DEFAULT_TICK_RATE = 60;
-const DEFAULT_BROADCAST_INTERVAL_MS = 50;
+const DEFAULT_BROADCAST_RATE_HZ = 30;
+const DEFAULT_BROADCAST_INTERVAL_MS = 1000 / DEFAULT_BROADCAST_RATE_HZ;
 const DEFAULT_STALE_INPUT_TIMEOUT_MS = 750;
 const DEFAULT_MAX_CATCH_UP_STEPS = 5;
 const DEFAULT_TELEMETRY_LOG_INTERVAL_MS = 10_000;
 const TELEMETRY_SPS_WINDOW_MS = 1_000;
 const TELEMETRY_TICK_WINDOW_CAPACITY = 600;
-const TELEMETRY_BROADCAST_WINDOW_CAPACITY = 200;
+const TELEMETRY_BROADCAST_WINDOW_CAPACITY = 300;
 
 function createInternalTimingTelemetry(
     monoNow: number
@@ -250,11 +254,29 @@ export class MatchManager {
             options.goalPauseDurationSeconds ?? Game.GOAL_PAUSE_DURATION;
         this.tickRate = options.tickRate ?? DEFAULT_TICK_RATE;
         this.broadcastIntervalMs =
-            options.broadcastIntervalMs ?? DEFAULT_BROADCAST_INTERVAL_MS;
-        this.broadcastEveryNTicks = Math.max(
-            1,
-            Math.round((this.tickRate * this.broadcastIntervalMs) / 1000)
-        );
+            options.broadcastIntervalMs !== undefined &&
+            Number.isFinite(options.broadcastIntervalMs) &&
+            options.broadcastIntervalMs > 0
+                ? options.broadcastIntervalMs
+                : DEFAULT_BROADCAST_INTERVAL_MS;
+        if (options.broadcastEveryNTicks !== undefined) {
+            if (
+                typeof options.broadcastEveryNTicks !== "number" ||
+                !Number.isFinite(options.broadcastEveryNTicks) ||
+                !Number.isInteger(options.broadcastEveryNTicks) ||
+                options.broadcastEveryNTicks < 1
+            ) {
+                throw new RangeError(
+                    "broadcastEveryNTicks must be a finite positive integer"
+                );
+            }
+            this.broadcastEveryNTicks = options.broadcastEveryNTicks;
+        } else {
+            this.broadcastEveryNTicks = Math.max(
+                1,
+                Math.round((this.tickRate * this.broadcastIntervalMs) / 1000)
+            );
+        }
         this.staleInputTimeoutMs =
             options.staleInputTimeoutMs ?? DEFAULT_STALE_INPUT_TIMEOUT_MS;
         this.maxCatchUpSteps = Math.max(
@@ -318,6 +340,7 @@ export class MatchManager {
             expectedCallbackAtMs: null,
             loopTimer: null,
             lastBroadcastTick: -Infinity,
+            lastSnapshotServerTimeMs: -Infinity,
             telemetry: createInternalTimingTelemetry(monoNow),
         };
 
@@ -639,6 +662,7 @@ export class MatchManager {
         match.lastLoopAtMs = monoNow;
         match.expectedCallbackAtMs = null;
         match.lastBroadcastTick = -Infinity;
+        match.lastSnapshotServerTimeMs = -Infinity;
         match.telemetry = createInternalTimingTelemetry(monoNow);
         match.redScore = 0;
         match.blueScore = 0;
@@ -735,7 +759,7 @@ export class MatchManager {
         const result = this.stepMatch(match, dt);
         return (
             result.emittedSnapshot ??
-            this.buildMatchSnapshot(match, result.tickStartMs)
+            this.buildMatchSnapshot(match, result.stepServerTimeMs)
         );
     }
 
@@ -743,12 +767,24 @@ export class MatchManager {
      * Advances the authoritative simulation by one fixed step without constructing
      * a snapshot unless an immediate event-driven broadcast (FINISHED, PLAYING kick,
      * or goal scored) requires one.
+     *
+     * `stepServerTimeMs` lets multi-step catch-up bursts assign each step its
+     * true simulated timestamp (`callbackNowMs - (stepsToRun - 1 - i) * fixedStepMs`)
+     * instead of compressing multiple physics steps into identical wall-clock timestamps.
      */
     private stepMatch(
         match: ActiveMatch,
-        dt: number
-    ): { tickStartMs: number; emittedSnapshot: SimulationSnapshot | null } {
+        dt: number,
+        stepServerTimeMsOverride?: number
+    ): {
+        stepServerTimeMs: number;
+        emittedSnapshot: SimulationSnapshot | null;
+    } {
         const tickStartMs = this.monotonicNow();
+        const stepServerTimeMs = Math.max(
+            match.lastSnapshotServerTimeMs,
+            stepServerTimeMsOverride ?? tickStartMs
+        );
 
         // Neutralize directional inputs independently for any player whose
         // last valid input packet is older than staleInputTimeoutMs.
@@ -796,7 +832,7 @@ export class MatchManager {
             this.useElapsedClock && match.startedAtMonotonicMs !== null
                 ? Math.max(
                       0,
-                      (tickStartMs - match.startedAtMonotonicMs) / 1000
+                      (stepServerTimeMs - match.startedAtMonotonicMs) / 1000
                   )
                 : undefined;
 
@@ -850,18 +886,18 @@ export class MatchManager {
 
         if (currentPhase === GameState.FINISHED) {
             // Emit the final FINISHED snapshot before completeMatch() triggers room cleanup.
-            emittedSnapshot = this.buildMatchSnapshot(match, tickStartMs);
+            emittedSnapshot = this.buildMatchSnapshot(match, stepServerTimeMs);
             this.emitMatchSnapshot(match, emittedSnapshot);
             this.completeMatch(match.id);
         } else if ((wasPlaying && hadKick) || goalScored) {
             // Immediately broadcast kick (during PLAYING only) and goal events,
             // bypassing the periodic tick cadence. Uses the current simulation tick
             // without incrementing it.
-            emittedSnapshot = this.buildMatchSnapshot(match, tickStartMs);
+            emittedSnapshot = this.buildMatchSnapshot(match, stepServerTimeMs);
             this.emitMatchSnapshot(match, emittedSnapshot);
         }
 
-        return { tickStartMs, emittedSnapshot };
+        return { stepServerTimeMs, emittedSnapshot };
     }
 
     /**
@@ -900,16 +936,22 @@ export class MatchManager {
         match.lastLoopAtMs = callbackNowMs;
         match.accumulatorMs += elapsedMs;
 
+        const stepsToRun = Math.min(
+            Math.floor(match.accumulatorMs / fixedStepMs),
+            this.maxCatchUpSteps
+        );
         let stepsExecuted = 0;
-        let lastTickStartMs = callbackNowMs;
+        let lastStepServerTimeMs = callbackNowMs;
 
-        while (
-            match.accumulatorMs >= fixedStepMs &&
-            stepsExecuted < this.maxCatchUpSteps
-        ) {
+        for (let stepIndex = 0; stepIndex < stepsToRun; stepIndex++) {
             match.accumulatorMs -= fixedStepMs;
-            const stepResult = this.stepMatch(match, dt);
-            lastTickStartMs = stepResult.tickStartMs;
+            // Space catch-up step timestamps at fixedStepMs intervals ending at
+            // callbackNowMs so immediate + periodic snapshots within a burst
+            // preserve true simulation spacing without drifting behind real time.
+            const stepServerTimeMs =
+                callbackNowMs - (stepsToRun - 1 - stepIndex) * fixedStepMs;
+            const stepResult = this.stepMatch(match, dt, stepServerTimeMs);
+            lastStepServerTimeMs = stepResult.stepServerTimeMs;
             stepsExecuted += 1;
 
             // Stop immediately if the match finished or was abandoned mid-catch-up.
@@ -935,7 +977,7 @@ export class MatchManager {
             match.accumulatorMs = 0;
         }
 
-        // Tick-aligned periodic snapshot broadcast (e.g. every 3rd tick at 60 Hz = exact 20 Hz).
+        // Tick-aligned periodic snapshot broadcast (default: every 2nd tick at 60 Hz = exact 30 Hz).
         // Because emitMatchSnapshot updates lastBroadcastTick to match.tick, immediate
         // event-driven broadcasts cannot be followed by a duplicate periodic broadcast.
         if (
@@ -944,7 +986,10 @@ export class MatchManager {
             match.game.matchState.state !== GameState.FINISHED &&
             match.tick - match.lastBroadcastTick >= this.broadcastEveryNTicks
         ) {
-            const snapshot = this.buildMatchSnapshot(match, lastTickStartMs);
+            const snapshot = this.buildMatchSnapshot(
+                match,
+                lastStepServerTimeMs
+            );
             this.emitMatchSnapshot(match, snapshot);
         }
 
@@ -1104,6 +1149,15 @@ export class MatchManager {
         const emitEndMs = this.monotonicNow();
         t.emitDurationStats.record(Math.max(0, emitEndMs - emitStartMs));
         match.lastBroadcastTick = match.tick;
+        if (
+            typeof snapshot.serverTimeMs === "number" &&
+            Number.isFinite(snapshot.serverTimeMs)
+        ) {
+            match.lastSnapshotServerTimeMs = Math.max(
+                match.lastSnapshotServerTimeMs,
+                snapshot.serverTimeMs
+            );
+        }
     }
 
     private recordTickTelemetry(

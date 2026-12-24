@@ -20,7 +20,10 @@ import {
     LocalPlayerPredictor,
     type LocalPlayerPredictorMetrics,
 } from "./network/LocalPlayerPredictor";
-import { SnapshotInterpolator } from "./network/SnapshotInterpolator";
+import {
+    SnapshotInterpolator,
+    type SnapshotInterpolatorMetrics,
+} from "./network/SnapshotInterpolator";
 import { Input } from "./input/Input";
 import { InputTransmitter } from "./input/InputTransmitter";
 import { PlayerInputReader } from "./input/PlayerInputReader";
@@ -44,12 +47,7 @@ export interface GameClientPerfMetrics {
     renderer: "webgl2" | "pixi";
     network: ClientNetworkMetricsSnapshot;
     predictor: LocalPlayerPredictorMetrics;
-    interpolator: {
-        bufferedCount: number;
-        lastAcceptedTick: number;
-        extrapolationFrames: number;
-        freezeFrames: number;
-    };
+    interpolator: SnapshotInterpolatorMetrics;
 }
 
 const PING_INTERVAL_MS = 2_000;
