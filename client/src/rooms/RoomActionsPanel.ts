@@ -3,6 +3,7 @@ import type {
     JoinRoomInput,
     MaxPlayersOption,
 } from "./roomTypes";
+import { describeRoomError } from "./roomErrors";
 import { background } from "../scene/background";
 import { bindPasswordToggles, FieldLock } from "../ui/form";
 import { beside, pageField } from "../ui/page";
@@ -11,18 +12,13 @@ const ALLOWED_MAX_PLAYERS: readonly MaxPlayersOption[] = [2, 4, 6];
 const DEFAULT_MAX_PLAYERS: MaxPlayersOption = 4;
 
 /** Our words for what the server says when it can't open a room. */
-const ROOM_ERRORS: Record<string, string> = {
+const FORM_ERRORS: Record<string, string> = {
     "A room with that name already exists": "A room with that name already exists. Try another name.",
     "Room not found": "Wrong room name or password.",
     "Incorrect room password": "Wrong room name or password.",
     "Room is full": "That room is full.",
     "Match has already started in this room": "The match in that room has already started.",
 };
-
-function describeRoomError(err: unknown, fallback: string): string {
-    if (!(err instanceof Error) || !err.message) return fallback;
-    return ROOM_ERRORS[err.message] ?? err.message;
-}
 
 const BACK = `
     <div class="tbg-page-leave">
@@ -221,7 +217,7 @@ export class RoomActionsPanel {
             this.setBannerError(
                 root,
                 "create",
-                describeRoomError(err, "The room couldn’t be created. Please try again.")
+                describeRoomError(err, FORM_ERRORS, "The room couldn’t be created. Please try again.")
             );
             this.setSubmitting(root, "create", false);
         }
@@ -262,7 +258,7 @@ export class RoomActionsPanel {
             this.setBannerError(
                 root,
                 "join",
-                describeRoomError(err, "The room couldn’t be joined. Please try again.")
+                describeRoomError(err, FORM_ERRORS, "The room couldn’t be joined. Please try again.")
             );
             this.setSubmitting(root, "join", false);
         }

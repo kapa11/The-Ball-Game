@@ -14,6 +14,7 @@ import {
     type RoomSessionState,
     type RoomTeam,
 } from "../rooms/roomTypes";
+import { describeRoomError, OTHER_TAB } from "../rooms/roomErrors";
 import type { Seat } from "../scene/BallScene";
 import { background } from "../scene/background";
 import { escapeHtml } from "../ui/list";
@@ -57,15 +58,19 @@ const RULES: Record<RuleName, Rule> = {
 };
 const RULE_NAMES = Object.keys(RULES) as RuleName[];
 
+const ROOM_GONE = "You’re no longer in this room. Leave it and join again.";
 /** The server's words for things that can go wrong here, and ours. */
 const LOBBY_ERRORS: Record<string, string> = {
     "RED team is full": "The orange team is full.",
     "BLUE team is full": "The blue team is full.",
-    "You are not in a room": "You’re no longer in this room. Leave it and join again.",
-    "Room not found": "You’re no longer in this room. Leave it and join again.",
+    "Player is not a member of this room": ROOM_GONE,
+    "You are not in a room": ROOM_GONE,
+    "Room not found": ROOM_GONE,
 };
 /** How long an error stays when nothing else is done. */
 const ERROR_MS = 8000;
+/** How long the server has to send the room after the connection comes back. */
+const RETURN_MS = 3000;
 
 /** The room before a match: a team on each side of the ball, and a panel on it for every place. */
 export class RoomLobbyUI {
@@ -76,6 +81,9 @@ export class RoomLobbyUI {
     private state: RoomSessionState;
     private error: string | null = null;
     private errorTimeout: number | null = null;
+    /** What to say while this page isn't connected to the room. */
+    private offline: string | null = null;
+    private returnTimeout: number | null = null;
     private readonly onMatchStarting: (
         state: RoomSessionState,
         matchId: string
@@ -90,6 +98,7 @@ export class RoomLobbyUI {
     private copyTimeout: number | null = null;
     private unsubRoomState: (() => void) | null = null;
     private unsubMatchStarting: (() => void) | null = null;
+    private unsubConnection: (() => void) | null = null;
 
     constructor(
         container: HTMLElement,
@@ -117,8 +126,10 @@ export class RoomLobbyUI {
                 return;
             }
             this.state = nextState;
+            this.offline = null;
             this.update();
         });
+        this.unsubConnection = this.watchConnection();
 
         this.unsubMatchStarting = this.socketClient.onMatchStarting(
             ({ room, matchId }) => {
@@ -146,10 +157,42 @@ export class RoomLobbyUI {
         this.unsubRoomState = null;
         this.unsubMatchStarting?.();
         this.unsubMatchStarting = null;
+        this.unsubConnection?.();
+        this.unsubConnection = null;
         if (this.copyTimeout !== null) window.clearTimeout(this.copyTimeout);
         if (this.errorTimeout !== null) window.clearTimeout(this.errorTimeout);
         this.rootEl?.remove();
         this.rootEl = null;
+    }
+
+    /** Says so when the connection is lost. The server sends the room again once it is back. */
+    private watchConnection(): () => void {
+        const socket = this.socketClient.getSocket();
+        const stopWaiting = () => {
+            if (this.returnTimeout !== null) window.clearTimeout(this.returnTimeout);
+            this.returnTimeout = null;
+        };
+        const say = (words: string) => {
+            stopWaiting();
+            this.offline = words;
+            this.update();
+        };
+        const onConnect = () => {
+            stopWaiting();
+            this.returnTimeout = window.setTimeout(() => {
+                if (this.offline !== null) say(ROOM_GONE);
+            }, RETURN_MS);
+        };
+        const unsubDisconnect = this.socketClient.onDisconnect((reason) =>
+            // The server only does this when the same player connects from somewhere else.
+            say(reason === "io server disconnect" ? OTHER_TAB : "Connection lost. Reconnecting...")
+        );
+        socket.on("connect", onConnect);
+        return () => {
+            stopWaiting();
+            unsubDisconnect();
+            socket.off("connect", onConnect);
+        };
     }
 
     /* ---- What the room is like now ---- */
@@ -311,13 +354,13 @@ export class RoomLobbyUI {
         if (start) {
             if (!isHost && start === document.activeElement) ready?.focus({ preventScroll: true });
             start.hidden = !isHost;
-            setOff(start, waitingFor !== "");
+            setOff(start, waitingFor !== "" || this.offline !== null);
         }
         // Only when it changes, so screen readers don't repeat it.
         const status = this.find("#tbg-lobby-status");
-        const words = this.error ?? waitingFor;
+        const words = this.error ?? this.offline ?? waitingFor;
         if (status && status.textContent !== words) status.textContent = words;
-        status?.toggleAttribute("data-wrong", this.error !== null);
+        status?.toggleAttribute("data-wrong", (this.error ?? this.offline) !== null);
 
         background.set({ seats: this.getSeats() });
     }
@@ -485,9 +528,12 @@ export class RoomLobbyUI {
         this.setError(null);
         try {
             const room = await action();
-            if (room) this.state = room;
+            if (room) {
+                this.state = room;
+                this.offline = null;
+            }
         } catch (err) {
-            this.setError((err instanceof Error && LOBBY_ERRORS[err.message]) || failed);
+            this.setError(describeRoomError(err, LOBBY_ERRORS, failed));
         } finally {
             if (!overlap) this.waiting = false;
         }
@@ -528,10 +574,12 @@ export class RoomLobbyUI {
         try {
             await this.socketClient.leaveRoom();
             this.onLeaveMatch();
-        } catch {
+        } catch (err) {
             this.isLeaving = false;
             button.textContent = "Leave room";
-            this.setError("You couldn’t leave the room. Please try again.");
+            this.setError(
+                describeRoomError(err, LOBBY_ERRORS, "You couldn’t leave the room. Please try again.")
+            );
             this.update();
         }
     }

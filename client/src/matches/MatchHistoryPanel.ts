@@ -1,5 +1,6 @@
 import type { MatchHistoryItem, MatchHistoryResponse } from "../../../shared/protocol.ts";
 import { getMatchHistory, MatchesApiError } from "../api/matches";
+import { SESSION_EXPIRED } from "../rooms/roomErrors";
 import { TEAM_NAMES } from "../rooms/roomTypes";
 import { background } from "../scene/background";
 import { bindPointing, escapeHtml, markChosen } from "../ui/list";
@@ -203,7 +204,7 @@ export class MatchHistoryPanel {
             this.error = {
                 during: kind,
                 message: expired
-                    ? "Your session has expired. Sign out and sign in again."
+                    ? SESSION_EXPIRED
                     : kind === "more"
                       ? "The older matches couldn’t be loaded."
                       : "Your matches couldn’t be loaded.",

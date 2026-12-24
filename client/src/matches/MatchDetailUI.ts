@@ -2,9 +2,10 @@ import type {
     MatchDetailParticipant,
     MatchDetailResponse,
 } from "../../../shared/protocol.ts";
-import { getMatchDetail } from "../api/matches";
+import { getMatchDetail, MatchesApiError } from "../api/matches";
 import { auth } from "../auth/auth";
 import type { AuthenticatedUser } from "../auth/AuthUI";
+import { SESSION_EXPIRED } from "../rooms/roomErrors";
 import { TEAM_NAMES } from "../rooms/roomTypes";
 import { background } from "../scene/background";
 import { escapeHtml } from "../ui/list";
@@ -124,11 +125,12 @@ export class MatchDetailUI {
         try {
             const match = await getMatchDetail(this.matchId);
             if (!this.destroyed) this.render(match);
-        } catch {
+        } catch (err) {
             if (this.destroyed) return;
+            const expired = err instanceof MatchesApiError && err.status === 401;
             this.setWords(`
                 <h1>Match details</h1>
-                <p class="tbg-page-note" role="alert">This match couldn’t be loaded.</p>
+                <p class="tbg-page-note" role="alert">${expired ? SESSION_EXPIRED : "This match couldn’t be loaded."}</p>
                 <button type="button" class="tbg-page-main" id="tbg-detail-retry">Try again</button>
             `);
             this.rootEl
