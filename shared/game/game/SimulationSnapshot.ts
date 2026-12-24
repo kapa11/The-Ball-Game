@@ -27,6 +27,7 @@ export interface SimulationSnapshot {
     durationSeconds: number;
     remainingSeconds: number;
     goalLimit: number;
+    tick: number;
     serverTimeMs?: number;
     phase: GameState;
 }

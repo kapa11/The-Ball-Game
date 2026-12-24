@@ -57,6 +57,7 @@ export type GameSnapshot = {
     durationSeconds: number;
     remainingSeconds: number;
     goalLimit: number;
+    tick: number;
     serverTimeMs?: number;
     phase: MatchPhase;
 };

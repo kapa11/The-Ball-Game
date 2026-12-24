@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { performance } from "node:perf_hooks";
 import { Game } from "../../../shared/game/Game.ts";
 import { GameState } from "../../../shared/game/game/GameState.ts";
 import type { PlayerInputs, Team } from "../../../shared/game/game/PlayerData.ts";
@@ -53,6 +54,33 @@ export interface MatchArchiveRecord {
     }[];
 }
 
+export interface MatchTimingTelemetry {
+    matchId: string;
+    tick: number;
+    totalSteps: number;
+    stepsPerSecond: number;
+    avgTickDurationMs: number;
+    maxTickDurationMs: number;
+    lastSchedulingDelayMs: number;
+    maxSchedulingDelayMs: number;
+    catchUpSteps: number;
+    droppedSteps: number;
+}
+
+interface InternalTimingTelemetry {
+    totalSteps: number;
+    totalTickDurationMs: number;
+    maxTickDurationMs: number;
+    lastSchedulingDelayMs: number;
+    maxSchedulingDelayMs: number;
+    catchUpSteps: number;
+    droppedSteps: number;
+    windowStartMs: number;
+    windowSteps: number;
+    lastStepsPerSecond: number;
+    lastLoggedAtMs: number;
+}
+
 interface ActiveMatch {
     id: string;
     status: MatchStatus;
@@ -69,8 +97,14 @@ interface ActiveMatch {
     redScore: number;
     blueScore: number;
     abandonReason: string | null;
-    tickTimer: ReturnType<typeof setInterval> | null;
+    tick: number;
+    startedAtMonotonicMs: number | null;
+    accumulatorMs: number;
+    lastLoopAtMs: number | null;
+    expectedCallbackAtMs: number | null;
+    loopTimer: ReturnType<typeof setTimeout> | null;
     lastBroadcastTime: number;
+    telemetry: InternalTimingTelemetry;
 }
 
 export interface MatchLifecycleHooks {
@@ -107,8 +141,14 @@ export interface MatchManagerOptions {
     tickRate?: number;
     broadcastIntervalMs?: number;
     staleInputTimeoutMs?: number;
+    maxCatchUpSteps?: number;
     autoTick?: boolean;
+    /** Wall-clock time in epoch milliseconds (used for Date records). Defaults to Date.now. */
     now?: () => number;
+    /** Monotonic clock in milliseconds (used for ticks, scheduling, timeouts). Defaults to performance.now(). */
+    monotonicNow?: () => number;
+    enableTelemetryLogging?: boolean;
+    telemetryLogIntervalMs?: number;
     hooks?: MatchLifecycleHooks;
 }
 
@@ -117,6 +157,9 @@ const DEFAULT_MAX_PLAYERS_PER_TEAM = 5;
 const DEFAULT_TICK_RATE = 60;
 const DEFAULT_BROADCAST_INTERVAL_MS = 50;
 const DEFAULT_STALE_INPUT_TIMEOUT_MS = 750;
+const DEFAULT_MAX_CATCH_UP_STEPS = 5;
+const DEFAULT_TELEMETRY_LOG_INTERVAL_MS = 10_000;
+const TELEMETRY_SPS_WINDOW_MS = 1_000;
 
 function createNeutralInput(): PlayerInput {
     return {
@@ -141,9 +184,13 @@ export class MatchManager {
     private readonly tickRate: number;
     private readonly broadcastIntervalMs: number;
     private readonly staleInputTimeoutMs: number;
+    private readonly maxCatchUpSteps: number;
     private readonly autoTick: boolean;
-    private readonly now: () => number;
-    private readonly useWallClock: boolean;
+    private readonly wallClockNow: () => number;
+    private readonly monotonicNow: () => number;
+    private readonly useElapsedClock: boolean;
+    private readonly enableTelemetryLogging: boolean;
+    private readonly telemetryLogIntervalMs: number;
     private readonly hooks: MatchLifecycleHooks;
 
     constructor(options: MatchManagerOptions = {}) {
@@ -161,9 +208,25 @@ export class MatchManager {
             options.broadcastIntervalMs ?? DEFAULT_BROADCAST_INTERVAL_MS;
         this.staleInputTimeoutMs =
             options.staleInputTimeoutMs ?? DEFAULT_STALE_INPUT_TIMEOUT_MS;
+        this.maxCatchUpSteps = Math.max(
+            1,
+            Math.floor(options.maxCatchUpSteps ?? DEFAULT_MAX_CATCH_UP_STEPS)
+        );
         this.autoTick = options.autoTick ?? true;
-        this.now = options.now ?? Date.now;
-        this.useWallClock = options.now !== undefined || this.autoTick;
+        this.wallClockNow = options.now ?? Date.now;
+        // Preserve backward compatibility with tests injecting only `now`, while
+        // defaulting production to Node's monotonic performance.now() clock.
+        this.monotonicNow =
+            options.monotonicNow ?? options.now ?? (() => performance.now());
+        this.useElapsedClock =
+            options.monotonicNow !== undefined ||
+            options.now !== undefined ||
+            this.autoTick;
+        this.enableTelemetryLogging =
+            options.enableTelemetryLogging ??
+            process.env.TBG_TIMING_TELEMETRY === "1";
+        this.telemetryLogIntervalMs =
+            options.telemetryLogIntervalMs ?? DEFAULT_TELEMETRY_LOG_INTERVAL_MS;
         this.hooks = options.hooks ?? {};
     }
 
@@ -175,6 +238,7 @@ export class MatchManager {
             goalLimit: settings?.goalLimit ?? this.goalLimit,
         });
 
+        const monoNow = this.monotonicNow();
         const match: ActiveMatch = {
             id,
             status: "WAITING",
@@ -189,14 +253,32 @@ export class MatchManager {
             lastInputAtMs: new Map<string, number>(),
             lastInputSeq: new Map<string, number>(),
             participants: new Map<string, MatchParticipant>(),
-            createdAt: new Date(this.now()),
+            createdAt: new Date(this.wallClockNow()),
             startedAt: null,
             endedAt: null,
             redScore: 0,
             blueScore: 0,
             abandonReason: null,
-            tickTimer: null,
-            lastBroadcastTime: 0,
+            tick: 0,
+            startedAtMonotonicMs: null,
+            accumulatorMs: 0,
+            lastLoopAtMs: null,
+            expectedCallbackAtMs: null,
+            loopTimer: null,
+            lastBroadcastTime: -Infinity,
+            telemetry: {
+                totalSteps: 0,
+                totalTickDurationMs: 0,
+                maxTickDurationMs: 0,
+                lastSchedulingDelayMs: 0,
+                maxSchedulingDelayMs: 0,
+                catchUpSteps: 0,
+                droppedSteps: 0,
+                windowStartMs: monoNow,
+                windowSteps: 0,
+                lastStepsPerSecond: 0,
+                lastLoggedAtMs: monoNow,
+            },
         };
 
         this.activeMatches.set(id, match);
@@ -239,15 +321,51 @@ export class MatchManager {
             return null;
         }
 
-        const nowMs = this.now();
-        if (this.useWallClock && match.startedAt && match.status === "PLAYING") {
+        const nowMonotonicMs = this.monotonicNow();
+        if (
+            this.useElapsedClock &&
+            match.startedAtMonotonicMs !== null &&
+            match.status === "PLAYING"
+        ) {
             match.game.matchState.matchTime = Math.max(
                 0,
-                (nowMs - match.startedAt.getTime()) / 1000
+                (nowMonotonicMs - match.startedAtMonotonicMs) / 1000
             );
         }
 
-        return match.game.getSnapshot(nowMs);
+        return match.game.getSnapshot(nowMonotonicMs, match.tick);
+    }
+
+    public getMatchTimingTelemetry(
+        matchId: string
+    ): MatchTimingTelemetry | null {
+        const match = this.activeMatches.get(matchId);
+        if (!match) {
+            return null;
+        }
+
+        const t = match.telemetry;
+        const avgTickDurationMs =
+            t.totalSteps > 0 ? t.totalTickDurationMs / t.totalSteps : 0;
+
+        let stepsPerSecond = t.lastStepsPerSecond;
+        const elapsedWindowMs = Math.max(0, this.monotonicNow() - t.windowStartMs);
+        if (stepsPerSecond === 0 && elapsedWindowMs > 0 && t.windowSteps > 0) {
+            stepsPerSecond = (t.windowSteps * 1000) / elapsedWindowMs;
+        }
+
+        return {
+            matchId: match.id,
+            tick: match.tick,
+            totalSteps: t.totalSteps,
+            stepsPerSecond,
+            avgTickDurationMs,
+            maxTickDurationMs: t.maxTickDurationMs,
+            lastSchedulingDelayMs: t.lastSchedulingDelayMs,
+            maxSchedulingDelayMs: t.maxSchedulingDelayMs,
+            catchUpSteps: t.catchUpSteps,
+            droppedSteps: t.droppedSteps,
+        };
     }
 
     public getFinishedMatch(matchId: string): MatchArchiveRecord | null {
@@ -365,7 +483,7 @@ export class MatchManager {
             username: player.username,
             displayName: player.displayName,
             team,
-            joinedAt: new Date(),
+            joinedAt: new Date(this.wallClockNow()),
             leftAt: null,
             connected: true,
         };
@@ -397,7 +515,7 @@ export class MatchManager {
         const participant = match.participants.get(playerId);
         if (participant) {
             participant.connected = false;
-            participant.leftAt = new Date();
+            participant.leftAt = new Date(this.wallClockNow());
         }
 
         match.game.removePlayer(playerId);
@@ -448,8 +566,28 @@ export class MatchManager {
             );
         }
 
+        const monoNow = this.monotonicNow();
         match.status = "PLAYING";
-        match.startedAt = new Date(this.now());
+        match.startedAt = new Date(this.wallClockNow());
+        match.startedAtMonotonicMs = monoNow;
+        match.tick = 0;
+        match.accumulatorMs = 0;
+        match.lastLoopAtMs = monoNow;
+        match.expectedCallbackAtMs = null;
+        match.lastBroadcastTime = -Infinity;
+        match.telemetry = {
+            totalSteps: 0,
+            totalTickDurationMs: 0,
+            maxTickDurationMs: 0,
+            lastSchedulingDelayMs: 0,
+            maxSchedulingDelayMs: 0,
+            catchUpSteps: 0,
+            droppedSteps: 0,
+            windowStartMs: monoNow,
+            windowSteps: 0,
+            lastStepsPerSecond: 0,
+            lastLoggedAtMs: monoNow,
+        };
         match.redScore = 0;
         match.blueScore = 0;
         match.game.resetForKickoff();
@@ -510,7 +648,7 @@ export class MatchManager {
             match.lastInputSeq.set(playerId, seq);
         }
 
-        match.lastInputAtMs.set(playerId, this.now());
+        match.lastInputAtMs.set(playerId, this.monotonicNow());
 
         const previousInput = match.inputs.get(playerId);
         const rawKick = input.kick === true;
@@ -538,7 +676,7 @@ export class MatchManager {
             return null;
         }
 
-        const nowMs = this.now();
+        const tickStartMs = this.monotonicNow();
 
         // Neutralize directional inputs independently for any player whose
         // last valid input packet is older than staleInputTimeoutMs.
@@ -546,7 +684,7 @@ export class MatchManager {
             const lastAt = match.lastInputAtMs.get(playerId);
             if (
                 lastAt !== undefined &&
-                nowMs - lastAt >= this.staleInputTimeoutMs
+                tickStartMs - lastAt >= this.staleInputTimeoutMs
             ) {
                 playerInput.up = false;
                 playerInput.down = false;
@@ -566,8 +704,11 @@ export class MatchManager {
         const prevRedScore = match.redScore;
         const prevBlueScore = match.blueScore;
         const authoritativeElapsed =
-            this.useWallClock && match.startedAt
-                ? Math.max(0, (nowMs - match.startedAt.getTime()) / 1000)
+            this.useElapsedClock && match.startedAtMonotonicMs !== null
+                ? Math.max(
+                      0,
+                      (tickStartMs - match.startedAtMonotonicMs) / 1000
+                  )
                 : undefined;
 
         const rawSnapshot = match.game.update(
@@ -575,9 +716,16 @@ export class MatchManager {
             match.inputs,
             authoritativeElapsed
         );
+        match.tick += 1;
+
+        const tickEndMs = this.monotonicNow();
+        const tickDurationMs = Math.max(0, tickEndMs - tickStartMs);
+        this.recordTickTelemetry(match, tickEndMs, tickDurationMs);
+
         const snapshot: SimulationSnapshot = {
             ...rawSnapshot,
-            serverTimeMs: nowMs,
+            tick: match.tick,
+            serverTimeMs: tickStartMs,
         };
 
         // Consume latched kicks exactly once after this simulation tick.
@@ -596,15 +744,100 @@ export class MatchManager {
         if (snapshot.phase === GameState.FINISHED) {
             // Emit the final FINISHED snapshot before completeMatch() triggers room cleanup.
             this.hooks.onMatchSnapshot?.(match.id, snapshot);
-            match.lastBroadcastTime = nowMs;
+            match.lastBroadcastTime = tickStartMs;
             this.completeMatch(matchId);
         } else if (hadKick || goalScored) {
             // Immediately broadcast kick and goal events, bypassing the 20 Hz throttle.
+            // Uses the current simulation tick without incrementing it.
             this.hooks.onMatchSnapshot?.(match.id, snapshot);
-            match.lastBroadcastTime = nowMs;
+            match.lastBroadcastTime = tickStartMs;
         }
 
         return snapshot;
+    }
+
+    /**
+     * Advances a match's fixed-timestep accumulator using the monotonic clock.
+     * Runs up to `maxCatchUpSteps` fixed-dt simulation steps; if accumulated
+     * time still reaches or exceeds a full step after hitting the catch-up cap,
+     * the dropped whole steps are counted in telemetry and `accumulatorMs` is
+     * reset to `0` to prevent a spiral of death under heavy event-loop stalls.
+     */
+    public advanceMatchClock(matchId: string): number {
+        const match = this.activeMatches.get(matchId);
+        if (!match || match.status !== "PLAYING") {
+            return 0;
+        }
+
+        const fixedStepMs = 1000 / this.tickRate;
+        const dt = 1 / this.tickRate;
+        const callbackNowMs = this.monotonicNow();
+
+        if (match.expectedCallbackAtMs !== null) {
+            const delayMs = Math.max(
+                0,
+                callbackNowMs - match.expectedCallbackAtMs
+            );
+            match.telemetry.lastSchedulingDelayMs = delayMs;
+            if (delayMs > match.telemetry.maxSchedulingDelayMs) {
+                match.telemetry.maxSchedulingDelayMs = delayMs;
+            }
+        }
+
+        const elapsedMs =
+            match.lastLoopAtMs !== null
+                ? Math.max(0, callbackNowMs - match.lastLoopAtMs)
+                : 0;
+        match.lastLoopAtMs = callbackNowMs;
+        match.accumulatorMs += elapsedMs;
+
+        let stepsExecuted = 0;
+        let latestSnapshot: SimulationSnapshot | null = null;
+
+        while (
+            match.accumulatorMs >= fixedStepMs &&
+            stepsExecuted < this.maxCatchUpSteps
+        ) {
+            match.accumulatorMs -= fixedStepMs;
+            latestSnapshot = this.tickMatch(match.id, dt);
+            stepsExecuted += 1;
+
+            // Stop immediately if the match finished or was abandoned mid-catch-up.
+            if (!latestSnapshot || match.status !== "PLAYING") {
+                break;
+            }
+        }
+
+        if (stepsExecuted > 1) {
+            match.telemetry.catchUpSteps += stepsExecuted - 1;
+        }
+
+        // Bounded catch-up policy: if accumulated debt still exceeds one full
+        // step after hitting maxCatchUpSteps, discard the dropped whole steps
+        // and reset the accumulator to 0 so the loop recovers cleanly without
+        // carrying floating-point remainder debt into the next callback.
+        if (
+            match.status === "PLAYING" &&
+            match.accumulatorMs >= fixedStepMs
+        ) {
+            const dropped = Math.floor(match.accumulatorMs / fixedStepMs);
+            match.telemetry.droppedSteps += dropped;
+            match.accumulatorMs = 0;
+        }
+
+        if (
+            latestSnapshot &&
+            match.status === "PLAYING" &&
+            latestSnapshot.phase !== GameState.FINISHED
+        ) {
+            const nowMs = this.monotonicNow();
+            if (nowMs - match.lastBroadcastTime >= this.broadcastIntervalMs) {
+                this.hooks.onMatchSnapshot?.(match.id, latestSnapshot);
+                match.lastBroadcastTime = nowMs;
+            }
+        }
+
+        return stepsExecuted;
     }
 
     public completeMatch(matchId: string): MatchSummaryPayload | null {
@@ -616,7 +849,7 @@ export class MatchManager {
         this.stopLoop(match);
 
         match.status = "COMPLETED";
-        match.endedAt = new Date(this.now());
+        match.endedAt = new Date(this.wallClockNow());
         match.redScore = match.game.matchState.scoreLeft;
         match.blueScore = match.game.matchState.scoreRight;
         match.inputs.clear();
@@ -647,7 +880,7 @@ export class MatchManager {
 
         this.stopLoop(match);
 
-        const endedAt = new Date(this.now());
+        const endedAt = new Date(this.wallClockNow());
         match.status = "ABANDONED";
         match.endedAt = endedAt;
         match.abandonReason = reason;
@@ -714,32 +947,84 @@ export class MatchManager {
         this.playerToMatchId.clear();
     }
 
+    private recordTickTelemetry(
+        match: ActiveMatch,
+        nowMonotonicMs: number,
+        tickDurationMs: number
+    ): void {
+        const t = match.telemetry;
+        t.totalSteps += 1;
+        t.totalTickDurationMs += tickDurationMs;
+        if (tickDurationMs > t.maxTickDurationMs) {
+            t.maxTickDurationMs = tickDurationMs;
+        }
+
+        t.windowSteps += 1;
+        const windowElapsedMs = nowMonotonicMs - t.windowStartMs;
+        if (windowElapsedMs >= TELEMETRY_SPS_WINDOW_MS) {
+            t.lastStepsPerSecond = (t.windowSteps * 1000) / windowElapsedMs;
+            t.windowStartMs = nowMonotonicMs;
+            t.windowSteps = 0;
+        }
+
+        if (
+            this.enableTelemetryLogging &&
+            nowMonotonicMs - t.lastLoggedAtMs >= this.telemetryLogIntervalMs
+        ) {
+            t.lastLoggedAtMs = nowMonotonicMs;
+            const summary = this.getMatchTimingTelemetry(match.id);
+            if (summary) {
+                console.debug("[MatchTimingTelemetry]", {
+                    matchId: summary.matchId,
+                    tick: summary.tick,
+                    sps: Number(summary.stepsPerSecond.toFixed(1)),
+                    avgTickMs: Number(summary.avgTickDurationMs.toFixed(3)),
+                    maxTickMs: Number(summary.maxTickDurationMs.toFixed(3)),
+                    maxDelayMs: Number(summary.maxSchedulingDelayMs.toFixed(2)),
+                    catchUpSteps: summary.catchUpSteps,
+                    droppedSteps: summary.droppedSteps,
+                });
+            }
+        }
+    }
+
     private startLoop(match: ActiveMatch): void {
-        if (match.tickTimer !== null) {
+        if (match.loopTimer !== null) {
             return;
         }
 
-        const dt = 1 / this.tickRate;
+        const fixedStepMs = 1000 / this.tickRate;
 
-        match.tickTimer = setInterval(() => {
-            const snapshot = this.tickMatch(match.id, dt);
-            if (!snapshot || snapshot.phase === GameState.FINISHED) {
+        const scheduleNext = () => {
+            if (match.status !== "PLAYING") {
+                match.loopTimer = null;
+                match.expectedCallbackAtMs = null;
                 return;
             }
 
-            const now = this.now();
-            if (now - match.lastBroadcastTime >= this.broadcastIntervalMs) {
-                this.hooks.onMatchSnapshot?.(match.id, snapshot);
-                match.lastBroadcastTime = now;
-            }
-        }, 1000 / this.tickRate);
+            const delayMs = Math.max(
+                1,
+                Math.round(fixedStepMs - match.accumulatorMs)
+            );
+            match.expectedCallbackAtMs = this.monotonicNow() + delayMs;
+            match.loopTimer = setTimeout(() => {
+                match.loopTimer = null;
+                this.advanceMatchClock(match.id);
+                if (match.status === "PLAYING") {
+                    scheduleNext();
+                }
+            }, delayMs);
+        };
+
+        scheduleNext();
     }
 
     private stopLoop(match: ActiveMatch): void {
-        if (match.tickTimer !== null) {
-            clearInterval(match.tickTimer);
-            match.tickTimer = null;
+        if (match.loopTimer !== null) {
+            clearTimeout(match.loopTimer);
+            match.loopTimer = null;
         }
+        match.expectedCallbackAtMs = null;
     }
 
     private getConnectedPlayerCount(match: ActiveMatch): number {
