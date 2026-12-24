@@ -1,5 +1,6 @@
 import { Container, Graphics } from "pixi.js";
 import { Field } from "../../../../shared/game/objects/Field.ts";
+import { TEAM_COLOURS } from "../teamColours";
 
 export interface StadiumGeometryMetrics {
     pitchLeft: number;
@@ -355,12 +356,12 @@ export class StadiumArchitectureRenderer extends Container {
         // Red team dugout
         g.roundRect(leftDugoutX, dugoutY, dugoutW, dugoutH, 3)
             .fill({ color: 0x1b2026 })
-            .stroke({ color: 0xef4444, width: 2 });
+            .stroke({ color: TEAM_COLOURS.RED, width: 2 });
 
         // Blue team dugout
         g.roundRect(rightDugoutX, dugoutY, dugoutW, dugoutH, 3)
             .fill({ color: 0x1b2026 })
-            .stroke({ color: 0x3b82f6, width: 2 });
+            .stroke({ color: TEAM_COLOURS.BLUE, width: 2 });
     }
 
     private drawAdvertisingBoards(): void {

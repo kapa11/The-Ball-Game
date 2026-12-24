@@ -1,4 +1,5 @@
 import { Container, Graphics } from "pixi.js";
+import { TEAM_COLOURS } from "../teamColours";
 import type { StadiumGeometryMetrics } from "./StadiumArchitectureRenderer";
 
 interface CrowdSection {
@@ -27,9 +28,9 @@ interface ActiveJumpCluster {
 
 // Tasteful stadium spectator palette (jerseys, jackets, scarves)
 const JERSEY_PALETTE = [
-    0xdc2626, // red home jersey
-    0xef4444, // bright red
-    0x991b1b, // deep red
+    0xd96a22, // orange home jersey
+    TEAM_COLOURS.RED, // bright orange
+    0x8a5130, // deep orange
     0x2563eb, // blue away jersey
     0x3b82f6, // bright blue
     0x1d4ed8, // deep blue
@@ -272,7 +273,7 @@ export class CrowdRenderer extends Container {
             const y0 = ewStartY + i * ewStep + 8;
             const y1 = ewStartY + (i + 1) * ewStep - 8;
 
-            // West lower tier (slightly biased toward RED home fans)
+            // West lower tier (slightly biased toward orange home fans)
             this.createRectSection(
                 m.standMidLeft + 14,
                 y0,
@@ -458,9 +459,9 @@ export class CrowdRenderer extends Container {
 
     private pickJerseyColor(side: "NORTH" | "SOUTH" | "EAST" | "WEST"): number {
         const roll = this.rand();
-        // Subtle home (red) end behind left goal and away (blue) end behind right goal
+        // Subtle home (orange) end behind left goal and away (blue) end behind right goal
         if (side === "WEST" && roll < 0.42) {
-            return roll < 0.24 ? 0xdc2626 : 0xef4444;
+            return roll < 0.24 ? 0xd96a22 : TEAM_COLOURS.RED;
         }
         if (side === "EAST" && roll < 0.42) {
             return roll < 0.24 ? 0x2563eb : 0x3b82f6;

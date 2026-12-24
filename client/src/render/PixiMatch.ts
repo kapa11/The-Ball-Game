@@ -58,7 +58,7 @@ export class PixiMatch {
                 let renderer = this.playerRenderers.get(player.id);
 
                 if (!renderer) {
-                    renderer = new PlayerRenderer();
+                    renderer = new PlayerRenderer(player.team);
                     this.playerRenderers.set(player.id, renderer);
                     this.entitiesLayer.addChild(renderer);
                 }
