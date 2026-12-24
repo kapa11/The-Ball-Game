@@ -11,6 +11,7 @@ import type {
 import type { SimulationSnapshot } from "../../shared/game/game/SimulationSnapshot.ts";
 
 import type { SocketClient } from "./network/SocketClient";
+import { SnapshotInterpolator } from "./network/SnapshotInterpolator";
 import { Input } from "./input/Input";
 import { InputTransmitter } from "./input/InputTransmitter";
 import { PlayerInputReader } from "./input/PlayerInputReader";
@@ -41,6 +42,7 @@ export class GameClient {
     readonly input: Input;
     readonly playerInputReader: PlayerInputReader;
     readonly inputTransmitter: InputTransmitter;
+    readonly snapshotInterpolator = new SnapshotInterpolator();
 
     /** What happens in the match, for the crowd and for sound later on. */
     readonly events = new StadiumEventBus();
@@ -49,6 +51,7 @@ export class GameClient {
     private fallback: PixiMatch | null = null;
 
     private latestSnapshot: SimulationSnapshot | null = null;
+    private displaySnapshot: SimulationSnapshot | null = null;
     private playerId: string | null = null;
     private matchId: string | null = null;
     private matchStatus: MatchStatus = "WAITING";
@@ -91,6 +94,9 @@ export class GameClient {
                 this.matchStatus = "WAITING";
                 this.input.reset();
                 this.inputTransmitter.resetState();
+                this.snapshotInterpolator.reset();
+                this.latestSnapshot = null;
+                this.displaySnapshot = null;
             }),
             this.socketClient.onMessage((message: ServerMessage) => {
                 if (message.type === "welcome") {
@@ -100,6 +106,10 @@ export class GameClient {
 
                 if (message.type === "state") {
                     this.latestSnapshot = message.snapshot;
+                    this.snapshotInterpolator.push(
+                        message.snapshot,
+                        performance.now()
+                    );
                     this.callbacks.onSnapshot?.(message.snapshot);
                 }
             }),
@@ -107,6 +117,9 @@ export class GameClient {
                 this.matchId = data.matchId;
                 this.matchStatus = data.status;
                 this.inputTransmitter.resetState();
+                this.snapshotInterpolator.reset();
+                this.latestSnapshot = null;
+                this.displaySnapshot = null;
                 console.log(
                     `Joined match ${this.matchId} as ${data.team} (${data.status})`
                 );
@@ -115,6 +128,9 @@ export class GameClient {
                 this.matchId = data.matchId;
                 this.matchStatus = data.status;
                 this.inputTransmitter.resetState();
+                this.snapshotInterpolator.reset();
+                this.latestSnapshot = null;
+                this.displaySnapshot = null;
                 console.log(`Match started: ${this.matchId}`);
             }),
             this.socketClient.onMatchCompleted((data: MatchSummaryPayload) => {
@@ -154,8 +170,9 @@ export class GameClient {
 
         this.scene = new MatchScene(viewport);
         this.events.subscribe((event) => {
-            if (event.type === "GOAL_SCORED" && event.team && this.latestSnapshot) {
-                this.scene.goal(event.team, this.latestSnapshot);
+            const snap = this.displaySnapshot ?? this.latestSnapshot;
+            if (event.type === "GOAL_SCORED" && event.team && snap) {
+                this.scene.goal(event.team, snap);
             }
         });
         this.usePixi(!this.scene.ok);
@@ -181,6 +198,8 @@ export class GameClient {
         this.destroyed = true;
         this.matchStatus = "WAITING";
         this.latestSnapshot = null;
+        this.displaySnapshot = null;
+        this.snapshotInterpolator.reset();
 
         for (const unsubscribe of this.unsubscribers) {
             unsubscribe();
@@ -224,14 +243,20 @@ export class GameClient {
             this.inputTransmitter.sendIfNeeded(playerInput, performance.now());
         }
 
+        // Sample the buffered interpolated snapshot for the current frame.
+        const renderSnapshot = this.snapshotInterpolator.sample(
+            performance.now()
+        );
+        this.displaySnapshot = renderSnapshot;
+
         // Notices goals and kick-offs, before they are drawn.
-        this.events.processSnapshot(this.latestSnapshot, dt);
+        this.events.processSnapshot(renderSnapshot, dt);
 
         // The scene can lose its graphics in the middle of a match, and get them back.
         if (this.scene.ok === (this.fallback !== null)) this.usePixi(!this.scene.ok);
 
-        this.scene.update(dt, this.latestSnapshot, this.playerId);
-        this.fallback?.update(dt, this.latestSnapshot);
+        this.scene.update(dt, renderSnapshot, this.playerId);
+        this.fallback?.update(dt, renderSnapshot);
 
         this.playerInputReader.endFrame();
     }

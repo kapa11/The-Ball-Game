@@ -22,9 +22,8 @@ import mainShader from "./shaders/main.glsl?raw";
     scene.finish("RED", true)                 the end: the winner, or null for a draw, and whether a goal won it
     scene.destroy()                           frees everything
 
-  The server sends about 20 snapshots a second, so positions are smoothed between them.
-  Between two, everything carries on at its last speed, and wrong guesses are eased out.
-  That is only for drawing: nothing here is ever sent back or used for the match.
+  The client supplies already-interpolated snapshots via SnapshotInterpolator, so this
+  renderer simply syncs positions/velocities directly without extra extrapolation or smoothing.
 
   Inside, the middle of the pitch is 0, 0 and y goes up. The server's y goes down.
 
@@ -34,16 +33,10 @@ import mainShader from "./shaders/main.glsl?raw";
 
 type Point = { x: number; y: number };
 
-/** Something the server moves, and where it is drawn. */
+/** Something drawn on the pitch from the latest interpolated snapshot. */
 interface Mover extends Point {
     vx: number;
     vy: number;
-    /** How fast it is losing speed, per second. */
-    slowing: number;
-    /** Where the last snapshot had it. */
-    at: Point;
-    /** How far off the drawing was when it arrived. It fades out. */
-    off: Point;
 }
 
 interface Man extends Mover {
@@ -71,14 +64,7 @@ const SIZES_MATCH =
 const MEN = 6;
 const FAR_AWAY = 100_000;
 
-/**
- * The longest a player or the ball carries on at its last speed without news, in seconds.
- * Snapshots really come 50 to 67 ms apart. Any less than that and everyone stops for a moment before each one.
- */
-const CARRY_ON = 0.08;
-/** How quickly a wrong guess is put right. */
-const SETTLE = 0.05;
-/** Further than this in one go isn't running: it is a kick-off, or a gap in the connection. */
+/** Further than this in one frame isn't running: it is a kick-off, or a gap in the connection. */
 const JUMP = 60;
 
 /** How much of the ground is in view at least, in pitch units. */
@@ -129,15 +115,9 @@ export class MatchScene {
 
     private readonly crowd = new Crowd();
     private readonly men = new Map<string, Man>();
-    private readonly ball: Mover = {
-        x: 0, y: 0, vx: 0, vy: 0, slowing: Ball.DECELERATION, at: { x: 0, y: 0 }, off: { x: 0, y: 0 },
-    };
-    private snapshot: SimulationSnapshot | null = null;
-    /** How old the snapshot is, and how long ago it arrived, in seconds. */
-    private age = 0;
-    private sinceNews = 0;
-    /** This computer's clock less the server's, in milliseconds, including the quickest trip here. */
-    private clockGap = Infinity;
+    private readonly ball: Mover = { x: 0, y: 0, vx: 0, vy: 0 };
+    private hasSynced = false;
+    private isPlaying = false;
     private time = 0;
     /** The ball's rotation, as the shader wants it: from the world to the ball. */
     private spin = [1, 0, 0, 0, 1, 0, 0, 0, 1];
@@ -211,16 +191,10 @@ export class MatchScene {
         const still = this.still.matches;
 
         const from = { x: this.ball.x, y: this.ball.y };
-        this.age += step;
-        this.sinceNews += step;
-        this.move();
-        if (snapshot && snapshot !== this.snapshot) {
-            // After moving, so that this frame's own step isn't taken for a wrong guess.
-            this.take(snapshot);
-            this.sinceNews = step;
-            this.move();
+        if (snapshot !== null) {
+            this.sync(snapshot);
         }
-        const playing = this.playing;
+        const playing = this.isPlaying;
         for (const man of this.men.values()) this.turn(man, step);
         this.roll(this.ball.x - from.x, this.ball.y - from.y);
 
@@ -245,106 +219,62 @@ export class MatchScene {
         this.canvas.remove();
         this.free();
         this.men.clear();
-        this.snapshot = null;
+        this.hasSynced = false;
+        this.isPlaying = false;
     }
 
     // ---------- the match ----------
 
-    private get playing(): boolean {
-        return this.snapshot?.phase === "PLAYING";
-    }
-
-    private take(snapshot: SimulationSnapshot): void {
-        const first = this.snapshot === null;
-        this.snapshot = snapshot;
-        this.age = 0;
-        if (snapshot.serverTimeMs !== undefined) {
-            // Some snapshots take longer to get here. Without this, everything would stutter when they do.
-            const gap = performance.now() - snapshot.serverTimeMs;
-            this.clockGap = Math.min(gap, this.clockGap + 0.2);
-            this.age = (gap - this.clockGap) / 1000;
-        }
-
+    private sync(snapshot: SimulationSnapshot): void {
+        const first = !this.hasSynced;
+        this.hasSynced = true;
+        this.isPlaying = snapshot.phase === "PLAYING";
         this.crowd.excitement = matchMood(snapshot);
 
-        let jumped = this.arrive(this.ball, snapshot.ball, first, Ball.BALL_RADIUS);
+        const nextBallX = snapshot.ball.x - MIDDLE_X;
+        const nextBallY = MIDDLE_Y - snapshot.ball.y;
+        let jumped =
+            first ||
+            Math.hypot(nextBallX - this.ball.x, nextBallY - this.ball.y) > JUMP;
+
+        this.ball.x = nextBallX;
+        this.ball.y = nextBallY;
+        this.ball.vx = snapshot.ball.vx;
+        this.ball.vy = -snapshot.ball.vy;
+
         const here = new Set<string>();
         for (const player of snapshot.players) {
             here.add(player.id);
+            const nextX = player.x - MIDDLE_X;
+            const nextY = MIDDLE_Y - player.y;
             let man = this.men.get(player.id);
-            const isNew = !man;
             if (!man) {
                 const team = player.team === "RED" ? 0 : 1;
                 man = {
-                    x: 0, y: 0, vx: 0, vy: 0, slowing: 0, at: { x: 0, y: 0 }, off: { x: 0, y: 0 },
-                    team, face: { x: team ? -1 : 1, y: 0 },
+                    x: nextX,
+                    y: nextY,
+                    vx: player.vx,
+                    vy: -player.vy,
+                    team,
+                    face: { x: team ? -1 : 1, y: 0 },
                 };
                 this.men.set(player.id, man);
+                jumped = true;
+            } else {
+                if (Math.hypot(nextX - man.x, nextY - man.y) > JUMP) {
+                    jumped = true;
+                }
+                man.x = nextX;
+                man.y = nextY;
+                man.vx = player.vx;
+                man.vy = -player.vy;
+                man.team = player.team === "RED" ? 0 : 1;
             }
-            // Stopping: slower than before, and still the same way.
-            const { vx, vy } = man;
-            const before = Math.hypot(vx, vy);
-            const now = Math.hypot(player.vx, player.vy);
-            const straight = player.vx * vx - player.vy * vy > 0.99 * before * now;
-            man.slowing = straight && now < before - 10 ? Player.DECELERATION : 0;
-            jumped = this.arrive(man, player, isNew, Player.PLAYER_RADIUS) || jumped;
         }
         for (const id of this.men.keys()) {
             if (!here.has(id)) this.men.delete(id);
         }
         if (jumped) this.trail.fill(0);
-    }
-
-    /** Takes in where the server says something is. Returns whether it had to jump there. */
-    private arrive(
-        mover: Mover,
-        server: Point & { vx: number; vy: number },
-        isNew: boolean,
-        radius: number
-    ): boolean {
-        mover.at.x = server.x - MIDDLE_X;
-        mover.at.y = MIDDLE_Y - server.y;
-        mover.vx = server.vx;
-        mover.vy = -server.vy;
-        const guess = this.guess(mover, radius);
-        mover.off.x = mover.x - guess.x;
-        mover.off.y = mover.y - guess.y;
-        if (!isNew && Math.hypot(mover.off.x, mover.off.y) <= JUMP) return false;
-        mover.off.x = mover.off.y = 0;
-        mover.x = guess.x;
-        mover.y = guess.y;
-        return true;
-    }
-
-    /** Where something is by now, if it carried on as it was going. Never through a wall. */
-    private guess(mover: Mover, radius: number): Point {
-        const { at, vx, vy, slowing } = mover;
-        const speed = Math.hypot(vx, vy);
-        let ahead = this.playing ? Math.min(this.age, CARRY_ON) : 0;
-        if (slowing && speed) {
-            // The same distance at an even speed.
-            const t = Math.min(ahead, speed / slowing);
-            ahead = t - (slowing * t * t) / (2 * speed);
-        }
-        const inMouth = Math.abs(at.y) < Field.GOAL_OPENING / 2;
-        const maxX = Math.max(Math.abs(at.x), inMouth ? HX + Field.GOAL_DEPTH - radius : HX - radius);
-        const maxY = Math.max(Math.abs(at.y), HY - radius);
-        return {
-            x: Math.max(-maxX, Math.min(maxX, at.x + vx * ahead)),
-            y: Math.max(-maxY, Math.min(maxY, at.y + vy * ahead)),
-        };
-    }
-
-    /** Puts everything where it is drawn now. */
-    private move(): void {
-        const left = Math.exp(-this.sinceNews / SETTLE);
-        const place = (mover: Mover, radius: number): void => {
-            const guess = this.guess(mover, radius);
-            mover.x = guess.x + mover.off.x * left;
-            mover.y = guess.y + mover.off.y * left;
-        };
-        place(this.ball, Ball.BALL_RADIUS);
-        for (const man of this.men.values()) place(man, Player.PLAYER_RADIUS);
     }
 
     /** Turns a player to where they run. Standing still, they keep looking the same way. */
@@ -579,7 +509,7 @@ export class MatchScene {
         gl.uniform3fv(at("uEdge"), WHITE);
         gl.uniform4fv(at("uMen"), menData);
         gl.uniform2fv(at("uFace"), faceData);
-        gl.uniform3f(at("uBall"), this.snapshot ? ball.x : FAR_AWAY, ball.y, 0);
+        gl.uniform3f(at("uBall"), this.hasSynced ? ball.x : FAR_AWAY, ball.y, 0);
         gl.uniformMatrix3fv(at("uSpin"), true, this.spin);
         gl.uniform2fv(at("uMood"), this.crowd.feeling);
         gl.uniform1f(at("uDusk"), this.dusk);
