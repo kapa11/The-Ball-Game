@@ -1483,7 +1483,8 @@ html:not([data-keys]) .tbg-page-item:focus-visible {
 
   .tbg-page h1,
   .tbg-page h1.tbg-page-title--big {
-    font-size: 2.1rem;
+    /* On the narrowest phones, small enough to stay on one line and off the ball. */
+    font-size: min(2.1rem, 10vw);
   }
 
   .tbg-page-field {
