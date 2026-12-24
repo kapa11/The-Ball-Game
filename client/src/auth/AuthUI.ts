@@ -76,6 +76,8 @@ export class AuthUI {
     private resetTokenError: string | null = null;
     /** Forgot password shows that the link was sent, in place of the form. */
     private resetSent = false;
+    /** Check your email was reached by creating an account. The server doesn't say when the email already has one. */
+    private signedUp = false;
 
     constructor(container: HTMLElement, callbacks: AuthUICallbacks) {
         this.container = container;
@@ -126,6 +128,7 @@ export class AuthUI {
         nextMode: AuthMode,
         options?: {
             email?: string;
+            signedUp?: boolean;
             success?: string;
             error?: string;
         }
@@ -140,6 +143,7 @@ export class AuthUI {
             this.resetTokenError = null;
         }
         this.resetSent = false;
+        this.signedUp = options?.signedUp ?? false;
         this.render();
         if (options?.error) {
             this.showError(options.error);
@@ -273,7 +277,7 @@ export class AuthUI {
             ? `
                 <h1>Check your email</h1>
                 <p class="tbg-page-note">We sent a link to ${email}. Open it to finish creating your account.</p>
-                <p class="tbg-page-note">It works for 24 hours. If you can’t see it, look in your spam folder.</p>
+                <p class="tbg-page-note">It works for 24 hours. If you can’t see it, look in your spam folder.${this.signedUp ? " If you’ve signed up with this email before, sign in instead." : ""}</p>
                 <input type="hidden" name="email" value="${email}" />
             `
             : `
@@ -734,7 +738,7 @@ export class AuthUI {
             if (!sessionToken || (createdUser && !createdUser.emailVerified)) {
                 savePendingSignupUsername(email, username);
                 this.setLoadingState(false);
-                this.switchMode("verify-email", { email });
+                this.switchMode("verify-email", { email, signedUp: true });
                 return;
             }
 
