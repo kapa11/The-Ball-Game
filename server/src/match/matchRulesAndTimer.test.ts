@@ -41,7 +41,7 @@ function scoreGoal(game: Game, scoringTeam: "RED" | "BLUE"): void {
 }
 
 describe("Room Lobby Match Settings (Host-Only & Synchronized)", () => {
-    it("initializes rooms with default 5 min / 5 goals and allows host to update & sync", () => {
+    it("initializes rooms with default 5 min / 5 goals and allows host to update & sync", async () => {
         const broadcasts: RoomStatePayload[] = [];
         const rm = new RoomManager({
             hooks: {
@@ -49,7 +49,7 @@ describe("Room Lobby Match Settings (Host-Only & Synchronized)", () => {
             },
         });
 
-        const created = rm.createRoom(host, {
+        const created = await rm.createRoom(host, {
             roomName: "Champions Pitch",
             password: "secret",
             maxPlayers: 4,
@@ -59,7 +59,7 @@ describe("Room Lobby Match Settings (Host-Only & Synchronized)", () => {
             goalLimit: DEFAULT_GOAL_LIMIT,
         });
 
-        rm.joinRoom(guest, { roomName: "Champions Pitch", password: "secret" });
+        await rm.joinRoom(guest, { roomName: "Champions Pitch", password: "secret" });
 
         const updated = rm.updateSettings(host.playerId, {
             durationSeconds: 180,
@@ -89,14 +89,14 @@ describe("Room Lobby Match Settings (Host-Only & Synchronized)", () => {
         rm.shutdown();
     });
 
-    it("rejects settings changes from non-host players and invalid values", () => {
+    it("rejects settings changes from non-host players and invalid values", async () => {
         const rm = new RoomManager();
-        rm.createRoom(host, {
+        await rm.createRoom(host, {
             roomName: "Strict Room",
             password: "secret",
             maxPlayers: 2,
         });
-        rm.joinRoom(guest, { roomName: "Strict Room", password: "secret" });
+        await rm.joinRoom(guest, { roomName: "Strict Room", password: "secret" });
 
         // Non-host rejected
         assert.throws(
@@ -139,14 +139,14 @@ describe("Room Lobby Match Settings (Host-Only & Synchronized)", () => {
         rm.shutdown();
     });
 
-    it("locks settings when the match starts and passes them to MatchManager", () => {
+    it("locks settings when the match starts and passes them to MatchManager", async () => {
         const rm = new RoomManager();
-        rm.createRoom(host, {
+        await rm.createRoom(host, {
             roomName: "Locked Room",
             password: "secret",
             maxPlayers: 2,
         });
-        rm.joinRoom(guest, { roomName: "Locked Room", password: "secret" });
+        await rm.joinRoom(guest, { roomName: "Locked Room", password: "secret" });
         rm.updateSettings(host.playerId, { durationSeconds: 240, goalLimit: 7 });
         rm.setReady(host.playerId, true);
         rm.setReady(guest.playerId, true);

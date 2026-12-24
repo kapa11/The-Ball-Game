@@ -118,7 +118,7 @@ interface ActiveMatch {
     lastLoopAtMs: number | null;
     expectedCallbackAtMs: number | null;
     loopTimer: ReturnType<typeof setTimeout> | null;
-    lastBroadcastTime: number;
+    lastBroadcastTick: number;
     telemetry: InternalTimingTelemetry;
 }
 
@@ -227,6 +227,7 @@ export class MatchManager {
     private readonly goalPauseDurationSeconds: number;
     private readonly tickRate: number;
     private readonly broadcastIntervalMs: number;
+    private readonly broadcastEveryNTicks: number;
     private readonly staleInputTimeoutMs: number;
     private readonly maxCatchUpSteps: number;
     private readonly autoTick: boolean;
@@ -250,6 +251,10 @@ export class MatchManager {
         this.tickRate = options.tickRate ?? DEFAULT_TICK_RATE;
         this.broadcastIntervalMs =
             options.broadcastIntervalMs ?? DEFAULT_BROADCAST_INTERVAL_MS;
+        this.broadcastEveryNTicks = Math.max(
+            1,
+            Math.round((this.tickRate * this.broadcastIntervalMs) / 1000)
+        );
         this.staleInputTimeoutMs =
             options.staleInputTimeoutMs ?? DEFAULT_STALE_INPUT_TIMEOUT_MS;
         this.maxCatchUpSteps = Math.max(
@@ -312,7 +317,7 @@ export class MatchManager {
             lastLoopAtMs: null,
             expectedCallbackAtMs: null,
             loopTimer: null,
-            lastBroadcastTime: -Infinity,
+            lastBroadcastTick: -Infinity,
             telemetry: createInternalTimingTelemetry(monoNow),
         };
 
@@ -633,7 +638,7 @@ export class MatchManager {
         match.accumulatorMs = 0;
         match.lastLoopAtMs = monoNow;
         match.expectedCallbackAtMs = null;
-        match.lastBroadcastTime = -Infinity;
+        match.lastBroadcastTick = -Infinity;
         match.telemetry = createInternalTimingTelemetry(monoNow);
         match.redScore = 0;
         match.blueScore = 0;
@@ -727,6 +732,22 @@ export class MatchManager {
             return null;
         }
 
+        const result = this.stepMatch(match, dt);
+        return (
+            result.emittedSnapshot ??
+            this.buildMatchSnapshot(match, result.tickStartMs)
+        );
+    }
+
+    /**
+     * Advances the authoritative simulation by one fixed step without constructing
+     * a snapshot unless an immediate event-driven broadcast (FINISHED, PLAYING kick,
+     * or goal scored) requires one.
+     */
+    private stepMatch(
+        match: ActiveMatch,
+        dt: number
+    ): { tickStartMs: number; emittedSnapshot: SimulationSnapshot | null } {
         const tickStartMs = this.monotonicNow();
 
         // Neutralize directional inputs independently for any player whose
@@ -779,11 +800,7 @@ export class MatchManager {
                   )
                 : undefined;
 
-        const rawSnapshot = match.game.update(
-            dt,
-            match.inputs,
-            authoritativeElapsed
-        );
+        match.game.step(dt, match.inputs, authoritativeElapsed);
         match.tick += 1;
 
         // Advance per-player acknowledgements only after the simulation step
@@ -815,15 +832,6 @@ export class MatchManager {
         const tickDurationMs = Math.max(0, tickEndMs - tickStartMs);
         this.recordTickTelemetry(match, tickEndMs, tickDurationMs);
 
-        const snapshot: SimulationSnapshot = this.attachInputAcknowledgements(
-            match,
-            {
-                ...rawSnapshot,
-                tick: match.tick,
-                serverTimeMs: tickStartMs,
-            }
-        );
-
         // Consume latched kicks exactly once after this simulation tick.
         if (hadKick) {
             for (const playerInput of match.inputs.values()) {
@@ -831,24 +839,29 @@ export class MatchManager {
             }
         }
 
-        match.redScore = snapshot.score.left;
-        match.blueScore = snapshot.score.right;
+        match.redScore = match.game.matchState.scoreLeft;
+        match.blueScore = match.game.matchState.scoreRight;
         const goalScored =
             match.redScore !== prevRedScore ||
             match.blueScore !== prevBlueScore;
+        const currentPhase = match.game.matchState.state;
 
-        if (snapshot.phase === GameState.FINISHED) {
+        let emittedSnapshot: SimulationSnapshot | null = null;
+
+        if (currentPhase === GameState.FINISHED) {
             // Emit the final FINISHED snapshot before completeMatch() triggers room cleanup.
-            this.emitMatchSnapshot(match, snapshot, tickStartMs);
-            this.completeMatch(matchId);
+            emittedSnapshot = this.buildMatchSnapshot(match, tickStartMs);
+            this.emitMatchSnapshot(match, emittedSnapshot);
+            this.completeMatch(match.id);
         } else if ((wasPlaying && hadKick) || goalScored) {
             // Immediately broadcast kick (during PLAYING only) and goal events,
-            // bypassing the 20 Hz throttle. Uses the current simulation tick
+            // bypassing the periodic tick cadence. Uses the current simulation tick
             // without incrementing it.
-            this.emitMatchSnapshot(match, snapshot, tickStartMs);
+            emittedSnapshot = this.buildMatchSnapshot(match, tickStartMs);
+            this.emitMatchSnapshot(match, emittedSnapshot);
         }
 
-        return snapshot;
+        return { tickStartMs, emittedSnapshot };
     }
 
     /**
@@ -888,18 +901,19 @@ export class MatchManager {
         match.accumulatorMs += elapsedMs;
 
         let stepsExecuted = 0;
-        let latestSnapshot: SimulationSnapshot | null = null;
+        let lastTickStartMs = callbackNowMs;
 
         while (
             match.accumulatorMs >= fixedStepMs &&
             stepsExecuted < this.maxCatchUpSteps
         ) {
             match.accumulatorMs -= fixedStepMs;
-            latestSnapshot = this.tickMatch(match.id, dt);
+            const stepResult = this.stepMatch(match, dt);
+            lastTickStartMs = stepResult.tickStartMs;
             stepsExecuted += 1;
 
             // Stop immediately if the match finished or was abandoned mid-catch-up.
-            if (!latestSnapshot || match.status !== "PLAYING") {
+            if (match.status !== "PLAYING") {
                 break;
             }
         }
@@ -921,15 +935,17 @@ export class MatchManager {
             match.accumulatorMs = 0;
         }
 
+        // Tick-aligned periodic snapshot broadcast (e.g. every 3rd tick at 60 Hz = exact 20 Hz).
+        // Because emitMatchSnapshot updates lastBroadcastTick to match.tick, immediate
+        // event-driven broadcasts cannot be followed by a duplicate periodic broadcast.
         if (
-            latestSnapshot &&
+            stepsExecuted > 0 &&
             match.status === "PLAYING" &&
-            latestSnapshot.phase !== GameState.FINISHED
+            match.game.matchState.state !== GameState.FINISHED &&
+            match.tick - match.lastBroadcastTick >= this.broadcastEveryNTicks
         ) {
-            const nowMs = this.monotonicNow();
-            if (nowMs - match.lastBroadcastTime >= this.broadcastIntervalMs) {
-                this.emitMatchSnapshot(match, latestSnapshot, nowMs);
-            }
+            const snapshot = this.buildMatchSnapshot(match, lastTickStartMs);
+            this.emitMatchSnapshot(match, snapshot);
         }
 
         return stepsExecuted;
@@ -1060,10 +1076,19 @@ export class MatchManager {
         this.playerToMatchId.clear();
     }
 
+    private buildMatchSnapshot(
+        match: ActiveMatch,
+        serverTimeMs: number
+    ): SimulationSnapshot {
+        return this.attachInputAcknowledgements(
+            match,
+            match.game.getSnapshot(serverTimeMs, match.tick)
+        );
+    }
+
     private emitMatchSnapshot(
         match: ActiveMatch,
-        snapshot: SimulationSnapshot,
-        broadcastTimeMs: number
+        snapshot: SimulationSnapshot
     ): void {
         const t = match.telemetry;
         const emitStartMs = this.monotonicNow();
@@ -1078,7 +1103,7 @@ export class MatchManager {
 
         const emitEndMs = this.monotonicNow();
         t.emitDurationStats.record(Math.max(0, emitEndMs - emitStartMs));
-        match.lastBroadcastTime = broadcastTimeMs;
+        match.lastBroadcastTick = match.tick;
     }
 
     private recordTickTelemetry(

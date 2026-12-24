@@ -13,11 +13,11 @@ function makePlayer(index: number): AuthenticatedPlayerIdentity {
 }
 
 describe("RoomManager", () => {
-    it("creates a private room and assigns the creator as host on RED", () => {
+    it("creates a private room and assigns the creator as host on RED", async () => {
         const manager = new RoomManager();
         const host = makePlayer(1);
 
-        const room = manager.createRoom(host, {
+        const room = await manager.createRoom(host, {
             roomName: "Champions Arena",
             password: "secret",
             maxPlayers: 4,
@@ -35,7 +35,7 @@ describe("RoomManager", () => {
         assert.equal(room.players[0].isReady, false);
 
         // Duplicate room name (case-insensitive) is rejected
-        assert.throws(
+        await assert.rejects(
             () =>
                 manager.createRoom(makePlayer(2), {
                     roomName: "champions arena",
@@ -46,20 +46,20 @@ describe("RoomManager", () => {
         );
     });
 
-    it("joins by room name and password, and rejects wrong password, nonexistent room, duplicate join, and full room", () => {
+    it("joins by room name and password, and rejects wrong password, nonexistent room, duplicate join, and full room", async () => {
         const manager = new RoomManager();
         const p1 = makePlayer(1);
         const p2 = makePlayer(2);
         const p3 = makePlayer(3);
 
-        manager.createRoom(p1, {
+        await manager.createRoom(p1, {
             roomName: "Friday Night 1v1",
             password: "pass123",
             maxPlayers: 2,
         });
 
         // Nonexistent room
-        assert.throws(
+        await assert.rejects(
             () =>
                 manager.joinRoom(p2, {
                     roomName: "Unknown Room",
@@ -69,7 +69,7 @@ describe("RoomManager", () => {
         );
 
         // Incorrect password
-        assert.throws(
+        await assert.rejects(
             () =>
                 manager.joinRoom(p2, {
                     roomName: "Friday Night 1v1",
@@ -79,7 +79,7 @@ describe("RoomManager", () => {
         );
 
         // Successful join (case-insensitive name)
-        const joined = manager.joinRoom(p2, {
+        const joined = await manager.joinRoom(p2, {
             roomName: "friday night 1v1",
             password: "pass123",
         });
@@ -90,7 +90,7 @@ describe("RoomManager", () => {
         );
 
         // Duplicate join while already connected
-        assert.throws(
+        await assert.rejects(
             () =>
                 manager.joinRoom(p2, {
                     roomName: "Friday Night 1v1",
@@ -100,7 +100,7 @@ describe("RoomManager", () => {
         );
 
         // Full room
-        assert.throws(
+        await assert.rejects(
             () =>
                 manager.joinRoom(p3, {
                     roomName: "Friday Night 1v1",
@@ -110,7 +110,7 @@ describe("RoomManager", () => {
         );
     });
 
-    it("synchronizes ready state and team switching with capacity limits", () => {
+    it("synchronizes ready state and team switching with capacity limits", async () => {
         const updates: number[] = [];
         const manager = new RoomManager({
             hooks: {
@@ -123,12 +123,12 @@ describe("RoomManager", () => {
         const p1 = makePlayer(1);
         const p2 = makePlayer(2);
 
-        manager.createRoom(p1, {
+        await manager.createRoom(p1, {
             roomName: "Tactics Room",
             password: "abc",
             maxPlayers: 4,
         });
-        manager.joinRoom(p2, { roomName: "Tactics Room", password: "abc" });
+        await manager.joinRoom(p2, { roomName: "Tactics Room", password: "abc" });
 
         // Ready state sync
         const afterP1Ready = manager.setReady(p1.playerId, true);
@@ -146,7 +146,7 @@ describe("RoomManager", () => {
 
         // p3 joins -> BLUE; p3 trying to switch to RED fails (RED is full 2/2)
         const p3 = makePlayer(3);
-        manager.joinRoom(p3, { roomName: "Tactics Room", password: "abc" });
+        await manager.joinRoom(p3, { roomName: "Tactics Room", password: "abc" });
         assert.throws(
             () => manager.switchTeam(p3.playerId, "RED"),
             /RED team is full/
@@ -155,12 +155,12 @@ describe("RoomManager", () => {
         assert.ok(updates.length >= 4);
     });
 
-    it("enforces host-only start, all-ready check, and valid RED/BLUE team assignments", () => {
+    it("enforces host-only start, all-ready check, and valid RED/BLUE team assignments", async () => {
         const manager = new RoomManager();
         const p1 = makePlayer(1);
         const p2 = makePlayer(2);
 
-        const room = manager.createRoom(p1, {
+        const room = await manager.createRoom(p1, {
             roomName: "Kickoff Check",
             password: "pass",
             maxPlayers: 4,
@@ -173,7 +173,7 @@ describe("RoomManager", () => {
             /At least 2 players/
         );
 
-        manager.joinRoom(p2, { roomName: "Kickoff Check", password: "pass" });
+        await manager.joinRoom(p2, { roomName: "Kickoff Check", password: "pass" });
 
         // Non-host cannot start
         assert.throws(
@@ -227,12 +227,12 @@ describe("RoomManager", () => {
         const p1 = makePlayer(1);
         const p2 = makePlayer(2);
 
-        const created = manager.createRoom(p1, {
+        const created = await manager.createRoom(p1, {
             roomName: "Reconnect Room",
             password: "pass",
             maxPlayers: 4,
         });
-        manager.joinRoom(p2, { roomName: "Reconnect Room", password: "pass" });
+        await manager.joinRoom(p2, { roomName: "Reconnect Room", password: "pass" });
         manager.setReady(p2.playerId, true);
 
         // Disconnect p2 -> still in room, marked disconnected
@@ -266,18 +266,18 @@ describe("RoomManager", () => {
         manager.shutdown();
     });
 
-    it("supports multiple independent rooms and prevents players from joining multiple rooms", () => {
+    it("supports multiple independent rooms and prevents players from joining multiple rooms", async () => {
         const manager = new RoomManager();
         const p1 = makePlayer(1);
         const p2 = makePlayer(2);
         const p3 = makePlayer(3);
 
-        const roomA = manager.createRoom(p1, {
+        const roomA = await manager.createRoom(p1, {
             roomName: "Room Alpha",
             password: "aaa",
             maxPlayers: 2,
         });
-        const roomB = manager.createRoom(p2, {
+        const roomB = await manager.createRoom(p2, {
             roomName: "Room Beta",
             password: "bbb",
             maxPlayers: 2,
@@ -287,7 +287,7 @@ describe("RoomManager", () => {
         assert.notEqual(roomA.roomId, roomB.roomId);
 
         // p1 cannot join Room Beta while in Room Alpha
-        assert.throws(
+        await assert.rejects(
             () =>
                 manager.joinRoom(p1, {
                     roomName: "Room Beta",
@@ -297,7 +297,7 @@ describe("RoomManager", () => {
         );
 
         // p1 cannot create a second room while in Room Alpha
-        assert.throws(
+        await assert.rejects(
             () =>
                 manager.createRoom(p1, {
                     roomName: "Room Gamma",
@@ -308,7 +308,7 @@ describe("RoomManager", () => {
         );
 
         // p3 joins Room Beta independently of Room Alpha
-        const joinedB = manager.joinRoom(p3, {
+        const joinedB = await manager.joinRoom(p3, {
             roomName: "Room Beta",
             password: "bbb",
         });
@@ -316,7 +316,7 @@ describe("RoomManager", () => {
         assert.equal(manager.getRoomById(roomA.roomId)?.players.length, 1);
     });
 
-    it("handles voluntary lobby departure immediately without grace period, reassigns host, deletes empty room, and is idempotent", () => {
+    it("handles voluntary lobby departure immediately without grace period, reassigns host, deletes empty room, and is idempotent", async () => {
         const updatedStates: number[] = [];
         const deletedRooms: string[] = [];
         const manager = new RoomManager({
@@ -334,12 +334,12 @@ describe("RoomManager", () => {
         const p1 = makePlayer(1);
         const p2 = makePlayer(2);
 
-        const room = manager.createRoom(p1, {
+        const room = await manager.createRoom(p1, {
             roomName: "Departure Test",
             password: "pass",
             maxPlayers: 4,
         });
-        manager.joinRoom(p2, { roomName: "Departure Test", password: "pass" });
+        await manager.joinRoom(p2, { roomName: "Departure Test", password: "pass" });
 
         // Host voluntarily leaves -> immediately removed, host transferred to p2
         const leaveHost = manager.leaveRoom(p1.playerId);
@@ -375,12 +375,12 @@ describe("RoomManager", () => {
         const p1 = makePlayer(1);
         const p2 = makePlayer(2);
 
-        const room = roomManager.createRoom(p1, {
+        const room = await roomManager.createRoom(p1, {
             roomName: "Active Match Leave",
             password: "pass",
             maxPlayers: 2,
         });
-        roomManager.joinRoom(p2, { roomName: "Active Match Leave", password: "pass" });
+        await roomManager.joinRoom(p2, { roomName: "Active Match Leave", password: "pass" });
         roomManager.setReady(p1.playerId, true);
         roomManager.setReady(p2.playerId, true);
 
@@ -413,5 +413,234 @@ describe("RoomManager", () => {
 
         roomManager.shutdown();
         matchManager.shutdown();
+    });
+
+    it("hashes room passwords asynchronously without blocking the event loop and guards concurrent creation races", async () => {
+        const manager = new RoomManager();
+        const p1 = makePlayer(1);
+        const p2 = makePlayer(2);
+        const p3 = makePlayer(3);
+
+        // Verify event-loop timer callback runs before async scrypt completes
+        let timerFiredBeforeHashDone = false;
+        let hashDone = false;
+        const timerPromise = new Promise<void>((resolve) => {
+            setImmediate(() => {
+                if (!hashDone) {
+                    timerFiredBeforeHashDone = true;
+                }
+                resolve();
+            });
+        });
+
+        const createPromise = manager
+            .createRoom(p1, {
+                roomName: "Async Hash Room",
+                password: "strong-password",
+                maxPlayers: 4,
+            })
+            .then((room) => {
+                hashDone = true;
+                return room;
+            });
+
+        const [room] = await Promise.all([createPromise, timerPromise]);
+        assert.equal(timerFiredBeforeHashDone, true);
+        assert.equal(room.name, "Async Hash Room");
+
+        // Concurrent duplicate room creation race: exactly one succeeds and one rejects
+        const raceResults = await Promise.allSettled([
+            manager.createRoom(p2, {
+                roomName: "Race Arena",
+                password: "pass",
+                maxPlayers: 2,
+            }),
+            manager.createRoom(p3, {
+                roomName: "race arena",
+                password: "pass",
+                maxPlayers: 2,
+            }),
+        ]);
+
+        const fulfilled = raceResults.filter((r) => r.status === "fulfilled");
+        const rejected = raceResults.filter((r) => r.status === "rejected");
+        assert.equal(fulfilled.length, 1);
+        assert.equal(rejected.length, 1);
+        assert.match(String(rejected[0].reason), /already exists/);
+
+        // Concurrent join race for the last remaining slot of a 2-player room
+        const p4 = makePlayer(4);
+        const p5 = makePlayer(5);
+        const p6 = makePlayer(6);
+        await manager.createRoom(p4, {
+            roomName: "Capacity Race",
+            password: "pass",
+            maxPlayers: 2,
+        });
+        const joinRace = await Promise.allSettled([
+            manager.joinRoom(p5, { roomName: "Capacity Race", password: "pass" }),
+            manager.joinRoom(p6, { roomName: "Capacity Race", password: "pass" }),
+        ]);
+        const joinFulfilled = joinRace.filter((r) => r.status === "fulfilled");
+        const joinRejected = joinRace.filter((r) => r.status === "rejected");
+        assert.equal(joinFulfilled.length, 1);
+        assert.equal(joinRejected.length, 1);
+        assert.match(String(joinRejected[0].reason), /Room is full/);
+
+        manager.shutdown();
+    });
+
+    it("aborts stale createRoom and joinRoom requests on socket takeover or disconnect without phantom memberships or harming newer sockets", async () => {
+        const roomUpdates: Array<{ roomId: string; playerCount: number }> = [];
+        const manager = new RoomManager({
+            hooks: {
+                onRoomUpdated: (room) => {
+                    roomUpdates.push({
+                        roomId: room.roomId,
+                        playerCount: room.players.length,
+                    });
+                },
+            },
+        });
+
+        const host = makePlayer(1);
+        const guest = makePlayer(2);
+        const third = makePlayer(3);
+
+        // Track active socket IDs just like server/src/index.ts
+        const activeSocketsByPlayerId = new Map<string, string>();
+
+        // 1. Socket takeover while createRoom is hashing
+        const sock1 = { id: "sock-1", connected: true };
+        activeSocketsByPlayerId.set(host.playerId, sock1.id);
+
+        const staleCreatePromise = manager.createRoom(
+            host,
+            {
+                roomName: "Takeover Create Room",
+                password: "secret",
+                maxPlayers: 2,
+            },
+            {
+                shouldCommit: () =>
+                    sock1.connected &&
+                    activeSocketsByPlayerId.get(host.playerId) === sock1.id,
+            }
+        );
+
+        // Simulate socket2 taking over before async scrypt finishes
+        const sock2 = { id: "sock-2", connected: true };
+        activeSocketsByPlayerId.set(host.playerId, sock2.id);
+        sock1.connected = false;
+
+        await assert.rejects(() => staleCreatePromise, /Stale connection/);
+        assert.equal(manager.getRoomCount(), 0, "Stale createRoom must not create a zombie room");
+        assert.equal(manager.getPlayerRoom(host.playerId), null);
+        assert.equal(roomUpdates.length, 0, "Stale createRoom must not fire onRoomUpdated");
+
+        // Newer socket2 can now cleanly create the room
+        const hostRoom = await manager.createRoom(
+            host,
+            {
+                roomName: "Takeover Create Room",
+                password: "secret",
+                maxPlayers: 2,
+            },
+            {
+                shouldCommit: () =>
+                    sock2.connected &&
+                    activeSocketsByPlayerId.get(host.playerId) === sock2.id,
+            }
+        );
+        assert.equal(manager.getRoomCount(), 1);
+        const updatesAfterCreate = roomUpdates.length;
+
+        // 2. Disconnect while joinRoom is verifying password -> no phantom membership or locked slot
+        const guestSock1 = { id: "guest-sock-1", connected: true };
+        activeSocketsByPlayerId.set(guest.playerId, guestSock1.id);
+
+        const disconnectJoinPromise = manager.joinRoom(
+            guest,
+            { roomName: "Takeover Create Room", password: "secret" },
+            {
+                shouldCommit: () =>
+                    guestSock1.connected &&
+                    activeSocketsByPlayerId.get(guest.playerId) ===
+                        guestSock1.id,
+            }
+        );
+
+        // Guest disconnects mid-hash
+        guestSock1.connected = false;
+        activeSocketsByPlayerId.delete(guest.playerId);
+
+        await assert.rejects(() => disconnectJoinPromise, /Stale connection/);
+        assert.equal(manager.getPlayerRoom(guest.playerId), null);
+        assert.equal(
+            manager.getRoomById(hostRoom.roomId)?.players.length,
+            1,
+            "Disconnected joinRoom must not lock a room slot"
+        );
+        assert.equal(
+            roomUpdates.length,
+            updatesAfterCreate,
+            "Disconnected joinRoom must not emit phantom onRoomUpdated"
+        );
+
+        // 3. Socket takeover while joinRoom is verifying password -> newer socket joins a different room safely
+        const guestSock2 = { id: "guest-sock-2", connected: true };
+        activeSocketsByPlayerId.set(guest.playerId, guestSock2.id);
+
+        const takeoverJoinPromise = manager.joinRoom(
+            guest,
+            { roomName: "Takeover Create Room", password: "secret" },
+            {
+                shouldCommit: () =>
+                    guestSock2.connected &&
+                    activeSocketsByPlayerId.get(guest.playerId) ===
+                        guestSock2.id,
+            }
+        );
+
+        // Newer socket3 takes over mid-hash and creates its own room
+        const guestSock3 = { id: "guest-sock-3", connected: true };
+        activeSocketsByPlayerId.set(guest.playerId, guestSock3.id);
+        guestSock2.connected = false;
+
+        await assert.rejects(() => takeoverJoinPromise, /Stale connection/);
+        assert.equal(manager.getPlayerRoom(guest.playerId), null);
+        assert.equal(manager.getRoomById(hostRoom.roomId)?.players.length, 1);
+
+        // Newer socket3 creates its own room; stale cleanup logic must NEVER remove it
+        const guestOwnRoom = await manager.createRoom(
+            guest,
+            { roomName: "Guest Own Room", password: "pass", maxPlayers: 2 },
+            {
+                shouldCommit: () =>
+                    guestSock3.connected &&
+                    activeSocketsByPlayerId.get(guest.playerId) ===
+                        guestSock3.id,
+            }
+        );
+
+        // 4. Post-commit socket.join window: simulate stale socket checking cleanup guard
+        const staleCleanupWouldRun =
+            !activeSocketsByPlayerId.has(guest.playerId) &&
+            manager.getPlayerRoom(guest.playerId)?.roomId === hostRoom.roomId;
+        assert.equal(staleCleanupWouldRun, false);
+        assert.equal(
+            manager.getPlayerRoom(guest.playerId)?.roomId,
+            guestOwnRoom.roomId,
+            "Newer active socket membership must remain intact"
+        );
+
+        // And a third player can still join hostRoom (capacity was never leaked by stale join attempts)
+        const joinedThird = await manager.joinRoom(third, {
+            roomName: "Takeover Create Room",
+            password: "secret",
+        });
+        assert.equal(joinedThird.players.length, 2);
+
+        manager.shutdown();
     });
 });

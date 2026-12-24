@@ -208,13 +208,13 @@ export class Game {
         };
     }
 
-    update(
+    step(
         dt: number,
         inputs: PlayerInputs,
         authoritativeElapsedSeconds?: number
-    ): SimulationSnapshot {
+    ): void {
         if (this.matchState.state === GameState.FINISHED) {
-            return this.getSnapshot();
+            return;
         }
 
         if (authoritativeElapsedSeconds !== undefined) {
@@ -296,7 +296,14 @@ export class Game {
                 this.resetAfterGoal();
             }
         }
+    }
 
+    update(
+        dt: number,
+        inputs: PlayerInputs,
+        authoritativeElapsedSeconds?: number
+    ): SimulationSnapshot {
+        this.step(dt, inputs, authoritativeElapsedSeconds);
         return this.getSnapshot();
     }
 } 
