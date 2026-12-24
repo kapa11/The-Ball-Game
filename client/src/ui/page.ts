@@ -5,8 +5,10 @@
 
   data-dim marks words that the wall should be darker behind.
   data-line marks something with a line to the ball, and says which side of the ball it is on:
-  left, right, or short for a list row whose line stops at its near end.
+  left, right, short for a list row whose line stops at its near end, or level for a row
+  on the right with a line of its own, marked data-level, that the ball's line leads into.
   data-on or data-lit lights that line up. Fields light up by themselves.
+  data-team makes it red or blue.
 
   Their styles are the .tbg-page rules in style.css.
 */
@@ -20,11 +22,15 @@ export interface PageParts {
     left?: string;
     right?: string;
     low?: string;
+    /** Below, on each side. */
+    lowLeft?: string;
+    lowRight?: string;
 }
 
 /** The ball in the middle, with words above, below and on each side. */
 export function frame(parts: PageParts): string {
     const { leave = "", corner = "", top = "", left = "", right = "", low = "" } = parts;
+    const { lowLeft = "", lowRight = "" } = parts;
     return `
         <div class="tbg-page-leave">${leave}</div>
         <div class="tbg-page-corner">${corner}</div>
@@ -32,7 +38,9 @@ export function frame(parts: PageParts): string {
         <div class="tbg-page-left" data-dim>${left}</div>
         <div class="tbg-page-ball" data-ball aria-hidden="true"></div>
         <div class="tbg-page-right" data-dim>${right}</div>
+        ${lowLeft && `<div class="tbg-page-low-left" data-dim>${lowLeft}</div>`}
         <div class="tbg-page-low" data-dim>${low}</div>
+        ${lowRight && `<div class="tbg-page-low-right" data-dim>${lowRight}</div>`}
     `;
 }
 

@@ -88,6 +88,8 @@ const C = {
     // Team panels, and how far the other panels step back when teams show.
     red: [0.52, 0.13, 0.14] as Vec3,
     blue: [0.17, 0.36, 0.6] as Vec3,
+    redLine: [0.95, 0.3, 0.3] as Vec3,
+    blueLine: [0.36, 0.66, 1] as Vec3,
     calm: [0.03, 0.034, 0.042] as Vec3,
     back: 0.5,
     // Light on the ball.
@@ -148,7 +150,17 @@ export type BallView =
     | "home"
     | "create"
     | "join"
-    | "history";
+    | "history"
+    | "lobby"
+    | "score";
+
+/** A panel in a team's colour: a seat in the lobby, or a goal. */
+export interface Seat {
+    /** 1 red, on the left. 2 blue, on the right. */
+    team: 1 | 2;
+    /** 0 dark, 1 raised, 2 highest and brightest. */
+    state: 0 | 1 | 2;
+}
 
 export interface BallScreen {
     view: BallView;
@@ -164,6 +176,8 @@ export interface BallScreen {
     team: 0 | 1 | 2;
     /** Players a side: 1, 2 or 3. */
     teamSize: number;
+    /** In the lobby, every place for a player. For a score, every goal. */
+    seats: Seat[];
 }
 
 /** Where the page wants the ball. All in CSS pixels. */
@@ -452,6 +466,7 @@ export class BallScene {
         match: 0,
         team: 0,
         teamSize: 2,
+        seats: [],
     };
     private seam: Vec3;
     private graphics: Graphics | null = null;
@@ -959,7 +974,7 @@ export class BallScene {
 
     /** What the ball should be doing for the screen that is showing. */
     private plan(): Plan {
-        const { view, choice, match, team, teamSize, typed, busy } = this.screen;
+        const { view, choice, match, team, teamSize, seats, typed, busy } = this.screen;
         const front = V.norm([0, 0.1, 1]);
         const near = (c: Vec3) => [...this.panels].sort((a, b) => V.dot(b.c, c) - V.dot(a.c, c));
         const up: Plan["up"] = new Map();
@@ -997,9 +1012,51 @@ export class BallScene {
             return { q: Q.between(c, front), up, far };
         }
 
-        // Creating a room: one lifted panel for each player, red on the left and blue on the right.
         const c = this.faces[0].c;
         const q = Q.between(c, front);
+        if (view === "lobby") {
+            // Every seat is a panel: low and dark while it's open, raised when someone sits there,
+            // highest and brightest when they're ready.
+            const places = near(c)
+                .slice(0, 22)
+                .map((p) => ({ p, v: Q.rot(q, p.c) }))
+                .filter((o) => !o.p.five);
+            for (const team of [1, 2] as const) {
+                const sign = team === 1 ? -1 : 1;
+                const taken = seats.filter((seat) => seat.team === team);
+                places
+                    .filter((o) => o.v[0] * sign > 0.18)
+                    .sort((a, b) => b.v[2] - a.v[2])
+                    .slice(0, taken.length)
+                    // In the same order as the names, from the top.
+                    .sort((a, b) => b.v[1] - a.v[1])
+                    .forEach((o, i) => {
+                        const { state } = taken[i];
+                        up.set(o.p, [[0.03, 0.1, 0.19][state], team, [0.16, 0.55, 1.15][state]]);
+                    });
+            }
+            return { q, up, far };
+        }
+        if (view === "score") {
+            // One panel for every goal, red on the left and blue on the right, with the winner's
+            // brighter. There is room for eight a side.
+            const places = this.panels
+                .map((p) => ({ p, v: Q.rot(q, p.c) }))
+                .filter((o) => o.v[2] > 0.05 && o.p !== this.faces[0]);
+            for (const team of [1, 2] as const) {
+                const sign = team === 1 ? -1 : 1;
+                const goals = seats.filter((seat) => seat.team === team);
+                const bright = goals[0]?.state === 2;
+                places
+                    .filter((o) => o.v[0] * sign > 0.06)
+                    .sort((a, b) => b.v[2] - a.v[2])
+                    .slice(0, Math.min(8, goals.length))
+                    .forEach((o) => up.set(o.p, bright ? [0.15, team, 1.1] : [0.08, team, 0.5]));
+            }
+            return { q, up, far };
+        }
+
+        // Creating a room: one lifted panel for each player, red on the left and blue on the right.
         const seen = near(c)
             .slice(0, 19)
             .map((p) => ({ p, v: Q.rot(q, p.c) }))
@@ -1032,20 +1089,25 @@ export class BallScene {
         const inverse: Quat = [-this.q[0], -this.q[1], -this.q[2], this.q[3]];
 
         // While teams are showing, the rest of the ball steps back so red and blue are easy to tell apart.
-        const teams = view === "create" || view === "history";
+        const shades = view === "lobby" || view === "score";
+        const teams = shades || view === "create" || view === "history";
         const e = ease(3.4);
         for (const p of this.panels) {
             p.far += ((plan.far.get(p) ?? 0) - p.far) * ease(2.6);
 
             const up = plan.up.get(p);
             p.lift += ((up ? up[0] : 0) - p.lift) * e;
-            p.lit += ((up ? up[2] : 0) - p.lit) * e;
+            p.lit += ((up ? Math.min(1, up[2]) : 0) - p.lit) * e;
 
             let tint = teams ? V.mix(p.rest, C.calm, C.back) : p.rest;
             let line = V.mul(this.seam, teams ? 0.26 : 1);
             if (up && up[1] !== 0) {
                 tint = up[1] === 1 ? C.red : C.blue;
                 line = V.mul(tint, 1.5);
+                if (shades) {
+                    tint = V.mul(tint, up[2]);
+                    line = V.mul(up[1] === 1 ? C.redLine : C.blueLine, 0.35 + up[2] * 0.6);
+                }
             } else if (up) {
                 tint = V.mul(this.seam, view === "loose" ? 0.5 : 0.66);
                 line = V.mix(this.seam, [0.95, 0.98, 1], 0.62);

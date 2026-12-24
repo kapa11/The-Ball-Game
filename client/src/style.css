@@ -1,34 +1,16 @@
 /* ==========================================================================
-   TBG — The Ball Game | Authentication & Global Shell Styles
+   TBG — The Ball Game | Global Styles
    ========================================================================== */
 
 :root {
   --bg-void: #060907;
-  --bg-surface: #0b110d;
-  --bg-card: rgba(13, 20, 16, 0.88);
-  --bg-input: rgba(7, 11, 8, 0.9);
-  --bg-input-focus: rgba(10, 17, 12, 0.98);
 
   --pitch-green: #22c55e;
   --pitch-green-bright: #4ade80;
-  --pitch-green-deep: #16a34a;
-  --pitch-turf: #4c8527;
-  --pitch-glow: rgba(34, 197, 94, 0.22);
-  --pitch-line: rgba(34, 197, 94, 0.11);
 
   --text-primary: #f3f7f4;
   --text-secondary: #98a89d;
   --text-muted: #5c6e62;
-
-  --border-subtle: rgba(255, 255, 255, 0.08);
-  --border-green: rgba(34, 197, 94, 0.35);
-  --error-bg: rgba(239, 68, 68, 0.12);
-  --error-border: rgba(239, 68, 68, 0.35);
-  --error-text: #fca5a5;
-
-  --radius-lg: 16px;
-  --radius-md: 10px;
-  --radius-sm: 8px;
 
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
     Oxygen, Ubuntu, Cantarell, sans-serif;
@@ -66,199 +48,6 @@ body {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-}
-
-/* ==========================================================================
-   Football Pitch Backdrop
-   ========================================================================== */
-
-/* Subtle tactical pitch lines in the background */
-.tbg-pitch-backdrop {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  opacity: 0.85;
-}
-
-.tbg-pitch-svg {
-  width: min(1280px, 94vw);
-  height: auto;
-  max-height: 88vh;
-  stroke: var(--pitch-line);
-  fill: none;
-  stroke-width: 1.5;
-}
-
-.tbg-pitch-glow-orb {
-  position: absolute;
-  width: 520px;
-  height: 520px;
-  border-radius: 50%;
-  background: radial-gradient(
-    circle,
-    rgba(34, 197, 94, 0.11) 0%,
-    rgba(34, 197, 94, 0.03) 45%,
-    transparent 70%
-  );
-  filter: blur(24px);
-  pointer-events: none;
-  animation: tbg-pulse-glow 6s ease-in-out infinite alternate;
-}
-
-/* ==========================================================================
-   Logo
-   ========================================================================== */
-
-.tbg-logo {
-  font-size: 2.75rem;
-  font-weight: 900;
-  letter-spacing: -0.04em;
-  line-height: 1;
-  color: var(--text-primary);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  text-shadow: 0 0 32px rgba(34, 197, 94, 0.25);
-}
-
-.tbg-logo-accent {
-  color: var(--pitch-green);
-}
-
-/* ==========================================================================
-   Form Controls
-   ========================================================================== */
-
-.tbg-label {
-  font-size: 0.78rem;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--text-secondary);
-}
-
-.tbg-input {
-  width: 100%;
-  padding: 11px 14px;
-  font-size: 0.94rem;
-  font-family: inherit;
-  color: var(--text-primary);
-  background: var(--bg-input);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  outline: none;
-  transition:
-    border-color 0.18s ease,
-    box-shadow 0.18s ease,
-    background-color 0.18s ease;
-}
-
-.tbg-input::placeholder {
-  color: var(--text-muted);
-}
-
-.tbg-input:hover:not(:disabled) {
-  border-color: rgba(255, 255, 255, 0.16);
-}
-
-.tbg-input:focus {
-  background: var(--bg-input-focus);
-  border-color: var(--pitch-green);
-  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.16);
-}
-
-.tbg-input:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-/* Error Banner */
-.tbg-error-banner {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 11px 13px;
-  background: var(--error-bg);
-  border: 1px solid var(--error-border);
-  border-radius: var(--radius-sm);
-  color: var(--error-text);
-  font-size: 0.85rem;
-  line-height: 1.4;
-  animation: tbg-shake 0.32s ease;
-}
-
-.tbg-error-banner[hidden] {
-  display: none;
-}
-
-.tbg-error-icon {
-  flex-shrink: 0;
-  width: 16px;
-  height: 16px;
-  margin-top: 1px;
-  color: #f87171;
-}
-
-/* Submit Button */
-.tbg-submit-btn {
-  margin-top: 6px;
-  width: 100%;
-  padding: 12px 18px;
-  font-size: 0.95rem;
-  font-weight: 700;
-  font-family: inherit;
-  letter-spacing: 0.02em;
-  color: #041208;
-  background: linear-gradient(
-    135deg,
-    var(--pitch-green-bright) 0%,
-    var(--pitch-green) 60%,
-    var(--pitch-green-deep) 100%
-  );
-  border: none;
-  border-radius: var(--radius-md);
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  box-shadow:
-    0 8px 24px rgba(34, 197, 94, 0.25),
-    inset 0 1px 0 rgba(255, 255, 255, 0.35);
-  transition:
-    transform 0.15s ease,
-    box-shadow 0.18s ease,
-    filter 0.18s ease;
-}
-
-.tbg-submit-btn:hover:not(:disabled) {
-  transform: translateY(-1px);
-  box-shadow:
-    0 12px 28px rgba(34, 197, 94, 0.36),
-    inset 0 1px 0 rgba(255, 255, 255, 0.45);
-  filter: brightness(1.04);
-}
-
-.tbg-submit-btn:active:not(:disabled) {
-  transform: translateY(0);
-}
-
-.tbg-submit-btn:disabled {
-  opacity: 0.72;
-  cursor: wait;
-}
-
-.tbg-btn-spinner {
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  border: 2px solid rgba(4, 18, 8, 0.25);
-  border-top-color: #041208;
-  animation: tbg-spin 0.7s linear infinite;
 }
 
 /* ==========================================================================
@@ -450,86 +239,6 @@ body {
   color: var(--text-muted);
 }
 
-/* ==========================================================================
-   Lobby Match Settings Bar
-   ========================================================================== */
-
-.tbg-lobby-settings {
-  background: var(--bg-card);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  padding: 18px 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.tbg-lobby-settings-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.tbg-lobby-settings-controls {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 18px;
-}
-
-.tbg-setting-control-group {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.tbg-setting-input-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.tbg-setting-custom-input {
-  width: 96px;
-  flex-shrink: 0;
-}
-
-.tbg-lobby-settings-summary {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 20px;
-}
-
-.tbg-setting-readout {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 8px 14px;
-  background: rgba(7, 11, 8, 0.72);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-}
-
-.tbg-setting-label {
-  font-size: 0.68rem;
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--text-muted);
-}
-
-.tbg-setting-value {
-  font-size: 0.96rem;
-  font-weight: 800;
-  color: var(--pitch-green-bright);
-}
-
-.tbg-setting-note {
-  font-size: 0.78rem;
-  color: var(--text-secondary);
-}
-
 @media (max-width: 1120px) {
   .tbg-game-topbar {
     grid-template-columns: 1fr;
@@ -555,10 +264,6 @@ body {
 }
 
 @media (max-width: 720px) {
-  .tbg-lobby-settings-controls {
-    grid-template-columns: 1fr;
-  }
-
   .tbg-hud-room {
     display: none;
   }
@@ -626,10 +331,28 @@ canvas {
   background: none;
 }
 
+.tbg-lines .tbg-lines-red {
+  stroke: #8a4543;
+}
+
+.tbg-lines .tbg-lines-blue {
+  stroke: #3d6187;
+}
+
 .tbg-lines .tbg-lit {
   stroke: #78dcee;
   stroke-width: 1.5;
   filter: drop-shadow(0 0 5px #78dcee);
+}
+
+.tbg-lines .tbg-lit.tbg-lines-red {
+  stroke: #ff7d78;
+  filter: drop-shadow(0 0 5px #ff5a54);
+}
+
+.tbg-lines .tbg-lit.tbg-lines-blue {
+  stroke: #74b2ff;
+  filter: drop-shadow(0 0 5px #4a94f5);
 }
 
 /* They go quickly when the page changes, and come back once the ball has moved. */
@@ -679,7 +402,7 @@ canvas {
   grid-template:
     "leave top corner" minmax(min-content, 1fr)
     "left ball right" auto
-    ". low ." minmax(min-content, 1fr) / minmax(0, 1fr) auto minmax(0, 1fr);
+    "low-left low low-right" minmax(min-content, 1fr) / minmax(0, 1fr) auto minmax(0, 1fr);
   width: 100%;
   min-height: 33rem;
   padding: 1.5rem clamp(1.5rem, 4.5vw, 5rem) 1.6rem;
@@ -932,15 +655,15 @@ canvas {
   color: var(--soft);
 }
 
-.tbg-page button:hover:not(:disabled, .tbg-page-item) {
+.tbg-page button:hover:not(:disabled, [aria-disabled="true"], .tbg-page-item) {
   color: #fff;
 }
 
-.tbg-page button:disabled {
+.tbg-page button:is(:disabled, [aria-disabled="true"]) {
   cursor: default;
 }
 
-.tbg-page button.tbg-page-main:disabled {
+.tbg-page button.tbg-page-main:is(:disabled, [aria-disabled="true"]) {
   color: var(--dim);
 }
 
@@ -1119,6 +842,310 @@ html:not([data-keys]) .tbg-page-item:focus-visible {
   border-bottom: 1px solid var(--rule);
 }
 
+/* Two teams: names on lines that run to the ball. */
+.tbg-page h2 {
+  font-size: 1.3rem;
+  line-height: 1.2;
+  font-weight: 400;
+}
+
+.tbg-page-red {
+  color: #ff9a96;
+}
+
+.tbg-page-blue {
+  color: #93c4ff;
+}
+
+.tbg-page ul {
+  list-style: none;
+}
+
+.tbg-page-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tbg-page li small {
+  flex: none;
+  font-size: 1rem;
+  color: var(--soft);
+}
+
+.tbg-page li small[data-ready] {
+  color: var(--text);
+}
+
+.tbg-page-seats li {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  height: 2.9rem;
+  padding-top: 0.85rem;
+  font-size: 1.25rem;
+  line-height: 1.3;
+}
+
+/* When it's tight, long names shorten first, then "you, host". */
+.tbg-page-seats .tbg-page-name {
+  flex-shrink: 100000;
+  min-width: 2.75rem;
+}
+
+.tbg-page-seats small:not(:last-child) {
+  flex-shrink: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tbg-page-seats .tbg-page-open {
+  color: var(--dim);
+}
+
+.tbg-page-seats small:last-child {
+  margin-left: auto;
+}
+
+.tbg-page:is(.tbg-page--lobby, .tbg-page--results) {
+  --beside: calc(clamp(2.5rem, 6vw, 7rem) - var(--ball) * 0.0468);
+  grid-template:
+    "leave top corner" auto
+    "left ball right" 1fr
+    "low-left low low-right" auto / minmax(0, 1fr) auto minmax(0, 1fr);
+}
+
+/* Long words above and below the ball don't push the teams aside. */
+.tbg-page:is(.tbg-page--lobby, .tbg-page--results) .tbg-page-top {
+  grid-column: 1 / -1;
+  padding-inline: 6.5rem;
+}
+
+.tbg-page--lobby .tbg-page-low {
+  width: 0;
+  min-width: 100%;
+}
+
+.tbg-page:is(.tbg-page--lobby, .tbg-page--results) .tbg-page-left {
+  text-align: right;
+}
+
+.tbg-page:is(.tbg-page--lobby, .tbg-page--results) .tbg-page-left li {
+  flex-direction: row-reverse;
+}
+
+.tbg-page:is(.tbg-page--lobby, .tbg-page--results) .tbg-page-left small:last-child {
+  margin: 0 auto 0 0;
+}
+
+/* The lobby's settings, and what the match is waiting for. */
+.tbg-page-low-left {
+  grid-area: low-left;
+  align-self: start;
+}
+
+.tbg-page-low-right {
+  grid-area: low-right;
+  align-self: start;
+  justify-self: end;
+  text-align: right;
+}
+
+.tbg-page-low-right .tbg-page-options {
+  justify-content: flex-end;
+}
+
+.tbg-page-rule {
+  color: var(--soft);
+}
+
+.tbg-page-set {
+  display: block;
+  font-size: 1.2rem;
+  font-weight: 400;
+  line-height: 2.6rem;
+}
+
+.tbg-page input.tbg-page-other {
+  width: 3.6rem;
+  height: 2.6rem;
+  border: 0;
+  border-bottom: 1px solid var(--text);
+  background: none;
+  color: var(--text);
+  font: 400 1.2rem/1.35 Jost, "Century Gothic", "Segoe UI", sans-serif;
+}
+
+.tbg-page input.tbg-page-other:focus-visible {
+  outline: 1px solid var(--soft);
+  outline-offset: 6px;
+  border-radius: 2px;
+}
+
+.tbg-page [hidden] {
+  display: none;
+}
+
+.tbg-page-go {
+  display: flex;
+  justify-content: center;
+  gap: 0 2.2rem;
+  white-space: nowrap;
+}
+
+/* Room for the keyboard outline, clear of the words below. */
+.tbg-page-go button.tbg-page-main {
+  margin-inline: -0.6rem;
+  padding-inline: 0.6rem;
+}
+
+.tbg-page-go button.tbg-page-main:focus-visible {
+  outline-offset: -4px;
+}
+
+.tbg-page-why {
+  min-height: 1.6rem;
+  color: var(--soft);
+}
+
+/* Goals */
+.tbg-page-score {
+  display: block;
+  font-size: min(clamp(6rem, 20vh, 10rem), 16vw);
+  font-weight: 300;
+  line-height: 1;
+}
+
+.tbg-page-score[data-lost] {
+  color: var(--dim);
+}
+
+/* The heading takes the focus when the result comes, but nothing can be done with it. */
+.tbg-page h1:focus {
+  outline: 0;
+}
+
+/* Room for the result while it is on its way, so the ball doesn't move when it comes. */
+.tbg-page--results .tbg-page-top {
+  min-height: 3.45rem;
+}
+
+.tbg-page--results .tbg-page-low {
+  min-height: 3rem;
+}
+
+/* A match from the history. The ball is where it was there. */
+.tbg-page--details:has(.tbg-page-ball--left) {
+  --ball: min(53vh, 34.2vw, 29.75rem);
+  grid-template: "leave corner" 2.76rem "ball text" 1fr / auto minmax(0, 1fr);
+}
+
+.tbg-page--details .tbg-page-ball--left {
+  margin-left: calc(clamp(0rem, 3vw, 5rem) - var(--ball) * 0.0468);
+  margin-right: calc(
+    clamp(2.5rem, 6vw, 7rem) + clamp(0rem, 2vw, 4rem) - clamp(0rem, 3vw, 5rem) - var(--ball) *
+      0.0468
+  );
+}
+
+.tbg-page--details .tbg-page-text {
+  max-width: 36rem;
+}
+
+.tbg-page--details .tbg-page-text :is(h1, .tbg-page-note) {
+  margin: 0;
+}
+
+.tbg-page-halves {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2rem;
+  margin: 0.8rem 0 0.4rem;
+}
+
+.tbg-page-half {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0 1.4rem;
+  align-items: end;
+}
+
+.tbg-page-half .tbg-page-score {
+  grid-row: 1 / 3;
+  font-size: 7rem;
+  line-height: 0.95;
+}
+
+.tbg-page-half .tbg-page-score[data-long] {
+  font-size: 5rem;
+  line-height: 1.33;
+}
+
+.tbg-page-half li {
+  display: flex;
+  align-items: baseline;
+  gap: 0.35rem;
+  font-size: 1.2rem;
+}
+
+@media (max-width: 60rem) {
+  .tbg-page-half {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .tbg-page-half .tbg-page-score {
+    grid-row: auto;
+  }
+}
+
+/* From the start of the match to its end, with a mark where someone left. */
+.tbg-page-time {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 1rem;
+}
+
+.tbg-page-time > * {
+  margin-top: 1.6rem;
+}
+
+.tbg-page-times {
+  position: relative;
+  height: 1.5px;
+  background: #78dcee;
+  box-shadow: 0 0 8px -1px #78dcee;
+}
+
+.tbg-page-times i {
+  position: absolute;
+  top: 50%;
+  width: 9px;
+  height: 9px;
+  margin: -4.5px;
+  border: 1.5px solid #78dcee;
+  border-radius: 50%;
+  background: #06080a;
+}
+
+.tbg-page-times span {
+  position: absolute;
+  bottom: 0;
+  max-width: 100%;
+  overflow: hidden;
+  padding-bottom: 0.7rem;
+  color: var(--soft);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tbg-page--details .tbg-page-text .tbg-page-id {
+  margin-top: 0.7rem;
+  font-size: 1rem;
+  overflow-wrap: anywhere;
+}
+
 /* One column, with the ball above the words. scene/background.ts uses the same width. */
 @media (max-width: 45rem) {
   /* The first two rows are the same on every page, so the ball is too. */
@@ -1251,6 +1278,85 @@ html:not([data-keys]) .tbg-page-item:focus-visible {
     text-align: center;
   }
 
+  /* Teams stay side by side, under the ball. */
+  .tbg-page:is(.tbg-page--lobby, .tbg-page--results) {
+    --ball: min(30vh, 66vw);
+    grid-template:
+      "leave corner" 2.75rem
+      "top top" auto
+      "ball ball" auto
+      "left right" auto
+      "low low" auto
+      "low-left low-left" auto
+      "low-right low-right" auto / minmax(0, 1fr) minmax(0, 1fr);
+    gap: 0 1.4rem;
+  }
+
+  .tbg-page:is(.tbg-page--lobby, .tbg-page--results) .tbg-page-top {
+    padding-inline: 0;
+  }
+
+  .tbg-page.tbg-page--results {
+    grid-template-rows: 2.75rem minmax(2.75rem, auto) auto auto 1fr;
+  }
+
+  .tbg-page:is(.tbg-page--lobby, .tbg-page--results) :is(.tbg-page-left, .tbg-page-right) {
+    max-width: none;
+    text-align: left;
+  }
+
+  .tbg-page:is(.tbg-page--lobby, .tbg-page--results) .tbg-page-seats li {
+    flex-direction: row;
+    border-bottom: 1px solid var(--rule);
+    font-size: 1.1rem;
+  }
+
+  .tbg-page:is(.tbg-page--lobby, .tbg-page--results) .tbg-page-seats small:last-child {
+    margin: 0 0 0 auto;
+  }
+
+  .tbg-page-seats small:not(:last-child) {
+    display: none;
+  }
+
+  .tbg-page.tbg-page--results .tbg-page-low {
+    align-self: center;
+  }
+
+  .tbg-page:is(.tbg-page--lobby, .tbg-page--results) :is(.tbg-page-low-left, .tbg-page-low-right) {
+    justify-self: center;
+    text-align: center;
+  }
+
+  .tbg-page:is(.tbg-page--lobby, .tbg-page--results) .tbg-page-options {
+    justify-content: center;
+  }
+
+  .tbg-page-score {
+    font-size: 5rem;
+  }
+
+  .tbg-page.tbg-page--details:has(.tbg-page-text) {
+    --ball: min(30vh, 66vw);
+    grid-template:
+      "leave corner" 5.5rem
+      "ball ball" auto
+      "text text" 1fr / minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .tbg-page--details .tbg-page-leave,
+  .tbg-page--details .tbg-page-corner {
+    align-self: start;
+  }
+
+  .tbg-page.tbg-page--details .tbg-page-text {
+    max-width: none;
+  }
+
+  .tbg-page-half .tbg-page-score {
+    font-size: 4.5rem;
+  }
+
   .tbg-page h1,
   .tbg-page h1.tbg-page-title--big {
     font-size: 2.1rem;
@@ -1282,995 +1388,5 @@ html:not([data-keys]) .tbg-page-item:focus-visible {
 
   .tbg-page :is(button, .tbg-page-field) {
     transition: none;
-  }
-}
-
-/* ==========================================================================
-   Dashboard & Lobby Shared Shell Layout
-   ========================================================================== */
-
-.tbg-shell-screen {
-  position: relative;
-  width: 100%;
-  min-height: 100vh;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: 24px 20px 44px;
-  overflow-x: hidden;
-  background:
-    radial-gradient(
-      circle at 50% 10%,
-      rgba(34, 197, 94, 0.13) 0%,
-      transparent 52%
-    ),
-    radial-gradient(
-      circle at 50% 90%,
-      rgba(76, 133, 39, 0.09) 0%,
-      transparent 58%
-    ),
-    linear-gradient(180deg, #050806 0%, #09100b 50%, #050806 100%);
-}
-
-.tbg-shell-layout {
-  position: relative;
-  z-index: 2;
-  width: 100%;
-  max-width: 1060px;
-  display: flex;
-  flex-direction: column;
-  gap: 28px;
-  animation: tbg-card-enter 0.38s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-/* Top Navigation Bar */
-.tbg-topbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 14px 22px;
-  background: var(--bg-card);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
-}
-
-.tbg-topbar-brand {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-
-.tbg-logo--sm {
-  font-size: 1.75rem;
-}
-
-.tbg-topbar-divider {
-  width: 1px;
-  height: 22px;
-  background: var(--border-subtle);
-}
-
-.tbg-topbar-tag {
-  font-size: 0.78rem;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--text-secondary);
-}
-
-.tbg-topbar-account {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.tbg-account-pill {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 5px 12px 5px 6px;
-  background: rgba(255, 255, 255, 0.03);
-  border: 1px solid var(--border-subtle);
-  border-radius: 999px;
-}
-
-.tbg-account-avatar {
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-  background: linear-gradient(135deg, var(--pitch-green), var(--pitch-green-deep));
-  color: #041208;
-  font-size: 0.75rem;
-  font-weight: 800;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  letter-spacing: 0.03em;
-}
-
-.tbg-account-meta {
-  display: flex;
-  flex-direction: column;
-  line-height: 1.15;
-}
-
-.tbg-account-name {
-  font-size: 0.82rem;
-  font-weight: 700;
-  color: var(--text-primary);
-}
-
-.tbg-account-handle {
-  font-size: 0.71rem;
-  color: var(--text-secondary);
-}
-
-.tbg-btn-outline {
-  padding: 8px 14px;
-  font-size: 0.8rem;
-  font-weight: 600;
-  font-family: inherit;
-  color: var(--text-secondary);
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  transition:
-    color 0.15s ease,
-    background-color 0.15s ease,
-    border-color 0.15s ease;
-}
-
-.tbg-btn-outline:hover:not(:disabled) {
-  color: var(--text-primary);
-  background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.22);
-}
-
-.tbg-btn-outline--danger:hover:not(:disabled) {
-  color: #fca5a5;
-  background: rgba(239, 68, 68, 0.14);
-  border-color: rgba(239, 68, 68, 0.38);
-}
-
-/* ==========================================================================
-   Shared Page & Form Pieces
-   ========================================================================== */
-
-.tbg-dashboard-main {
-  display: flex;
-  flex-direction: column;
-  gap: 24px;
-}
-
-.tbg-panel-eyebrow {
-  display: block;
-  font-size: 0.7rem;
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--pitch-green-bright);
-}
-
-.tbg-label-optional {
-  font-weight: 400;
-  text-transform: none;
-  letter-spacing: 0;
-  color: var(--text-muted);
-}
-
-.tbg-select {
-  appearance: none;
-  cursor: pointer;
-  background-image: linear-gradient(45deg, transparent 50%, var(--text-secondary) 50%),
-    linear-gradient(135deg, var(--text-secondary) 50%, transparent 50%);
-  background-position:
-    calc(100% - 18px) calc(50% - 2px),
-    calc(100% - 12px) calc(50% - 2px);
-  background-size: 6px 6px, 6px 6px;
-  background-repeat: no-repeat;
-  padding-right: 36px;
-}
-
-.tbg-select option {
-  background-color: #0b110d;
-  color: var(--text-primary);
-}
-
-.tbg-input--code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 1.05rem;
-  font-weight: 700;
-  letter-spacing: 0.18em;
-  text-transform: uppercase;
-}
-
-/* ==========================================================================
-   Room Lobby View
-   ========================================================================== */
-
-.tbg-lobby-main {
-  display: flex;
-  flex-direction: column;
-  gap: 22px;
-}
-
-.tbg-lobby-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 20px;
-  padding: 24px 28px;
-  background: var(--bg-card);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
-}
-
-.tbg-lobby-badges {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 10px;
-}
-
-.tbg-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-
-.tbg-badge svg {
-  width: 13px;
-  height: 13px;
-}
-
-.tbg-badge--private {
-  background: rgba(34, 197, 94, 0.12);
-  border: 1px solid rgba(34, 197, 94, 0.3);
-  color: var(--pitch-green-bright);
-}
-
-.tbg-badge--capacity {
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid var(--border-subtle);
-  color: var(--text-secondary);
-}
-
-.tbg-badge--ready {
-  background: rgba(56, 189, 248, 0.12);
-  border: 1px solid rgba(56, 189, 248, 0.28);
-  color: #7dd3fc;
-}
-
-.tbg-lobby-title {
-  font-size: 1.65rem;
-  font-weight: 800;
-  color: var(--text-primary);
-  letter-spacing: -0.02em;
-}
-
-/* Shareable Room Code Box */
-.tbg-room-code-box {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 12px 16px;
-  background: rgba(6, 10, 8, 0.85);
-  border: 1px solid rgba(34, 197, 94, 0.3);
-  border-radius: var(--radius-md);
-}
-
-.tbg-room-code-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.tbg-room-code-label {
-  font-size: 0.68rem;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--text-secondary);
-}
-
-.tbg-room-code-value {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 1.35rem;
-  font-weight: 800;
-  letter-spacing: 0.18em;
-  color: var(--pitch-green-bright);
-}
-
-.tbg-copy-code-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 9px 14px;
-  font-size: 0.78rem;
-  font-weight: 700;
-  font-family: inherit;
-  color: var(--text-primary);
-  background: rgba(34, 197, 94, 0.15);
-  border: 1px solid rgba(34, 197, 94, 0.38);
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  transition:
-    background-color 0.15s ease,
-    border-color 0.15s ease,
-    transform 0.12s ease;
-}
-
-.tbg-copy-code-btn:hover {
-  background: rgba(34, 197, 94, 0.25);
-  border-color: var(--pitch-green-bright);
-}
-
-.tbg-copy-code-btn--copied {
-  background: var(--pitch-green);
-  color: #041208;
-}
-
-.tbg-copy-icon {
-  width: 15px;
-  height: 15px;
-}
-
-/* Red vs Blue Team Columns */
-.tbg-teams-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 22px;
-}
-
-.tbg-team-card {
-  background: var(--bg-card);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  padding: 22px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  position: relative;
-  overflow: hidden;
-}
-
-.tbg-team-card--red {
-  border-top: 3px solid #ef4444;
-}
-
-.tbg-team-card--blue {
-  border-top: 3px solid #3b82f6;
-}
-
-.tbg-team-card-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding-bottom: 14px;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.tbg-team-title-group {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.tbg-team-crest--red,
-.tbg-team-crest--blue {
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  display: inline-block;
-}
-
-.tbg-team-crest--red {
-  background: #ef4444;
-  box-shadow: 0 0 12px rgba(239, 68, 68, 0.6);
-}
-
-.tbg-team-crest--blue {
-  background: #3b82f6;
-  box-shadow: 0 0 12px rgba(59, 130, 246, 0.6);
-}
-
-.tbg-team-title {
-  font-size: 1.1rem;
-  font-weight: 800;
-  color: var(--text-primary);
-}
-
-.tbg-team-count {
-  font-size: 0.76rem;
-  color: var(--text-secondary);
-}
-
-.tbg-join-team-btn {
-  padding: 7px 13px;
-  font-size: 0.76rem;
-  font-weight: 700;
-  font-family: inherit;
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  transition:
-    background-color 0.15s ease,
-    border-color 0.15s ease,
-    opacity 0.15s ease;
-}
-
-.tbg-join-team-btn--red {
-  color: #fca5a5;
-  background: rgba(239, 68, 68, 0.12);
-  border: 1px solid rgba(239, 68, 68, 0.35);
-}
-
-.tbg-join-team-btn--red:hover:not(:disabled) {
-  background: rgba(239, 68, 68, 0.22);
-}
-
-.tbg-join-team-btn--blue {
-  color: #93c5fd;
-  background: rgba(59, 130, 246, 0.12);
-  border: 1px solid rgba(59, 130, 246, 0.35);
-}
-
-.tbg-join-team-btn--blue:hover:not(:disabled) {
-  background: rgba(59, 130, 246, 0.22);
-}
-
-.tbg-join-team-btn:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-/* Player Roster List */
-.tbg-player-list {
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.tbg-player-slot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 14px;
-  border-radius: var(--radius-md);
-  min-height: 54px;
-}
-
-.tbg-player-slot--occupied {
-  background: rgba(7, 11, 8, 0.78);
-  border: 1px solid var(--border-subtle);
-}
-
-.tbg-player-slot--me {
-  border-color: rgba(34, 197, 94, 0.35);
-  background: rgba(14, 26, 18, 0.78);
-}
-
-.tbg-player-slot--empty {
-  border: 1px dashed rgba(255, 255, 255, 0.1);
-  background: rgba(255, 255, 255, 0.015);
-  justify-content: center;
-}
-
-.tbg-empty-slot-text {
-  font-size: 0.78rem;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--text-muted);
-}
-
-.tbg-player-identity {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.tbg-player-team-dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-
-.tbg-player-team-dot--red {
-  background: #ef4444;
-}
-
-.tbg-player-team-dot--blue {
-  background: #3b82f6;
-}
-
-.tbg-player-names {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.tbg-player-name-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.tbg-player-name {
-  font-size: 0.9rem;
-  font-weight: 700;
-  color: var(--text-primary);
-}
-
-.tbg-player-handle {
-  font-size: 0.74rem;
-  color: var(--text-secondary);
-}
-
-.tbg-role-tag {
-  padding: 2px 7px;
-  border-radius: 999px;
-  font-size: 0.65rem;
-  font-weight: 800;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-
-.tbg-role-tag--host {
-  background: rgba(234, 179, 8, 0.16);
-  border: 1px solid rgba(234, 179, 8, 0.4);
-  color: #fde047;
-}
-
-.tbg-role-tag--you {
-  background: rgba(34, 197, 94, 0.15);
-  border: 1px solid rgba(34, 197, 94, 0.35);
-  color: var(--pitch-green-bright);
-}
-
-.tbg-ready-pill {
-  padding: 4px 10px;
-  border-radius: 999px;
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-
-.tbg-ready-pill--ready {
-  background: rgba(34, 197, 94, 0.16);
-  border: 1px solid rgba(34, 197, 94, 0.38);
-  color: var(--pitch-green-bright);
-}
-
-.tbg-ready-pill--unready {
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid var(--border-subtle);
-  color: var(--text-secondary);
-}
-
-/* Lobby Footer Actions */
-.tbg-lobby-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 18px 24px;
-  background: var(--bg-card);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-}
-
-.tbg-lobby-footer-left {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-
-.tbg-lobby-status-hint {
-  font-size: 0.84rem;
-  color: var(--text-secondary);
-}
-
-.tbg-lobby-footer-actions {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.tbg-ready-toggle-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 11px 18px;
-  font-size: 0.88rem;
-  font-weight: 700;
-  font-family: inherit;
-  color: var(--text-primary);
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: var(--radius-md);
-  cursor: pointer;
-  transition:
-    background-color 0.15s ease,
-    border-color 0.15s ease;
-}
-
-.tbg-ready-toggle-btn:hover {
-  background: rgba(255, 255, 255, 0.1);
-}
-
-.tbg-ready-toggle-btn--active {
-  background: rgba(34, 197, 94, 0.16);
-  border-color: rgba(34, 197, 94, 0.45);
-  color: var(--pitch-green-bright);
-}
-
-.tbg-ready-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--text-muted);
-}
-
-.tbg-ready-toggle-btn--active .tbg-ready-dot {
-  background: var(--pitch-green);
-  box-shadow: 0 0 8px var(--pitch-green);
-}
-
-.tbg-start-match-btn {
-  margin-top: 0;
-  width: auto;
-  min-width: 155px;
-  padding: 11px 22px;
-}
-
-.tbg-start-match-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.tbg-host-wait-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 9px;
-  padding: 10px 16px;
-  border-radius: var(--radius-md);
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid var(--border-subtle);
-  font-size: 0.84rem;
-  font-weight: 600;
-  color: var(--text-secondary);
-}
-
-.tbg-btn-spinner--green {
-  border-color: rgba(34, 197, 94, 0.22);
-  border-top-color: var(--pitch-green);
-}
-
-/* ==========================================================================
-   Match History, Match Details & Match Results
-   ========================================================================== */
-
-.tbg-history-section {
-  background: var(--bg-card);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  padding: 26px 28px;
-  box-shadow:
-    0 24px 60px rgba(0, 0, 0, 0.5),
-    inset 0 1px 0 rgba(255, 255, 255, 0.04);
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
-
-.tbg-history-body {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.tbg-history-state {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  padding: 28px 16px;
-  text-align: center;
-  color: var(--text-secondary);
-  font-size: 0.9rem;
-}
-
-.tbg-history-state--error {
-  color: #fca5a5;
-}
-
-.tbg-outcome-pill {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 5px 11px;
-  border-radius: 999px;
-  font-size: 0.7rem;
-  font-weight: 800;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  white-space: nowrap;
-}
-
-.tbg-outcome-pill--win {
-  background: rgba(34, 197, 94, 0.18);
-  border: 1px solid rgba(34, 197, 94, 0.45);
-  color: var(--pitch-green-bright);
-}
-
-.tbg-outcome-pill--loss {
-  background: rgba(239, 68, 68, 0.15);
-  border: 1px solid rgba(239, 68, 68, 0.4);
-  color: #fca5a5;
-}
-
-.tbg-outcome-pill--draw {
-  background: rgba(56, 189, 248, 0.14);
-  border: 1px solid rgba(56, 189, 248, 0.35);
-  color: #7dd3fc;
-}
-
-.tbg-outcome-pill--abandoned {
-  background: rgba(234, 179, 8, 0.14);
-  border: 1px solid rgba(234, 179, 8, 0.38);
-  color: #fde047;
-}
-
-/* Match Results & Match Details Card */
-.tbg-results-card {
-  background: var(--bg-card);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  padding: 30px;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
-  display: flex;
-  flex-direction: column;
-  gap: 22px;
-}
-
-.tbg-results-header {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-}
-
-.tbg-results-title {
-  text-align: center;
-  font-size: 2rem;
-  font-weight: 900;
-  letter-spacing: -0.025em;
-  color: var(--text-primary);
-}
-
-.tbg-results-subtitle {
-  text-align: center;
-  font-size: 0.92rem;
-  color: var(--text-secondary);
-  margin-top: -12px;
-}
-
-.tbg-scoreboard {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 28px;
-  padding: 22px 24px;
-  background: rgba(6, 10, 8, 0.85);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-}
-
-.tbg-scoreboard-side {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  min-width: 110px;
-}
-
-.tbg-scoreboard-label {
-  font-size: 0.72rem;
-  font-weight: 800;
-  letter-spacing: 0.14em;
-}
-
-.tbg-scoreboard-side--red .tbg-scoreboard-label {
-  color: #f87171;
-}
-
-.tbg-scoreboard-side--blue .tbg-scoreboard-label {
-  color: #60a5fa;
-}
-
-.tbg-scoreboard-value {
-  font-size: 2.75rem;
-  font-weight: 900;
-  line-height: 1;
-  color: var(--text-primary);
-}
-
-.tbg-scoreboard-vs {
-  font-size: 2rem;
-  font-weight: 800;
-  color: var(--text-muted);
-}
-
-.tbg-match-timestamps {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-  padding: 14px 18px;
-  background: rgba(7, 11, 8, 0.65);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-}
-
-.tbg-match-timestamps > div {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.tbg-match-timestamps span {
-  font-size: 0.7rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--text-muted);
-}
-
-.tbg-match-timestamps strong {
-  font-size: 0.84rem;
-  color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tbg-mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-}
-
-.tbg-participant-times {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 2px;
-  font-size: 0.72rem;
-  color: var(--text-secondary);
-}
-
-.tbg-results-actions {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-}
-
-.tbg-results-actions .tbg-submit-btn {
-  width: auto;
-  min-width: 210px;
-  margin-top: 0;
-}
-
-@media (max-width: 720px) {
-
-  .tbg-match-timestamps {
-    grid-template-columns: 1fr;
-  }
-
-  .tbg-participant-times {
-    align-items: flex-start;
-  }
-}
-
-/* ==========================================================================
-   Animations & Responsive Breakpoints
-   ========================================================================== */
-
-@keyframes tbg-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@keyframes tbg-card-enter {
-  from {
-    opacity: 0;
-    transform: translateY(12px) scale(0.985);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
-@keyframes tbg-pulse-glow {
-  from {
-    transform: scale(0.95);
-    opacity: 0.75;
-  }
-  to {
-    transform: scale(1.08);
-    opacity: 1;
-  }
-}
-
-@keyframes tbg-shake {
-  0%,
-  100% {
-    transform: translateX(0);
-  }
-  25% {
-    transform: translateX(-4px);
-  }
-  75% {
-    transform: translateX(4px);
-  }
-}
-
-@media (max-width: 820px) {
-  .tbg-teams-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .tbg-lobby-banner,
-  .tbg-lobby-footer {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .tbg-room-code-box {
-    justify-content: space-between;
-  }
-
-  .tbg-lobby-footer-left,
-  .tbg-lobby-footer-actions {
-    justify-content: space-between;
-    flex-wrap: wrap;
-  }
-}
-
-@media (max-width: 560px) {
-  .tbg-topbar {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .tbg-topbar-account {
-    justify-content: space-between;
-  }
-
-  .tbg-logo {
-    font-size: 2.3rem;
   }
 }

@@ -48,6 +48,7 @@ interface Row {
     inner: number;
     level: number;
     lit: boolean;
+    team: string;
 }
 
 /** Which part of a long list is showing, from 0 to 1. */
@@ -181,7 +182,8 @@ class Background {
     /** Puts the ball where the page wants it: gently, or at once with `snap` or in a new size of window. */
     private place(snap = false): void {
         const { canvas, root } = this;
-        if (!canvas || !root) return;
+        // A page that is being taken down has no size left to measure.
+        if (!canvas || !root?.isConnected) return;
         const windowSize = `${window.innerWidth} ${window.innerHeight}`;
         if (windowSize !== this.windowSize) snap = true;
         this.windowSize = windowSize;
@@ -260,14 +262,20 @@ class Background {
             // Rows in a list only have a line while they are chosen.
             if (short && !lit) return [];
             const side = field.dataset.line === "left" ? -1 : 1;
-            return {
+            const row = {
                 side,
                 short,
                 outer: (side < 0 ? box.left : box.right) - page.left,
                 inner: (side < 0 ? box.right : box.left) - page.left,
                 level: (short ? box.top + box.height / 2 : box.bottom) - page.top,
                 lit,
-            };
+                team: field.dataset.team ?? "",
+            } as const;
+            const own = field.querySelector("[data-level]")?.getBoundingClientRect();
+            if (field.dataset.line !== "level" || !own) return row;
+            // Its own line carries on from here, at the same height.
+            const near = row.inner - 12;
+            return { ...row, outer: near, inner: near, level: own.top + own.height / 2 - page.top };
         });
         this.drawLines();
     }
@@ -290,7 +298,7 @@ class Background {
         const { x, y, r } = this.ring;
         let paths = "";
         let dots = "";
-        for (const { side, short, outer, inner, level, lit } of this.rows) {
+        for (const { side, short, outer, inner, level, lit, team } of this.rows) {
             if (short) {
                 const start = inner - 12;
                 const angle = Math.atan2(level - y, start - x);
@@ -310,7 +318,7 @@ class Background {
                 to === from
                     ? `H${px(touch)}`
                     : `L${px(bend)} ${px(level)}L${px(touch)} ${px(y + to)}`;
-            const look = lit ? `class="tbg-lit"` : "";
+            const look = `class="${lit ? "tbg-lit" : ""} ${team && `tbg-lines-${team}`}"`;
             paths += `<path ${look} d="M${px(outer)} ${px(level)}H${px(turn)}${end}"/>`;
             dots += `<circle ${look} cx="${px(touch)}" cy="${px(y + to)}" r="${lit ? 3.5 : 2}"/>`;
         }

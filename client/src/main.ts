@@ -273,7 +273,7 @@ async function startGame(
         onMatchEnded: (info) => {
             if (tornDown) return;
             teardownGame();
-            showMatchResults(user, info);
+            showMatchResults(user, { ...info, players: room.players });
         },
     });
 
@@ -410,7 +410,6 @@ function showRoomLobby(
     initialRoomState: RoomSessionState
 ): void {
     closeScreen();
-    background.hide();
     appContainer.innerHTML = "";
 
     const lobbyUI = new RoomLobbyUI(
@@ -443,7 +442,6 @@ function showMatchResults(
     info: MatchResultsFallback
 ): void {
     closeScreen();
-    background.hide();
     appContainer.innerHTML = "";
 
     let isLeaving = false;
@@ -470,7 +468,6 @@ function showMatchResults(
 
 function showMatchDetail(user: AuthenticatedUser, place: HistoryPlace): void {
     closeScreen();
-    background.hide();
     appContainer.innerHTML = "";
 
     const detailUI = new MatchDetailUI(appContainer, user, place.matchId, {
