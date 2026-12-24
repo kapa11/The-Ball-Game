@@ -223,6 +223,48 @@ body {
   white-space: nowrap;
 }
 
+/* Who won, over the pitch, away from the ball. */
+.tbg-match-end {
+  position: absolute;
+  top: 30.5%;
+  left: 50%;
+  translate: -50% -50%;
+  color: #f2fbff;
+  font: 700 1.05rem/1.2 "Chakra Petch", "Segoe UI", sans-serif;
+  font-size-adjust: 0.49;
+  text-shadow:
+    0 0 0.4rem #030504,
+    0 0 1rem #030504,
+    0 0 2rem #030504;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.tbg-match-end[data-low] {
+  top: 69.5%;
+}
+
+.tbg-match-end strong {
+  font-size: clamp(2.4rem, 7vw, 5.5rem);
+  font-weight: 700;
+  line-height: 1.05;
+  animation: tbg-match-end 0.7s 0.35s ease-out backwards;
+}
+
+.tbg-match-end[data-team="red"] strong {
+  color: var(--orange);
+}
+
+.tbg-match-end[data-team="blue"] strong {
+  color: var(--blue);
+}
+
+@keyframes tbg-match-end {
+  from {
+    opacity: 0;
+  }
+}
+
 @media (max-width: 60rem) {
   .tbg-hud-room {
     display: none;

@@ -3,7 +3,8 @@ import { Ball } from "../../../../shared/game/objects/Ball.ts";
 import { Field } from "../../../../shared/game/objects/Field.ts";
 import { Player } from "../../../../shared/game/objects/Player.ts";
 import { Crowd } from "./Crowd";
-import { crowdDefines, ROWS, SEATS } from "./crowdSettings";
+import { goalSize, matchMood } from "./crowdMood";
+import { CROWD, crowdDefines, ROWS, SEATS } from "./crowdSettings";
 import bakeShader from "./shaders/bake.glsl?raw";
 import crowdShader from "./shaders/crowd.glsl?raw";
 import floorShader from "./shaders/floor.glsl?raw";
@@ -17,7 +18,8 @@ import mainShader from "./shaders/main.glsl?raw";
     const scene = new MatchScene(gameViewport);
     scene.ok                                  false when it can't draw; use the PixiJS drawing instead
     scene.update(dt, snapshot, playerId)      once a frame
-    scene.goal("RED")                         the crowd's reaction, and a wave of light across the pitch
+    scene.goal("RED", snapshot)               the crowd's reaction, and a wave of light across the pitch
+    scene.finish("RED", true)                 the end: the winner, or null for a draw, and whether a goal won it
     scene.destroy()                           frees everything
 
   The server sends about 20 snapshots a second, so positions are smoothed between them.
@@ -139,6 +141,9 @@ export class MatchScene {
     private time = 0;
     /** The ball's rotation, as the shader wants it: from the world to the ball. */
     private spin = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    /** How dark the pitch is, once the match is over. */
+    private dusk = 0;
+    private finished = false;
     private readonly wave = { x: 0, r: 0, s: 0, team: 0 };
 
     private readonly trail = new Float32Array(TRAIL_WIDTH * TRAIL_HEIGHT * 3);
@@ -187,11 +192,17 @@ export class MatchScene {
         this.canvas.hidden = value;
     }
 
-    goal(team: "RED" | "BLUE"): void {
+    /** The score has to be in the snapshot already. */
+    goal(team: "RED" | "BLUE", snapshot: SimulationSnapshot): void {
         if (this.still.matches) return;
         const scorers = team === "RED" ? 0 : 1;
-        this.crowd.goal(scorers);
+        this.crowd.goal(scorers, goalSize(team, snapshot));
         Object.assign(this.wave, { x: scorers ? -HX : HX, r: 0, s: 1, team: scorers });
+    }
+
+    finish(winner: "RED" | "BLUE" | null, byGoal: boolean): void {
+        this.finished = true;
+        this.crowd.finish(winner === null ? null : winner === "RED" ? 0 : 1, byGoal);
     }
 
     update(dt: number, snapshot: SimulationSnapshot | null, playerId: string | null): void {
@@ -216,6 +227,7 @@ export class MatchScene {
         if (still) {
             this.wave.s = 0;
             this.trail.fill(0);
+            this.crowd.celebrate(step, true);
         } else {
             this.time += step;
             this.wave.r += 420 * step;
@@ -223,6 +235,7 @@ export class MatchScene {
             this.leave(step, from);
             this.crowd.update(step, this.ball, playing);
         }
+        if (this.finished) this.dusk += (CROWD.winDusk - this.dusk) * (1 - Math.exp(-step * 2));
         this.draw(playerId);
     }
 
@@ -251,6 +264,8 @@ export class MatchScene {
             this.clockGap = Math.min(gap, this.clockGap + 0.2);
             this.age = (gap - this.clockGap) / 1000;
         }
+
+        this.crowd.excitement = matchMood(snapshot);
 
         let jumped = this.arrive(this.ball, snapshot.ball, first, Ball.BALL_RADIUS);
         const here = new Set<string>();
@@ -566,6 +581,8 @@ export class MatchScene {
         gl.uniform2fv(at("uFace"), faceData);
         gl.uniform3f(at("uBall"), this.snapshot ? ball.x : FAR_AWAY, ball.y, 0);
         gl.uniformMatrix3fv(at("uSpin"), true, this.spin);
+        gl.uniform2fv(at("uMood"), this.crowd.feeling);
+        gl.uniform1f(at("uDusk"), this.dusk);
         gl.uniform4f(at("uWave"), wave.x, wave.r, wave.s, wave.team);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
     }

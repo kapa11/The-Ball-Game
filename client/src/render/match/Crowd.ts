@@ -74,7 +74,15 @@ export class Crowd {
     /** A shot on its way in: which end, eased. */
     private tense = 0;
     private wave = -9;
-    private readonly cheer = { on: false, t: 0, team: 0 };
+    /** The match's mood, eased, and where it is heading. */
+    private mood = 0;
+    private moodGoal = 0;
+    private readonly cheer = { on: false, t: 0, team: 0, size: 0 };
+    /** The last shot at a goal: which end, and how long ago. */
+    private readonly shot = { end: 0, ago: 9 };
+    private readonly close = { end: 0, t: 99, rise: 0 };
+    /** The end of the match. No winner is a draw. */
+    private readonly end = { on: false, t: 0, winner: null as 0 | 1 | null, byGoal: false, party: 0 };
 
     constructor() {
         for (let i = 0; i < COUNT; i++) {
@@ -90,21 +98,44 @@ export class Crowd {
         for (let i = 0; i < 120; i++) this.update(0.05, ball, false);
     }
 
-    goal(team: 0 | 1): void {
-        this.cheer.on = true;
-        this.cheer.t = 0;
-        this.cheer.team = team;
+    /** How excited the match should make everyone, 0 to 1. */
+    set excitement(value: number) {
+        this.moodGoal = value;
+    }
+
+    /** For the shader: the mood, and how far the end-of-match party has got. */
+    get feeling(): [mood: number, party: number] {
+        return [this.mood, this.end.party];
+    }
+
+    goal(team: 0 | 1, size: number): void {
+        if (this.end.on) return;
+        Object.assign(this.cheer, { on: true, t: 0, team, size });
+        this.close.t = 99;
+        this.shot.ago = 9;
+    }
+
+    finish(winner: 0 | 1 | null, byGoal: boolean): void {
+        if (this.end.on) return;
+        Object.assign(this.end, { on: true, t: 0, winner, byGoal });
     }
 
     update(dt: number, ball: CrowdBall, playing: boolean): void {
-        const { cheer, random } = this;
+        const { cheer, random, close: near } = this;
         this.time += dt;
-        if ((this.clock += dt) > CROWD.generation) {
+        if (this.end.on) {
+            this.celebrate(dt, false);
+            return;
+        }
+        this.mood += (this.moodGoal - this.mood) * (1 - Math.exp((-dt * 2) / CROWD.moodSeconds));
+        const { mood } = this;
+        this.watchShots(dt, ball, playing);
+        if ((this.clock += dt) > CROWD.generation - CROWD.moodGeneration * mood) {
             this.clock = 0;
             this.generation(ball);
         }
         this.push += ((-ball.x / HX) * 0.62 - this.push) * (1 - Math.exp(-dt * 0.35));
-        if (cheer.on && (cheer.t += dt) > CROWD.goalSeconds) cheer.on = false;
+        if (cheer.on && (cheer.t += dt) > CROWD.goalSeconds + CROWD.bigGoalSeconds * cheer.size) cheer.on = false;
 
         // A shot on its way in lifts the stand behind that goal, and a slow Mexican wave goes round when play is quiet.
         const end = Math.sign(ball.vx) * HX;
@@ -116,17 +147,22 @@ export class Crowd {
         this.tense +=
             ((shot ? Math.sign(ball.vx) : 0) - this.tense) * (1 - Math.exp(-dt * (shot ? 5 : 1.1)));
         this.wave += dt;
-        if (this.wave > 8 && !cheer.on && !shot && Math.random() < dt * CROWD.waveChance) this.wave = 0;
+        if (this.wave > 8 && !cheer.on && !shot && Math.random() < dt * CROWD.waveChance * (1 + mood)) this.wave = 0;
         if (cheer.on) this.wave = 9;
 
         const up = 1 - Math.exp(-dt * CROWD.lightUp);
         const down = 1 - Math.exp(-dt * CROWD.goDark);
         const turn = 1 - Math.exp(-dt * 2.4);
+        // Up quickly, a held breath, and slowly back down.
+        near.t += dt;
+        const gasped = near.rise * clamp01(near.t * 3) * smooth(1 - (near.t - 0.6) / (CROWD.closeSeconds - 0.6));
+        const goalSeconds = CROWD.goalSeconds + CROWD.bigGoalSeconds * cheer.size;
         for (let c = 0; c < SEATS; c++) {
             const place = PLACES[c];
             const close = Math.exp(-((this.gap(c, ball) / CROWD.ballReach) ** 2));
             const behind = clamp01((Math.abs(place.x) - 380) / 180);
-            const gasp = Math.max(0, this.tense * Math.sign(place.x)) * behind;
+            const gasp =
+                Math.max(0, this.tense * Math.sign(place.x), near.end * place.x > 0 ? gasped : 0) * behind;
             let passing = 0;
             if (this.wave < 8) {
                 const away = (this.wave / 7.5) * 4 * QL - (c + 0.5) * SP;
@@ -136,35 +172,107 @@ export class Crowd {
                     Math.min(1, (8 - this.wave) * 2);
             }
             let joy = 0;
+            let roll = 0;
             if (cheer.on) {
                 // Round the ground from the net that was hit.
                 const far = cheer.team === 0 ? place.round : 2 * QL - place.round;
-                joy = clamp01((cheer.t - far / 1150) * 2.2) * clamp01((CROWD.goalSeconds - 1.3 - cheer.t) / 2.2);
+                joy = clamp01((cheer.t - far / 1150) * 2.2) * clamp01((goalSeconds - 1.3 - cheer.t) / 2.2);
+                // After a bigger goal the cheer keeps going round, in both directions from that net.
+                const beat = 0.5 + 0.5 * Math.cos(((far - cheer.t * 620) / (2 * QL)) * Math.PI * 4);
+                roll = joy * cheer.size * CROWD.bigGoalRoll * beat * beat;
             }
             for (let r = 0; r < ROWS; r++) {
                 const lively = LIVELY[r];
                 if (lively <= 0) break;
                 const k = r * SEATS + c;
                 const bob = 0.5 + 0.5 * Math.sin(this.time * 3.6 + random[k] * 6.3 + c * 0.12);
+                // The more it matters, the more fans are on their feet.
+                const up_ = mood * clamp01((CROWD.moodUp * mood - random[(k * 5) % COUNT]) * 8 + 1);
                 const want = Math.max(
                     this.alive[k] * (0.72 + 0.28 * close),
                     joy * (CROWD.goalLight + 0.48 * bob),
                     passing * (CROWD.waveLight + 0.3 * bob),
                     gasp * (CROWD.shotLight + 0.4 * bob),
-                    close * CROWD.ballLight * bob
+                    close * CROWD.ballLight * bob,
+                    up_ * (CROWD.moodLight + 0.25 * bob),
+                    roll
                 );
                 const lean = Math.max(
                     this.alive[k] * (0.5 + 0.5 * close),
                     0.08 + close * CROWD.ballLean * bob,
                     joy * (0.45 + 0.55 * bob),
                     passing * 0.85,
-                    gasp * (0.55 + 0.45 * bob)
+                    gasp * (0.55 + 0.45 * bob),
+                    up_ * CROWD.moodLean * bob,
+                    roll
                 );
                 this.joys[k] += (joy - this.joys[k]) * up * lively;
                 this.life[k] += (want - this.life[k]) * (want > this.life[k] ? up : down) * lively;
                 this.rise[k] += (lean * lively - this.rise[k]) * (lean > this.rise[k] ? up : down);
                 this.side[k] +=
                     ((joy > 0.25 ? cheer.team : this.owner[k]) - this.side[k]) * turn * lively;
+            }
+        }
+        this.write();
+    }
+
+    /** Remembers shots at a goal, and notices when one comes to nothing close to the line. */
+    private watchShots(dt: number, ball: CrowdBall, playing: boolean): void {
+        const { shot, close } = this;
+        shot.ago += dt;
+        if (!playing) {
+            shot.ago = 9;
+            return;
+        }
+        const end = Math.sign(ball.vx);
+        const left = end * HX - ball.x;
+        const wide = Math.abs(ball.y + (ball.vy * left) / (ball.vx || 1));
+        if (Math.abs(ball.vx) > CROWD.shotSpeed && wide < CROWD.closeWide && Math.abs(left) < CROWD.shotRange) {
+            shot.end = end;
+            shot.ago = 0;
+        } else if (
+            shot.ago < 0.3 &&
+            Math.abs(ball.y) < CROWD.closeWide &&
+            shot.end * ball.x > HX - CROWD.closeStop &&
+            shot.end * ball.vx < CROWD.shotSpeed / 2
+        ) {
+            shot.ago = 9;
+            close.end = shot.end;
+            close.t = 0;
+            close.rise = CROWD.closeRise + CROWD.closeRiseMood * this.mood;
+        }
+    }
+
+    /** The end of the match. Still is for reduced motion: only the colours change, once. */
+    celebrate(dt: number, still: boolean): void {
+        const { end, owner, random } = this;
+        if (!end.on) return;
+        end.t += dt;
+        const { winner, byGoal, t } = end;
+        end.party = still ? 0 : smooth(t / 1.5) * (winner === null ? 0.35 : 1);
+        const turn = 1 - Math.exp(-dt * 3.5);
+        for (let c = 0; c < SEATS; c++) {
+            const far = (winner === 0 ? PLACES[c].round : 2 * QL - PLACES[c].round) / (2 * QL);
+            const angle = ((c + 0.5) / SEATS) * CROWD.winWaves - t * CROWD.winWaveSpeed;
+            const beat = 0.5 + 0.5 * Math.sin(angle * Math.PI * 2);
+            for (let r = 0; r < ROWS; r++) {
+                const k = r * SEATS + c;
+                const lively = still ? 0 : LIVELY[r];
+                // The colour reaches the back rows too, where nothing else moves.
+                const change = Math.max(still ? 1 : 0.35, lively);
+                const wait = still ? 0 : (byGoal ? far : random[k]) * CROWD.winSpread;
+                const here = smooth((t - wait) / 0.7);
+                const lost = winner !== null && owner[k] !== winner;
+                const stays = lost && random[(k * 11) % COUNT] < CROWD.winStay;
+                const bob = still ? 0.5 : beat ** 1.5 * (0.75 + 0.25 * random[k]);
+                const joining = stays ? 0 : here * (winner === null ? 0.6 : 1);
+                const want = Math.max(joining * (CROWD.winLight + 0.35 * bob), lost ? 0.04 : 0.35);
+                const lean = joining * bob * lively;
+                this.joys[k] += (joining - this.joys[k]) * turn * change;
+                this.life[k] += (want - this.life[k]) * turn * change;
+                this.rise[k] += (lean - this.rise[k]) * (1 - Math.exp(-dt * 9));
+                const side = winner === null || stays || here < 0.3 ? owner[k] : winner;
+                this.side[k] += (side - this.side[k]) * turn * change;
             }
         }
         this.write();
@@ -207,7 +315,8 @@ export class Crowd {
         this.next = alive;
 
         // Life settles into still shapes, so a few fans always start something new, mostly near the ball.
-        for (let j = 0; j < CROWD.starts + near * CROWD.startsNearGoal; j++) {
+        const starts = CROWD.starts + near * CROWD.startsNearGoal + this.mood * CROWD.moodStarts;
+        for (let j = 0; j < starts; j++) {
             let c = Math.floor(Math.random() * SEATS);
             if (Math.random() < 0.35 + near * 0.3) {
                 for (let q = 0; q < 6; q++) {

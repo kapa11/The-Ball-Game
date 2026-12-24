@@ -63,7 +63,56 @@ export const CROWD = {
     /** A Mexican wave: chance per second when play is quiet, and how much fans light up as it passes. */
     waveChance: 0.14,
     waveLight: 0.6,
+
+    // ---- What an excited crowd adds to all that. crowdMood.ts says how excited it is.
+    /** Seconds for the mood to change most of the way. */
+    moodSeconds: 3,
+    /** The share of fans who are on their feet, how high, and how much of that shows as light. */
+    moodUp: 0.5,
+    moodLean: 0.75,
+    moodLight: 0.36,
+    /** How far towards the end-of-match jump they get. */
+    moodJump: 0.6,
+    /** Seconds taken off each generation, and more groups that start something new. */
+    moodGeneration: 0.05,
+    moodStarts: 10,
+    /** More sway, and more fans holding up a light. */
+    moodSway: 0.45,
+    moodLights: 0.22,
+    /** A bigger goal: seconds more, and how strongly the cheer keeps rolling round the ground. */
+    bigGoalSeconds: 3.5,
+    bigGoalRoll: 1,
+
+    // ---- A close call: a shot that hits the frame, just misses, or is stopped near the line.
+    /** How wide of the middle of the goal still counts. The posts are at 60. */
+    closeWide: 135,
+    /** How far from the line it can be stopped. */
+    closeStop: 130,
+    /** How much the stand behind that goal rises, and how much more in a tense match. */
+    closeRise: 0.7,
+    closeRiseMood: 0.3,
+    /** Seconds until it has sunk back. */
+    closeSeconds: 2.6,
+
+    // ---- The end of the match.
+    /** Seconds for the winners' colour to get all the way round. */
+    winSpread: 1.5,
+    /** The share of the other side's fans who stay in their seats, dark and still. */
+    winStay: 0.16,
+    /** Waves round the ground at once, and how many pass a seat each second. */
+    winWaves: 5,
+    winWaveSpeed: 0.75,
+    /** How high fans jump, next to how far they normally lean, and how lit they are. */
+    winJump: 1.9,
+    winLight: 0.6,
+    winLights: 0.4,
+    /** How much darker the pitch gets. The players and the ball don't. */
+    winDusk: 0.38,
 };
+
+/** How long the end of a match is shown before the results, in seconds. */
+export const WIN_SECONDS = 5;
+export const DRAW_SECONDS = 3.5;
 
 export const SECOND_END_ROW = FIRST_ROWS + SECOND_ROWS;
 export const ROWS = SECOND_END_ROW + CROWD.thirdLitRows + CROWD.thirdFadeRows;
@@ -85,6 +134,11 @@ ${Object.entries({
     SWAY_PACE: CROWD.swayPace,
     LEAN: CROWD.lean,
     LIGHTS: CROWD.lights,
+    MOOD_SWAY: CROWD.moodSway,
+    MOOD_JUMP: CROWD.moodJump,
+    MOOD_LIGHTS: CROWD.moodLights,
+    WIN_JUMP: CROWD.winJump,
+    WIN_LIGHTS: CROWD.winLights,
     LIGHT_REST: CROWD.lightRest,
 })
     .map(([name, value]) => `const float ${name} = ${value.toFixed(4)};`)

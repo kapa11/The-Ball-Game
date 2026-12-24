@@ -15,6 +15,7 @@ vec3 football(vec3 n) {
   float d = max(max(m.y * ICP + m.x * ICO, m.z * ICP + m.y * ICO), m.x * ICP + m.z * ICO);
   return mix(vec3(1.), vec3(.05, .07, .08), smoothstep(.922, .942, d));
 }
+uniform float uDusk;
 void main() {
   vec2 p = (gl_FragCoord.xy - uMid) / uZoom, uv = p / vec2(1280, 853.333) + .5; unit = 1. / uZoom;
   vec4 a = texture(uA, uv) * step(abs(p.x), 640.) * step(abs(p.y), 426.); vec3 tr = texture(uTrail, uv).rgb * step(abs(p.x), 640.) * step(abs(p.y), 426.);
@@ -34,6 +35,7 @@ void main() {
   c += ((ORANGE * tr.g + BLUE * 1.3 * tr.b) * .045 + COOL * tr.r * tr.r * .085) * on;      // trails, kept faint
   c = mix(c, mix(L, vec3(1), .16) * 1.02, a.x);
 
+  c *= 1. - uDusk * smoothstep(20., 0., max(abs(p.x) - 580., abs(p.y) - 350.));           // the match is over
   for (int i = 0; i < 6; i++) {                                                          // players
     vec4 m = uMen[i]; vec2 h = p - m.xy; float r = length(h); if (r > 70.) continue;
     vec3 t = team(m.z); const float R = 15.; float s = smoothstep(R + unit * .7, R - unit * .7, r), out_ = max(r - R, 0.);

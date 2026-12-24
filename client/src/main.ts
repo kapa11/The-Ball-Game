@@ -3,6 +3,7 @@ import "@fontsource/chakra-petch/500.css";
 import "@fontsource/chakra-petch/700.css";
 import "./style.css";
 import { Application } from "pixi.js";
+import { Field } from "../../shared/game/objects/Field.ts";
 import { GameClient } from "./GameClient";
 import { auth, consumePendingSignupUsername } from "./auth/auth";
 import {
@@ -20,10 +21,13 @@ import { getMyProfile, ProfileApiError } from "./api/profile";
 import { DashboardUI } from "./dashboard/DashboardUI";
 import { RoomLobbyUI } from "./lobby/RoomLobbyUI";
 import { MatchDetailUI } from "./matches/MatchDetailUI";
+import { showMatchEnd } from "./matches/matchEnd";
 import {
+    loadMatchResult,
     MatchResultsUI,
     type MatchResultsFallback,
 } from "./matches/MatchResultsUI";
+import { DRAW_SECONDS, WIN_SECONDS } from "./render/match/crowdSettings";
 import { SocketClient } from "./network/SocketClient";
 import type { HistoryPlace } from "./matches/MatchHistoryPanel";
 import { TEAM_NAMES, type RoomSessionState } from "./rooms/roomTypes";
@@ -67,6 +71,9 @@ async function startGame(
     let isLeaving = false;
     let app: Application | null = null;
     let gameClient: GameClient | null = null;
+    /** Between the end of the match and the results. */
+    let stopEnding: (() => void) | null = null;
+    let ballHigh = false;
 
     // Plain text over the crowd, above the pitch: the room, the score and clock, and the ways out.
     const topBar = document.createElement("div");
@@ -132,6 +139,7 @@ async function startGame(
     const teardownGame = () => {
         if (tornDown) return;
         tornDown = true;
+        stopEnding?.();
 
         if (app) {
             app.ticker.remove(onTick);
@@ -168,6 +176,12 @@ async function startGame(
             teardownGame();
             showDashboard(user);
         } catch (err) {
+            if (stopEnding) {
+                // The match is already over and saved, so there is nothing left to leave.
+                teardownGame();
+                showDashboard(user);
+                return;
+            }
             isLeaving = false;
             leaveBtn.disabled = false;
             leaveBtn.textContent = "Leave match";
@@ -222,6 +236,7 @@ async function startGame(
     gameClient = new GameClient(app, gameViewport, socketClient, matchId, {
         onSnapshot: (snapshot) => {
             if (tornDown) return;
+            ballHigh = snapshot.ball.y < Field.WORLD_MARGIN_Y + Field.PITCH_HEIGHT / 2;
 
             if (snapshot.score.left !== lastRenderedRed) {
                 lastRenderedRed = snapshot.score.left;
@@ -259,8 +274,36 @@ async function startGame(
         },
         onMatchEnded: (info) => {
             if (tornDown) return;
-            teardownGame();
-            showMatchResults(user, { ...info, players: room.players });
+            const openResults = (result?: ReturnType<typeof loadMatchResult>) => {
+                teardownGame();
+                showMatchResults(user, { ...info, players: room.players }, result);
+            };
+            if (info.status !== "COMPLETED") {
+                openResults();
+                return;
+            }
+            // The result loads while the crowd celebrates.
+            const result = loadMatchResult(info.matchId);
+            const { redScore, blueScore } = info;
+            const winner = redScore === blueScore ? null : redScore > blueScore ? "RED" : "BLUE";
+            const stopWords = showMatchEnd(gameViewport, {
+                winner,
+                ballHigh,
+                seconds: winner ? WIN_SECONDS : DRAW_SECONDS,
+                onDone: () => {
+                    if (!isLeaving) openResults(result);
+                },
+            });
+            const stopListening = socketClient.onMatchStarting((next) => {
+                if (next.matchId === info.matchId || isLeaving) return;
+                teardownGame();
+                void startGame(user, next.room, next.matchId);
+            });
+            stopEnding = () => {
+                stopWords();
+                stopListening();
+            };
+            gameClient?.celebrate(winner, Math.max(redScore, blueScore) >= lastRenderedLimit);
         },
     });
 
@@ -426,7 +469,8 @@ function showRoomLobby(
 
 function showMatchResults(
     user: AuthenticatedUser,
-    info: MatchResultsFallback
+    info: MatchResultsFallback,
+    result?: ReturnType<typeof loadMatchResult>
 ): void {
     closeScreen();
     appContainer.innerHTML = "";
@@ -447,7 +491,7 @@ function showMatchResults(
             socketClient.disconnect();
             showAuthScreen();
         },
-    });
+    }, result);
 
     closeScreen = () => resultsUI.destroy();
     resultsUI.mount();

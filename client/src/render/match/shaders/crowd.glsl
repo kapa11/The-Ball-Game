@@ -1,5 +1,6 @@
 // ---- The stands. Rows follow a rounded bowl; a seat is found by how far round (t) and how far back (row) it is.
 // The names in capitals that aren't here come from crowdSettings.ts.
+uniform vec2 uMood;           // how excited the crowd is, and how far the end-of-match party has got. Both 0 to 1.
 const vec2 BOWL = vec2(465, 238); const float BR0 = 140., QL = 922.9115, SP = 12.99875;   // corner centre, corner radius, quarter of the way round, seat spacing
 // Two sides, orange and cyan. About one fan in six wears something else from the Tron palette, kept close in brightness.
 vec3 seatColour(float who, vec2 seat, float joy) {
@@ -40,12 +41,12 @@ vec3 stands(vec2 p) {
   float life = cell.x, fade = exp(-max(d - 80., 0.) / 430.) * (1. - .08 * tier) * dim;
   vec2 seatId = vec2(floor(t / SP * many) + 400. * many, row); vec3 who = seatColour(cell.y, seatId, cell.w);
   float own = hash(seatId), pace = (1.1 + 1.7 * hash(seatId + 8.8)) * SWAY_PACE, busy = .35 + .65 * max(cell.z, cell.w);
-  vec2 sway = vec2(sin(uTime * pace + own * 6.28), cos(uTime * pace * .8 + own * 17.)) * SWAY * busy * move;             // everyone shifts about in their own time
+  vec2 sway = vec2(sin(uTime * pace + own * 6.28), cos(uTime * pace * .8 + own * 17.)) * SWAY * (1. + MOOD_SWAY * uMood.x) * busy * move;             // everyone shifts about in their own time
   life *= 1. - .10 * move * (.5 - .5 * sin(uTime * pace * 1.3 + own * 40.)) * 2.;
-  float spark = max(0., sin(uTime * .55 + own * 91.) - LIGHT_REST) / (1. - LIGHT_REST) * step(1. - LIGHTS, hash(seatId + 77.)) * (1. - tier * .3) * move;   // now and then someone holds up a light, slowly
+  float spark = max(0., sin(uTime * .55 + own * 91.) - LIGHT_REST) / (1. - LIGHT_REST) * clamp((hash(seatId + 77.) - 1. + LIGHTS + MOOD_LIGHTS * uMood.x + WIN_LIGHTS * uMood.y) * 20., 0., 1.) * (1. - tier * .3) * move;   // now and then someone holds up a light, slowly
   if (aisle > .5) return c + vec3(.016, .020, .022) * fade * step(.5, fract(back / 6.5));   // steps between the blocks
   // Territory: square pixels that change sides.
-  float h = 4.6, l = max(abs(u - sway.x * .7), abs(v + LEAN * cell.z - sway.y * .7));
+  float h = 4.6, l = max(abs(u - sway.x * .7), abs(v + LEAN * mix(1., WIN_JUMP, max(uMood.y, MOOD_JUMP * uMood.x)) * cell.z - sway.y * .7));
   float seat = smoothstep(h + aa, h - aa, l);
   c += (vec3(.012, .014, .016) + who * (.095 + .33 * life) + vec3(.7, .85, .9) * spark * .25) * seat * fade;
   return c;

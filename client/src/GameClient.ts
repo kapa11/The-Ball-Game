@@ -154,7 +154,9 @@ export class GameClient {
 
         this.scene = new MatchScene(viewport);
         this.events.subscribe((event) => {
-            if (event.type === "GOAL_SCORED" && event.team) this.scene.goal(event.team);
+            if (event.type === "GOAL_SCORED" && event.team && this.latestSnapshot) {
+                this.scene.goal(event.team, this.latestSnapshot);
+            }
         });
         this.usePixi(!this.scene.ok);
     }
@@ -191,6 +193,11 @@ export class GameClient {
         this.scene.destroy();
         this.fallback?.destroy();
         this.fallback = null;
+    }
+
+    /** The match is over, and the pitch stays as it was. No winner is a draw. */
+    celebrate(winner: "RED" | "BLUE" | null, byGoal: boolean): void {
+        this.scene.finish(winner, byGoal);
     }
 
     private notifyMatchEnded(info: {
