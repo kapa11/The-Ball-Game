@@ -1,6 +1,6 @@
 # ⚽ The Ball Game
 
-> A fast-paced, top-down 2D physics soccer game built from scratch in TypeScript, powered by PixiJS 8 (with a full top-down stadium environment, dynamic crowd & floodlights), a headless zero-dependency physics engine, self-hosted Better Auth + Neon PostgreSQL (Drizzle ORM) durable match history, and a server-authoritative Node.js / Socket.IO multiplayer backend with private rooms.
+> A fast-paced, top-down 2D physics soccer game built from scratch in TypeScript, powered by a custom WebGL 2 GLSL match arena (with reactive crowd, floodlights & PixiJS 8 fallback), a headless zero-dependency physics engine, self-hosted Better Auth (with email verification & password recovery) + Neon PostgreSQL (Drizzle ORM) durable match history, and a server-authoritative Node.js / Socket.IO multiplayer backend with private rooms, snapshot interpolation, client-side prediction, and C-lite server reconciliation.
 
 **Live Production App:** [https://the-ball-game-client.vercel.app](https://the-ball-game-client.vercel.app)
 
@@ -35,19 +35,23 @@ Instead of slapping together a quick prototype inside a monolithic rendering loo
 | **M5 — Durable Matches, Stadium & Rules** | ✅ | **Durable Match Persistence, History/Results UI, Top-Down Stadium, Goal-Area Physics, Host-Configurable Timer/Goal Limits & Network Resilience**: Async `MatchPersistenceService` with background retries, `GET /api/matches` & `GET /api/matches/:id`, Dashboard Match History, Match Details & Match Results screens, PixiJS stadium with dynamic Mexican-wave crowd & corner floodlights, player goal-area entry + wall bouncing, host-configurable duration/goal limits with live scoreboard HUD, portable DNS/DB resilience (`sslmode=verify-full`, HTTP 503 handling), and **61 passing unit tests across 10 suites**. |
 | **M6 — Production Deployment & Self-Hosted Better Auth** | ✅ | **Production Deployment on Vercel, OCI & Neon + Self-Hosted Better Auth Migration**: Backend deployed on OCI Ubuntu behind Caddy HTTPS/WSS (`https://api.roboskope.com`), frontend on Vercel (`https://the-ball-game-client.vercel.app`), migrated from Neon Managed Auth to self-hosted Better Auth (`/api/auth/*`) with Drizzle adapter on Neon `production` PostgreSQL, resolving the Jio DNS obstacle and verified end-to-end across separate devices and Jio Home Wi-Fi. |
 | **M7 Part 1 — Reliable Input Transmission** | ✅ | **Bounded Client Input Transmission & Server Stale-Input Protection**: `InputTransmitter` (change-driven sends + 100 ms heartbeat, monotonic `seq`, `kick: false` on heartbeats, 4096-byte WebSocket backpressure guard, immediate blur/visibility neutral flush), server-side `lastInputAtMs` / `lastInputSeq` duplicate & out-of-order rejection, configurable 750 ms per-player stale-input neutralization, reconnect/transition bug fixes, and **71 passing unit tests across 13 suites**. |
-| **M7 Part 2+ & M8** | 🎯 *(Up Next)* | **Snapshot Interpolation (next), Input Acknowledgement & Reconciliation, Local-Player Prediction, Latency/Jitter Testing, Future Half-Time & Crowd Audio Integration, and End-to-End Browser Tests**. |
+| **Email Verification, Password Recovery & Onboarding** | ✅ | **SMTP Auth Flows & Separated Onboarding**: Integrated Nodemailer + Gmail SMTP (`server/src/auth/emailService.ts`) with Better Auth's `sendVerificationEmail` and `sendResetPassword` callbacks, strict frontend callback-URL validation, resend verification & `/reset-password` flows, and separated account registration (email + password only) from post-verification one-time player setup (`ProfileSetupUI`). |
+| **UI & WebGL 2 Match Arena Redesign** | ✅ | **Visual Overhaul & Dual-Renderer Pipeline**: Rebuilt all screens around an animated 3D ball + hexagon-wall WebGL backdrop (`BallScene`) with Chakra Petch typography; added a custom WebGL 2 GLSL match arena (`MatchScene` + `Crowd` + `crowdMood` + `matchEnd`) with rolling 3D ball spin, motion trails, goal light waves, reactive crowd mood & win/draw celebrations, while preserving `PixiMatch` as an automatic fallback renderer. |
+| **M8 (M8.1a – M8.5) — Network Synchronisation, Prediction & C-lite Reconciliation** | ✅ | **Authoritative Timing, Snapshot Interpolation, Acknowledgements, Local Prediction & Two-Dimensional Reconciliation**: Monotonic server clock (`performance.now()`), per-match `tick` counter & fixed-timestep accumulator (`M8.1a`), 100 ms buffered `SnapshotInterpolator` with min-filter `clockGap` & goal-pocket clamping (`M8.2`), post-tick `lastProcessedInputSeq` + `InputAckTracker` (`M8.3`), fixed 60 Hz `LocalPlayerPredictor` (`M8.4`), and C-lite two-dimensional `(lastProcessedInputSeq, lastProcessedInputTicks)` reconciliation with `stepIndexInSeq` pruning, wall-clamped decaying `visualOffset`, kickoff/stall seeding, explicit truncation resync (`M8.5`), and **127 passing tests across 20 suites**. |
+| **Next Milestones** | 🎯 *(Up Next)* | **Empirical Real-Network Latency/Jitter Tuning, Crowd Audio Integration (`StadiumEventBus`), Optional Half-Time / Side-Swap, and End-to-End Browser Tests**. |
 
 ---
 
 ## 🏗️ Architecture & Simulation Pipeline
 
-The application cleanly separates responsibilities across **Authentication & Profiles**, **Persistent SocketClient**, **Private Room Management (`RoomManager`)**, **Match Lifecycle & Persistence (`MatchManager` + `MatchPersistenceService`)**, **Headless Simulation (`shared/game/`)**, and **Layered PixiJS Stadium & Gameplay Rendering (`GameClient`)**.
+The application cleanly separates responsibilities across **Authentication & Profiles**, **Persistent SocketClient**, **Private Room Management (`RoomManager`)**, **Match Lifecycle & Persistence (`MatchManager` + `MatchPersistenceService`)**, **Headless Simulation (`shared/game/`)**, **Client Network Synchronisation (`SnapshotInterpolator`, `InputAckTracker`, `LocalPlayerPredictor`)**, and **Dual-Renderer Match & Stadium Presentation (`MatchScene` WebGL 2 + `PixiMatch` Fallback)**.
 
 ```
   [Browser Client]
   ┌─────────────────────────────────────────────────────────────────────┐
-  │ 1. Bootstrap (main.ts)                                              │
+  │ 1. Bootstrap (main.ts) + BallScene WebGL Backdrop                   │
   │    auth.getSession() ──► GET /api/me ──► AuthUI / ProfileSetupUI    │
+  │      (Email Verification + Password Reset + One-Time Player Setup)  │
   │                                  │ (Verified PlayerProfile)         │
   │                                  ▼                                  │
   │ 2. DashboardUI ──► Persistent SocketClient (Better Auth Bearer/Cookie)│
@@ -58,10 +62,14 @@ The application cleanly separates responsibilities across **Authentication & Pro
   │ 3. RoomLobbyUI (Roster, RED/BLUE teams, Ready, Host Match Rules)    │
   │      │ Host clicks Start Match (room:startMatch, settings locked)   │
   │      ▼                                                              │
-  │ 4. GameClient (Full-viewport PixiJS 8 Stadium + Pitch + Entities +  │
-  │      Lighting + Non-overlapping Live Scoreboard & Top-Right HUD +   │
-  │      InputTransmitter bounded/sequenced inputs)                     │
-  │      │ Match completes / abandoned                                  │
+  │ 4. GameClient                                                       │
+  │      ├── InputTransmitter (change-driven + 100 ms heartbeat + seq)  │
+  │      ├── SnapshotInterpolator (100 ms buffer for ball & remotes)    │
+  │      ├── LocalPlayerPredictor (60 Hz prediction + C-lite (seq,ticks)│
+  │      │     reconciliation + wall-clamped decaying visualOffset)     │
+  │      └── MatchScene (WebGL 2 GLSL Arena) / PixiMatch (PixiJS 8      │
+  │            fallback) + Non-overlapping Scoreboard & Top-Right HUD   │
+  │      │ Match completes (celebration overlay) / abandoned            │
   │      ▼                                                              │
   │ 5. MatchResultsUI (GET /api/matches/:id authoritative summary)      │
   └──────────────────────────┬──────────────────────────────────────────┘
@@ -72,8 +80,8 @@ The application cleanly separates responsibilities across **Authentication & Pro
   ┌─────────────────────────────────────────┐      ┌───────────────────┐
   │ Self-Hosted Better Auth (/api/auth/*)   │─────►│ user, session,    │
   │   - Drizzle adapter + bearer() plugin   │      │ account,          │
-  │   - In-process session validation       │      │ verification      │
-  │                                         │      ├───────────────────┤
+  │   - Gmail SMTP verification & reset     │      │ verification      │
+  │   - In-process session validation       │      ├───────────────────┤
   │ HTTP API (/api/me, /api/matches/:id?)   │─────►│ players           │
   │   - Better Auth Bearer/Cookie auth      │      │ matches           │
   │   - Bounded DB retries & HTTP 503       │      │ match_players     │
@@ -88,9 +96,9 @@ The application cleanly separates responsibilities across **Authentication & Pro
   │   - Teams, ready, 30s reconnect grace   │      │ Service (retries  │
   │                                         │      │ + bg recovery)    │
   │ MatchManager (<matchId> channels)       │──────┘
-  │   - Per-match 60 Hz Game.update()       │
+  │   - Monotonic 60 Hz accumulator & tick  │
   │   - Seq validation & 750ms stale timeout│
-  │   - Server-timestamp countdown clock    │
+  │   - (lastProcessedInputSeq, Ticks) acks │
   │   - Goal limit & time expiry completion │
   │   - Kick latching & immediate broadcast │
   └─────────────────────────────────────────┘
@@ -101,6 +109,7 @@ The application cleanly separates responsibilities across **Authentication & Pro
   - Previously, TBG used Neon Managed Auth (`@neondatabase/auth`), where browsers contacted `*.neonauth.*.aws.neon.tech` directly and the backend verified JWTs against a remote JWKS endpoint via `jose`. Following persistent DNS resolution failures on tested Jio networks (see [Section 10](#10-troubleshooting-jio-dns-resolution-issue-and-architectural-resolution)), authentication was migrated to **self-hosted Better Auth** running inside the existing Node.js backend at `/api/auth/*` (`https://api.roboskope.com/api/auth/*` in production).
   - Uses Better Auth's PostgreSQL Drizzle adapter (`drizzleAdapter(db, { provider: "pg" })`), UUID primary keys (`crypto.randomUUID()`), default `scrypt` password hashing, and the `bearer()` plugin alongside `HttpOnly` cookies (`SameSite=none; Secure` for cross-origin HTTPS production; `SameSite=lax` for local HTTP).
   - `validateSession()` validates Bearer tokens and session cookies **locally in-process** through Better Auth—no remote JWKS requests remain. Distinguishes invalid/expired/missing sessions (`401`) from transient database outages (`AuthServiceUnavailableError` → `503`) and missing config (`AuthConfigurationError`).
+  - **Email Verification, Password Recovery & Separated Onboarding (`server/src/auth/emailService.ts`, `client/src/auth/AuthUI.ts`, `ProfileSetupUI.ts`)**: Uses Nodemailer with Gmail SMTP (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`) to power Better Auth's `sendVerificationEmail` and `sendResetPassword` callbacks, normalizing all redirect links against the trusted `CLIENT_ORIGIN`. Account signup asks only for email and password, sends a verification link (with resend support and a `/reset-password` recovery flow), and collects display name and username once in `ProfileSetupUI` after first verified sign-in.
 - **Portable DNS & PostgreSQL Resilience (`server/src/net/dnsResilience.ts`, `server/src/db/client.ts`)**: Uses a portable short-TTL DNS cache (45s, zero hardcoded IPs) with `dns.resolve4` and dual-stack `lookupAny` fallback, immediate cache invalidation on socket errors, a custom resilient `net.Socket` stream for `pg.Pool`, explicit `sslmode=verify-full` normalization (eliminating `pg-connection-string` deprecation warnings without weakening TLS), and bounded retries for idempotent DB reads (returning `503` if persistently unavailable).
 - **Profile & Match APIs (`server/src/api/profile.ts`, `server/src/api/matches.ts`)**:
   - `GET/POST /api/me`: Derives `userId` strictly from the verified Better Auth session (Bearer token or cookie) with full validation (`400`, `401`, `404`, `409` for PG `23505`, `413`, `503`).
@@ -119,11 +128,11 @@ The application cleanly separates responsibilities across **Authentication & Pro
 - **Kick & Goal Immediate Broadcasts**: Rising-edge kicks are latched per tick, consumed once, and both kick and goal events bypass the 20 Hz broadcast throttle so gameplay and live scores respond immediately.
 - **Non-Blocking Durable Persistence (`MatchPersistenceService.ts`)**: Serializes DB writes per `matchId` asynchronously off the 60 Hz tick loop (`recordMatchStart`, `recordParticipantLeft`, `recordParticipantRejoined`, idempotent `finalizeMatch`). Retains immutable `MatchArchiveRecord`s in `MatchManager` until DB finalization succeeds, with bounded exponential retries and a periodic background recovery timer.
 
-### 4. Top-Down Stadium Environment & Responsive Gameplay UI (`client/src/render/stadium/`, `client/src/GameClient.ts`, `client/src/main.ts`)
-- **Layered PixiJS 8 Stadium**: Renders a top-down stadium bowl surrounding the existing `FieldRenderer` (`backgroundLayer` → `fieldRenderer` → `entitiesLayer` → `lightingOverlay`) inside a responsive full-viewport container (`resizeTo: gameViewport`) that dynamically scales and centers the pitch across any browser window size.
-- **Dynamic Procedural Crowd (`CrowdRenderer.ts`)**: Bakes spectators once into spatial stand sections (lower & upper tiers across all four stands and corners) plus independent jump clusters, animating spatially propagating **Mexican waves**, occasional individual/group jumps, and goal celebrations with zero per-frame geometry rebuilds.
-- **Floodlights & Future Audio Hooks (`StadiumLightingRenderer.ts`, `StadiumEvents.ts`)**: Pre-baked corner floodlight beams and outer-stand vignette keep players and the ball crisp, while `StadiumEventBus` exposes decoupled `GOAL_SCORED`, `MATCH_KICKOFF`, `HIGH_DANGER_ATTACK`, `MATCH_FINISHED`, and continuous `ballGoalProximity` / `crowdExcitement` hooks for future audio integration.
-- **Non-Overlapping Live Scoreboard & HUD**: A unified fixed `.tbg-game-topbar` keeps the live scoreboard (RED score, authoritative `MM:SS` countdown, goal limit, BLUE score) centered and the player HUD (`Room`, user, `Leave Match`, `Sign Out`) anchored top-right with responsive 2-row stacking on narrow viewports.
+### 4. WebGL 2 Match Arena, PixiJS Fallback & Responsive UI (`client/src/render/match/`, `client/src/render/stadium/`, `client/src/scene/`, `client/src/GameClient.ts`, `client/src/main.ts`)
+- **Primary WebGL 2 GLSL Match Arena (`client/src/render/match/MatchScene.ts`, `Crowd.ts`, `crowdMood.ts`, `shaders/*.glsl`)**: Renders the pitch, glowing markings (baked once via `bake.glsl`), players with directional facing and motion trails, a physically rolling 3D-shaded ball, expanding goal light waves, and a reactive crowd texture that tracks ball excitement, celebrates goals, and reacts to win/draw finishes (`client/src/matches/matchEnd.ts`), with automatic resolution scaling on slower GPUs.
+- **Automatic PixiJS 8 Fallback (`client/src/render/PixiMatch.ts`, `client/src/render/stadium/`)**: When WebGL 2 is unavailable or context is lost, `GameClient` seamlessly switches to `PixiMatch`, rendering the layered top-down stadium (`backgroundLayer` → `fieldRenderer` → `entitiesLayer` → `lightingOverlay`) with baked procedural crowd Mexican waves (`CrowdRenderer.ts`) and corner floodlights (`StadiumLightingRenderer.ts`). Both renderers consume the exact same composed display snapshot from `LocalPlayerPredictor.composeSnapshot()`.
+- **Menu WebGL Backdrop & Redesigned UI (`client/src/scene/BallScene.ts`, `background.ts`, `client/src/ui/`)**: Auth, Profile Setup, Dashboard, Lobby, Match History, and Match Details share a dark Chakra Petch interface floating over an animated 3D ball and hexagon-wall backdrop (`BallScene`), with `StadiumEventBus` exposing decoupled match event hooks (`GOAL_SCORED`, `MATCH_KICKOFF`, `HIGH_DANGER_ATTACK`, `MATCH_FINISHED`) for future audio integration.
+- **Non-Overlapping Live Scoreboard & HUD**: A unified fixed `.tbg-game-topbar` keeps the live scoreboard (RED/ORANGE score, authoritative `MM:SS` countdown, goal limit, BLUE score) centered and the player HUD (`Room`, `Leave Match`, `Sign Out`) anchored top-right with responsive 2-row stacking on narrow viewports.
 
 ### 5. M7 Part 1 — Reliable Input Transmission & Stale-Input Protection (`client/src/input/`, `server/src/match/MatchManager.ts`)
 To prevent stuck-movement bugs caused by unthrottled render-frame input flooding (`60–144+ Hz`) and indefinite server directional-input retention, M7 Part 1 introduced bounded, sequenced input transmission and server-side stale-input protection:
@@ -142,7 +151,24 @@ To prevent stuck-movement bugs caused by unthrottled render-frame input flooding
   - *Fast reconnect / second-tab takeover:* `MatchManager.addPlayer()` now resets `lastInputSeq`, `lastInputAtMs`, `lastRawKickState`, and neutralizes `inputs` when an existing participant reconnects, preventing a fresh client starting at `seq = 1` from having its inputs silently rejected.
   - *Match transitions:* `GameClient` initializes `InputTransmitter` before Socket.IO listeners, calls `inputTransmitter.resetState()` in `onMatchJoined` and `onMatchStarted`, and calls `input.reset()` in `onDisconnect`.
 
-> **Note:** Input sequence numbers currently provide packet ordering and duplicate/out-of-order rejection. Full server input acknowledgements (`lastProcessedInputSeq`), snapshot interpolation, and client-side prediction/reconciliation are planned for **M7 Part 2+**.
+### 6. M8 — Network Synchronisation, Snapshot Interpolation, Client Prediction & C-lite Server Reconciliation
+
+Building on M7 Part 1's reliable input transmission, **M8 (M8.1a – M8.5)** completes TBG's responsive multiplayer synchronisation pipeline while keeping physics, collisions, ball movement, goals, and scoring 100% server-authoritative:
+
+- **M8.1a — Monotonic Server Simulation Timing (`server/src/match/MatchManager.ts`)**:
+  - Decouples simulation scheduling, snapshot cadence, elapsed match clocks, and stale-input timeouts from wall-clock `Date.now()` by using Node's monotonic `performance.now()` (retaining `Date.now()` strictly for database timestamps).
+  - Drives each active match with an independent fixed-timestep `1/60 s` accumulator (`advanceMatchClock`) capped at `maxCatchUpSteps = 5` per callback (resetting excess accumulated time to `0` on severe stalls to prevent spiral-of-death bursts), stamps every snapshot with a 1-based monotonic `tick` counter and `serverTimeMs`, and records per-match timing telemetry (`getMatchTimingTelemetry()`).
+- **M8.2 — Client-Side Snapshot Interpolation (`client/src/network/SnapshotInterpolator.ts`)**:
+  - Buffers authoritative server snapshots in strict `tick` order (rejecting duplicates and out-of-order packets without mutating inputs) and renders remote players and the ball approximately **100 ms** behind the estimated server timeline.
+  - Cancels unrelated client/server `performance.now()` epochs using a conservative min-filter `clockGap`, enforces a strictly non-decreasing `renderTimeMs`, snaps cleanly across phase transitions and teleports (`> 150` units), and caps forward extrapolation at `100 ms` with exact pitch and goal-pocket boundary clamping.
+- **M8.3 — Server-Processed Input Acknowledgements (`server/src/match/MatchManager.ts`, `client/src/network/InputAckTracker.ts`)**:
+  - Distinguishes the latest received sequence (`lastInputSeq`) from the latest simulation-processed sequence (`lastProcessedInputSeq`), advancing per-player acknowledgements only **after** `Game.update()` consumes non-stale inputs.
+  - Stale-neutralized inputs discard latched kicks (`playerInput.kick = false`) without advancing `lastProcessedInputSeq`. `InputAckTracker` tracks local-player acknowledgements monotonically on the client.
+- **M8.4 & M8.5 (C-lite) — Local-Player Prediction, Two-Dimensional Reconciliation & Smooth Visual Correction (`client/src/network/LocalPlayerPredictor.ts`, `server/src/match/MatchManager.ts`)**:
+  - **Local Prediction:** `LocalPlayerPredictor` simulates only the local player's movement at fixed `dt = 1/60 s` using the shared `Player.update()` and `CollisionSystem.resolveBodyBoundaryCollision()` logic (never predicting kicks, ball physics, or remote players), composing a non-mutating display snapshot shared by both `MatchScene` and `PixiMatch`.
+  - **C-lite Two-Dimensional Acknowledgement (`(lastProcessedInputSeq, lastProcessedInputTicks)`):** Because `InputTransmitter` sends change-driven packets plus `100 ms` heartbeats (rather than 60 Hz per-tick packets), sequence-only pruning (`entry.seq <= ackSeq`) would drop unsimulated steps or collapse on low-RTT links. Instead, the server tracks `lastProcessedInputTicks`—how many `PLAYING` simulation ticks have executed under `lastProcessedInputSeq` (starting at `1` on new sequences and post-kickoff ticks, freezing when stale, resetting to `0` during `GOAL_SCORED`/`RESETTING` and reconnects)—with **zero extra client→server packets**.
+  - **Exact Per-Sequence Pruning & Oldest-First Replay:** Each client `PredictedStepEntry` records `(seq, stepIndexInSeq, input, timestampMs)`. On each valid newer `snapshot.tick`, the predictor discards only entries satisfying `entry.seq < ackSeq || (entry.seq === ackSeq && entry.stepIndexInSeq <= ackTicks)` (never discarding `entry.seq > ackSeq`), resets simulation state to authoritative `(x, y, vx, vy)` while preserving `accumulatorSec`, and replays oldest-first `inputHistory[0..maxReplaySteps)`.
+  - **Clamped Decaying Visual Correction & Edge Safety:** Differences from dynamic collisions or network jitter are stored in a separate `visualOffset` anchored to the boundary-clamped prior rendered position (preventing phantom behind-the-wall offsets), decaying exponentially (`14 / s`) to exact `0` (or snapping immediately above `120` units). Hard snaps (initial sync, identity/team change, kickoff transitions) and browser tab suspensions seed `(lastRecordedSeq, lastRecordedStepIndexInSeq)` from the authoritative pair, malformed acks/ticks are rejected conservatively, and non-`PLAYING` kicks are cleared without triggering out-of-band broadcasts.
 
 ---
 
@@ -214,15 +240,15 @@ The-Ball-Game/
 │   ├── tsconfig.json
 │   └── src/
 │       ├── main.ts                      # Bootstrap, routing (Auth/Profile/Dashboard/Lobby/Game/Results/Detail) & HUD
-│       ├── style.css                    # Dark pitch UI, Dashboard, Lobby, Match History/Results & responsive HUD
-│       ├── GameClient.ts                # Full-viewport PixiJS world container, stadium sync & sprite reconciliation
+│       ├── style.css                    # Dark Chakra Petch UI, Dashboard, Lobby, Match History/Results & responsive HUD
+│       ├── GameClient.ts                # Match loop wiring InputTransmitter, SnapshotInterpolator, LocalPlayerPredictor & renderers
 │       ├── api/
 │       │   ├── profile.ts               # GET/POST /api/me client helpers & ProfileApiError
 │       │   └── matches.ts               # GET /api/matches & GET /api/matches/:id client helpers
 │       ├── auth/
 │       │   ├── auth.ts                  # Better Auth client (better-auth/client), Bearer token & getSessionToken()
-│       │   ├── AuthUI.ts                # Sign In / Sign Up UI with backend profile integration
-│       │   └── ProfileSetupUI.ts        # Post-auth player profile creation screen
+│       │   ├── AuthUI.ts                # Sign In / Sign Up (email+password), Email Verification & Password Reset UI
+│       │   └── ProfileSetupUI.ts        # Post-verification one-time player profile creation screen
 │       ├── dashboard/
 │       │   └── DashboardUI.ts           # Clubhouse dashboard with RoomActionsPanel & MatchHistoryPanel
 │       ├── lobby/
@@ -230,12 +256,25 @@ The-Ball-Game/
 │       ├── matches/
 │       │   ├── MatchHistoryPanel.ts     # Paginated Dashboard match history with Load More & retry
 │       │   ├── MatchDetailUI.ts         # Match details view with full squads & timestamps
-│       │   └── MatchResultsUI.ts        # Post-match authoritative results screen
+│       │   ├── MatchResultsUI.ts        # Post-match authoritative results screen
+│       │   ├── matchEnd.ts              # Post-match win/draw pitch celebration overlay
+│       │   └── matchSummary.ts          # Shared match result summary formatting helpers
 │       ├── network/
-│       │   └── SocketClient.ts          # Persistent authenticated Socket.IO client + backpressure guard
+│       │   ├── SocketClient.ts          # Persistent authenticated Socket.IO client + backpressure guard
+│       │   ├── InputAckTracker.ts       # Monotonic local-player lastProcessedInputSeq tracker (M8.3)
+│       │   ├── SnapshotInterpolator.ts  # 100 ms buffered snapshot interpolator with min-filter clockGap (M8.2)
+│       │   └── LocalPlayerPredictor.ts  # Fixed 60 Hz prediction, C-lite (seq, ticks) reconciliation & visual smoothing (M8.4/M8.5)
 │       ├── rooms/
 │       │   ├── RoomActionsPanel.ts      # Create Room & Join Room (Name + Password) forms
+│       │   ├── roomErrors.ts            # User-facing room/connection error formatting
 │       │   └── roomTypes.ts             # Shared room protocol type re-exports
+│       ├── scene/
+│       │   ├── BallScene.ts             # Animated 3D WebGL ball & hexagon-wall menu backdrop
+│       │   └── background.ts            # Persistent menu backdrop controller
+│       ├── ui/
+│       │   ├── form.ts                  # Shared accessible form primitives
+│       │   ├── list.ts                  # Shared list/table layout primitives
+│       │   └── page.ts                  # Shared page frame layout helpers
 │       ├── input/
 │       │   ├── Input.ts                 # DOM keyboard listener + onClearKeys blur/visibility flush + reset()
 │       │   ├── InputTransmitter.ts      # Bounded change-driven + 100 ms heartbeat sequenced input transmitter
@@ -245,17 +284,26 @@ The-Ball-Game/
 │           ├── BallRenderer.ts          # PixiJS ball visual sync
 │           ├── FieldRenderer.ts         # PixiJS pitch lines, markings & goal posts
 │           ├── PlayerRenderer.ts        # PixiJS player visual sync
+│           ├── PixiMatch.ts             # PixiJS 8 fallback match renderer
+│           ├── teamColours.ts           # Shared RED/BLUE team colour definitions
+│           ├── match/
+│           │   ├── MatchScene.ts        # Primary WebGL 2 GLSL match renderer (pitch, trails, spin, waves, crowd)
+│           │   ├── Crowd.ts             # Reactive WebGL crowd animation & celebration controller
+│           │   ├── crowdMood.ts         # Match-state crowd excitement & goal-size calculator
+│           │   ├── crowdSettings.ts     # Stadium crowd & timing constants
+│           │   └── shaders/             # bake.glsl, crowd.glsl, floor.glsl, head.glsl, main.glsl
 │           └── stadium/
-│               ├── StadiumRenderer.ts           # Top-level stadium layer orchestrator
+│               ├── StadiumRenderer.ts           # Top-level PixiJS stadium layer orchestrator
 │               ├── StadiumArchitectureRenderer.ts # Stadium bowl, tiers, aisles, apron, ad boards & towers
 │               ├── CrowdRenderer.ts             # Batched procedural crowd (Mexican waves & jumps)
 │               ├── StadiumLightingRenderer.ts   # Corner floodlight beams & depth vignette
 │               └── StadiumEvents.ts             # Decoupled match event & intensity bus (future audio hook)
 ├── server/
-│   ├── .env                             # DATABASE_URL, BETTER_AUTH_SECRET, BETTER_AUTH_URL, CLIENT_ORIGIN (gitignored)
+│   ├── .env                             # DATABASE_URL, BETTER_AUTH_SECRET, BETTER_AUTH_URL, CLIENT_ORIGIN, SMTP_* (gitignored)
+│   ├── .env.example                     # Environment variable template (DB, Better Auth & SMTP)
 │   ├── drizzle.config.ts                # Drizzle Kit PostgreSQL configuration
 │   ├── drizzle/                         # Version-controlled SQL migrations (0000, 0001, 0002_woozy_darwin.sql)
-│   ├── package.json                     # better-auth, Socket.io, Drizzle ORM, pg, tsx, TS
+│   ├── package.json                     # better-auth, nodemailer, Socket.io, Drizzle ORM, pg, tsx, TS
 │   ├── tsconfig.json
 │   └── src/
 │       ├── index.ts                     # HTTP (/api/auth/*, /api/me, /api/matches*) + Socket.IO server
@@ -272,7 +320,9 @@ The-Ball-Game/
 │       ├── auth/
 │       │   ├── authCore.ts              # Pure Better Auth config, error classes & testable session validator
 │       │   ├── betterAuth.ts            # Self-hosted Better Auth instance (Drizzle adapter, bearer plugin, /api/auth/*)
-│       │   └── betterAuth.test.ts       # Better Auth config & session validation unit tests (9 tests)
+│       │   ├── emailService.ts          # Nodemailer SMTP sender for verification & password-reset emails
+│       │   ├── betterAuth.test.ts       # Better Auth config & session validation unit tests (9 tests)
+│       │   └── emailService.test.ts     # SMTP config & callback-URL normalization unit tests (4 tests)
 │       ├── db/
 │       │   ├── client.ts                # Bounded pg Pool with resilient socket & verify-full TLS
 │       │   ├── health.ts                # DB connectivity check
@@ -280,11 +330,16 @@ The-Ball-Game/
 │       │   ├── matchReadRepository.ts   # Match history & detail read queries with transient retries
 │       │   └── schema.ts                # Better Auth (user, session, account, verification) & app (players, matches, match_players) schema
 │       ├── match/
-│       │   ├── MatchManager.ts          # Authoritative match lifecycle, server clock, seq/stale-input protection & archives
+│       │   ├── MatchManager.ts          # Authoritative match lifecycle, monotonic 60 Hz accumulator, (seq, ticks) acks & archives
 │       │   ├── MatchPersistenceService.ts # Per-match serialized async persistence + background retry scheduler
 │       │   ├── MatchManager.test.ts     # MatchManager unit tests (12 tests)
 │       │   ├── MatchPersistenceService.test.ts # Persistence & retry unit tests (7 tests)
 │       │   ├── inputReliability.test.ts # Client InputTransmitter & server stale-input/seq unit tests (9 tests)
+│       │   ├── serverTiming.test.ts     # M8.1a monotonic clock, tick counter & accumulator tests (7 tests)
+│       │   ├── snapshotInterpolation.test.ts # M8.2 SnapshotInterpolator tests (13 tests)
+│       │   ├── inputAcknowledgements.test.ts # M8.3 server & client ack tests (9 tests)
+│       │   ├── clientPrediction.test.ts # M8.4 local-player prediction tests (8 tests)
+│       │   ├── serverReconciliation.test.ts # M8.5 C-lite two-dimensional reconciliation & smoothing tests (17 tests)
 │       │   ├── matchRulesAndTimer.test.ts # Lobby rules, server timer & goal-limit tests (6 tests)
 │       │   └── playerPhysics.test.ts    # Goal accessibility & player wall-bounce physics tests (5 tests)
 │       └── room/
@@ -323,18 +378,23 @@ The-Ball-Game/
 
 ### 1. Configure Environment Variables
 
-Create `server/.env` (never commit secrets to Git):
+Create `server/.env` (see [`server/.env.example`](server/.env.example); never commit secrets to Git):
 ```env
 DATABASE_URL=postgresql://...
 BETTER_AUTH_SECRET=<strong-random-secret>
 BETTER_AUTH_URL=http://localhost:3000
 CLIENT_ORIGIN=http://localhost:5173
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=465
+SMTP_USER=<sender-email>
+SMTP_PASS=<app-password>
 ```
 
 - `DATABASE_URL`: Neon PostgreSQL connection string.
 - `BETTER_AUTH_SECRET`: Private random secret (≥ 32 characters; generate via `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`). Must never be exposed to the frontend.
 - `BETTER_AUTH_URL`: Backend's public authentication base URL (`http://localhost:3000` locally; `https://api.roboskope.com` in production).
 - `CLIENT_ORIGIN`: Trusted browser origin allowed for CORS and Better Auth (`http://localhost:5173` locally; `https://the-ball-game-client.vercel.app` in production).
+- `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`: SMTP credentials used by `server/src/auth/emailService.ts` to send email verification and password reset emails (`port 465` uses implicit TLS).
 
 Create `client/.env.local`:
 ```env
@@ -385,8 +445,8 @@ Open `http://localhost:5173`, sign up or sign in, complete your player profile, 
 ./server/node_modules/.bin/tsc --noEmit -p server/tsconfig.json
 npm --prefix server run build
 
-# Complete server, auth & input reliability test suite (71 tests across 13 suites)
-node ./server/node_modules/tsx/dist/cli.mjs --test server/src/auth/betterAuth.test.ts server/src/match/inputReliability.test.ts server/src/net/dnsResilience.test.ts server/src/match/matchRulesAndTimer.test.ts server/src/match/playerPhysics.test.ts server/src/api/matches.test.ts server/src/api/profileErrorHandling.test.ts server/src/match/MatchPersistenceService.test.ts server/src/match/MatchManager.test.ts server/src/room/RoomManager.test.ts
+# Complete test suite — server, auth, email, networking, interpolation, prediction & C-lite reconciliation (127 tests across 20 suites)
+node ./server/node_modules/tsx/dist/cli.mjs --test server/src/api/matches.test.ts server/src/api/profileErrorHandling.test.ts server/src/auth/betterAuth.test.ts server/src/auth/emailService.test.ts server/src/match/MatchManager.test.ts server/src/match/MatchPersistenceService.test.ts server/src/match/clientPrediction.test.ts server/src/match/inputAcknowledgements.test.ts server/src/match/inputReliability.test.ts server/src/match/matchRulesAndTimer.test.ts server/src/match/playerPhysics.test.ts server/src/match/serverReconciliation.test.ts server/src/match/serverTiming.test.ts server/src/match/snapshotInterpolation.test.ts server/src/net/dnsResilience.test.ts server/src/room/RoomManager.test.ts
 
 # Client TypeScript check & production build (tsc + Vite)
 npm --prefix client run build
@@ -489,6 +549,10 @@ DATABASE_URL=postgresql://<USER>:<PASSWORD>@<NEON_PRODUCTION_HOST>/tbg_db?sslmod
 BETTER_AUTH_SECRET=<strong-random-secret>
 BETTER_AUTH_URL=https://api.roboskope.com
 CLIENT_ORIGIN=https://the-ball-game-client.vercel.app
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=465
+SMTP_USER=<sender-email>
+SMTP_PASS=<app-password>
 ```
 
 Restrict file permissions so only the `ubuntu` user can read the secrets:
@@ -740,6 +804,9 @@ Post-reset verification confirmed zero rows across the application tables before
 - **Non-Blocking Serialized Match Persistence**: Database I/O never runs inside the 60 Hz simulation loop. `MatchPersistenceService` chains writes per `matchId`, uses idempotent upserts guarded by `WHERE status IN ('WAITING', 'PLAYING')`, and only releases `MatchManager`'s frozen archive once PostgreSQL commits finalization.
 - **Batched Procedural Crowd Rendering**: Instead of thousands of animated PixiJS display objects, spectators are baked once into spatial stand sections and independent jump clusters. Per-frame updates touch only section transforms for spatially propagating Mexican waves and celebrations at minimal CPU cost.
 - **Kick Latching & Snapshot Reconciliation**: Latching rising-edge kicks on the server and bypassing the 20 Hz broadcast throttle on kick and goal ticks eliminates dropped kicks and makes scoreboard updates instantaneous, while reconciling sprites strictly against `latestSnapshot.players` eliminates ghost players across all departure paths.
+- **Monotonic Server Timing vs. Wall Clocks**: Driving simulation loops and timeouts from `Date.now()` exposes gameplay physics to NTP clock jumps and event-loop jitter. Using Node's monotonic `performance.now()` with a fixed-timestep `1/60 s` accumulator and bounded `maxCatchUpSteps = 5` keeps match pacing deterministic while preserving wall-clock `Date` records solely for PostgreSQL persistence.
+- **Why Two-Dimensional C-lite Acknowledgements (`(seq, ticks)`) Beat Sequence-Only Reconciliation**: Under change-driven + `100 ms` heartbeat input transmission, one `seq` spans ~6 client `1/60 s` prediction steps (or more during WebSocket backpressure). Pruning history strictly by `entry.seq <= lastProcessedInputSeq` drops unsimulated steps as soon as the server runs tick 1 of `seq`—causing a 50 ms sawtooth at moderate latency and collapsing replay to 0 steps whenever `RTT < 100 ms`. Adding a single server-counted `lastProcessedInputTicks` integer per player and tagging client entries with `stepIndexInSeq` aligns replay accurately with zero extra client→server packets and no clock-epoch assumptions.
+- **Anchoring Smooth Visual Correction to Clamped Rendered Coordinates**: Keeping `visualOffset` strictly separate from simulation state prevents smoothing from feeding back into physics or replay, while capturing `prevRender` through the same pitch/goal-pocket boundary clamper used by rendering ensures players never accumulate invisible behind-the-wall offsets when pushed near walls.
 
 ---
 
@@ -754,16 +821,15 @@ Post-reset verification confirmed zero rows across the application tables before
 - [x] **M5 — Durable Matches, Results, History, Stadium & Match Rules**: Async `MatchPersistenceService` with background retries, `GET /api/matches` & `GET /api/matches/:id`, Dashboard Match History, Match Details & Match Results screens, top-down PixiJS stadium with dynamic Mexican-wave crowd & floodlights, player goal-pocket accessibility & wall bouncing, host-configurable duration/goal limits, live scoreboard & server-authoritative countdown clock, and portable DNS/DB resilience.
 - [x] **M6 — Production Deployment & Self-Hosted Better Auth**: Deployed backend on OCI Ubuntu (`api.roboskope.com` via Caddy HTTPS/WSS + PM2), configured Vercel frontend (`https://the-ball-game-client.vercel.app`), migrated from Neon Managed Auth to self-hosted Better Auth (`/api/auth/*`, `0002_woozy_darwin.sql`), resolved the Jio DNS obstacle, and verified live two-device multiplayer on Jio Home Wi-Fi.
 - [x] **M7 Part 1 — Reliable Input Transmission**: Change-driven + 100 ms heartbeat `InputTransmitter`, monotonic `seq` ordering and duplicate/out-of-order rejection, 4096-byte WebSocket backpressure guard, blur/visibility neutral flush, configurable 750 ms per-player server stale-input neutralization, reconnect/transition bug fixes, and **71 passing unit tests across 13 suites**.
+- [x] **Email Verification, Password Recovery & Onboarding Redesign**: Gmail SMTP via Nodemailer (`server/src/auth/emailService.ts`), Better Auth verification & password-reset flows, and separated account signup (email + password) from post-verification one-time `ProfileSetupUI`.
+- [x] **UI & WebGL 2 Match Arena Redesign**: Animated 3D `BallScene` backdrop, Chakra Petch UI across all screens, primary WebGL 2 GLSL `MatchScene` (reactive crowd mood, rolling ball spin, trails, goal waves, post-match celebration), and `PixiMatch` fallback renderer.
+- [x] **M8 (M8.1a – M8.5) — Network Synchronisation, Client Prediction & C-lite Server Reconciliation**:
+  - **M8.1a:** Monotonic server timing (`performance.now()`), per-match `tick` counter, fixed-timestep accumulator with bounded catch-up, and timing telemetry.
+  - **M8.2:** `SnapshotInterpolator` (~100 ms buffer, conservative min-filter `clockGap`, monotonic render timeline, teleport/phase snaps, bounded extrapolation with goal-pocket clamping).
+  - **M8.3:** Post-tick server input acknowledgements (`lastProcessedInputSeq` + `InputAckTracker`, stale-kick discard).
+  - **M8.4:** Fixed 60 Hz local-player movement prediction (`LocalPlayerPredictor` + dual-renderer `composeSnapshot`).
+  - **M8.5 (C-lite):** Two-dimensional `(lastProcessedInputSeq, lastProcessedInputTicks)` reconciliation with `stepIndexInSeq` pruning, wall-clamped decaying `visualOffset`, kickoff/browser-stall seeding, explicit truncation resync, non-`PLAYING` kick broadcast gating, and **127 passing tests across 20 suites**.
 
-### Up Next — M7 Part 2+ (Networking & Responsiveness)
-- [ ] **Snapshot Interpolation *(Next)***:
-  - Buffer incoming authoritative server snapshots.
-  - Use server timestamps to establish a smooth render timeline slightly behind server time.
-  - Interpolate player and ball positions between snapshots (with hard snaps on goal/kickoff resets).
-  - Tune interpolation delay based on measured latency and jitter.
-- [ ] **Input Acknowledgement & Reconciliation**: Build on the existing `seq` infrastructure (which currently provides ordering and stale/out-of-order rejection only) so snapshots acknowledge `lastProcessedInputSeq` per player and clients can reconcile against authoritative state.
-- [ ] **Client-Side Prediction (Local Player)**: Predict local player movement at fixed 60 Hz using the shared simulation with smooth reconciliation error correction (deferring ball prediction unless empirically needed).
-- [ ] **Empirical Latency & Jitter Testing**: Measure real-world network latency and jitter across networks and tune interpolation delay and `staleInputTimeoutMs`.
-
-### Future (M8+)
-- [ ] **Audio, Half-Time & End-to-End Tests**: Crowd audio wired to `StadiumEventBus`, optional half-time/side-swap support, and automated end-to-end browser tests.
+### Up Next — Tuning, Audio & End-to-End Verification
+- [ ] **Empirical Latency & Jitter Testing**: Measure real-world network latency and jitter across networks (production OCI + Vercel + mobile/home Wi-Fi) and tune interpolation delay, visual decay rate, and `staleInputTimeoutMs`.
+- [ ] **Audio, Half-Time & End-to-End Tests**: Crowd and match audio wired to `StadiumEventBus`, optional half-time/side-swap support, and automated end-to-end browser tests.
