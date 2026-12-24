@@ -9,6 +9,9 @@ import type {
 
 export type RoomTeam = "RED" | "BLUE";
 
+/** What players see. The server's RED team is orange in the game. */
+export const TEAM_NAMES: Record<RoomTeam, string> = { RED: "Orange", BLUE: "Blue" };
+
 export type {
     CreateRoomRequest as CreateRoomInput,
     JoinRoomRequest as JoinRoomInput,

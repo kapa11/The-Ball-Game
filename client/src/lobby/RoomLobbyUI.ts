@@ -8,47 +8,82 @@ import {
 import { auth } from "../auth/auth";
 import type { AuthenticatedUser } from "../auth/AuthUI";
 import type { SocketClient } from "../network/SocketClient";
-import type {
-    RoomPlayer,
-    RoomSessionState,
-    RoomTeam,
+import {
+    TEAM_NAMES,
+    type RoomPlayer,
+    type RoomSessionState,
+    type RoomTeam,
 } from "../rooms/roomTypes";
+import { describeRoomError, OTHER_TAB } from "../rooms/roomErrors";
+import type { Seat } from "../scene/BallScene";
+import { background } from "../scene/background";
+import { escapeHtml } from "../ui/list";
+import { frame } from "../ui/page";
 
-function escapeHtml(value: string): string {
-    return value
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;")
-        .replace(/'/g, "&#39;");
+const TEAMS: readonly RoomTeam[] = ["RED", "BLUE"];
+
+type RuleName = "length" | "goals";
+
+/** The two things a host can change. Each has a few usual values, and Other for the rest. */
+interface Rule {
+    label: string;
+    usual: readonly number[];
+    min: number;
+    max: number;
+    read: (settings: MatchSettings) => number;
+    write: (settings: MatchSettings, value: number) => MatchSettings;
+    /** How guests see it. */
+    show: (value: number) => string;
 }
 
-function getInitials(name: string): string {
-    const parts = name.trim().split(/\s+/).filter(Boolean);
-    if (parts.length === 0) return "TB";
-    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
-}
+const RULES: Record<RuleName, Rule> = {
+    length: {
+        label: "Match length",
+        usual: [2, 3, 5, 10, 15],
+        min: Math.ceil(MIN_MATCH_DURATION_SECONDS / 60),
+        max: Math.floor(MAX_MATCH_DURATION_SECONDS / 60),
+        read: (settings) => settings.durationSeconds / 60,
+        write: (settings, value) => ({ ...settings, durationSeconds: value * 60 }),
+        show: (value) => (value === 1 ? "1 minute" : `${value} minutes`),
+    },
+    goals: {
+        label: "Goals to win",
+        usual: [3, 5, 7, 10],
+        min: MIN_GOAL_LIMIT,
+        max: MAX_GOAL_LIMIT,
+        read: (settings) => settings.goalLimit,
+        write: (settings, value) => ({ ...settings, goalLimit: value }),
+        show: String,
+    },
+};
+const RULE_NAMES = Object.keys(RULES) as RuleName[];
 
-function formatDurationLabel(seconds: number): string {
-    const mins = Math.floor(seconds / 60);
-    const secs = seconds % 60;
-    if (secs === 0) {
-        return `${mins} min`;
-    }
-    return `${mins}:${String(secs).padStart(2, "0")}`;
-}
+const ROOM_GONE = "You’re no longer in this room. Leave it and join again.";
+/** The server's words for things that can go wrong here, and ours. */
+const LOBBY_ERRORS: Record<string, string> = {
+    "RED team is full": "The orange team is full.",
+    "BLUE team is full": "The blue team is full.",
+    "Player is not a member of this room": ROOM_GONE,
+    "You are not in a room": ROOM_GONE,
+    "Room not found": ROOM_GONE,
+};
+/** How long an error stays when nothing else is done. */
+const ERROR_MS = 8000;
+/** How long the server has to send the room after the connection comes back. */
+const RETURN_MS = 3000;
 
-const DURATION_PRESETS_SECONDS = [120, 180, 300, 600, 900];
-const GOAL_LIMIT_PRESETS = [3, 5, 7, 10];
-
+/** The room before a match: a team on each side of the ball, and a panel on it for every place. */
 export class RoomLobbyUI {
     private readonly container: HTMLElement;
     private rootEl: HTMLElement | null = null;
     private readonly user: AuthenticatedUser;
     private readonly socketClient: SocketClient;
     private state: RoomSessionState;
-    private errorMessage: string | null = null;
+    private error: string | null = null;
+    private errorTimeout: number | null = null;
+    /** What to say while this page isn't connected to the room. */
+    private offline: string | null = null;
+    private returnTimeout: number | null = null;
     private readonly onMatchStarting: (
         state: RoomSessionState,
         matchId: string
@@ -56,9 +91,14 @@ export class RoomLobbyUI {
     private readonly onLeaveMatch: () => void;
     private readonly onSignOut: () => void;
     private isLeaving = false;
-    private copyFeedbackTimeout: number | null = null;
+    /** Something was sent to the server and it hasn't answered yet. */
+    private waiting = false;
+    /** The rules whose Other field is open. */
+    private readonly other = new Set<RuleName>();
+    private copyTimeout: number | null = null;
     private unsubRoomState: (() => void) | null = null;
     private unsubMatchStarting: (() => void) | null = null;
+    private unsubConnection: (() => void) | null = null;
 
     constructor(
         container: HTMLElement,
@@ -86,9 +126,10 @@ export class RoomLobbyUI {
                 return;
             }
             this.state = nextState;
-            this.errorMessage = null;
-            this.render();
+            this.offline = null;
+            this.update();
         });
+        this.unsubConnection = this.watchConnection();
 
         this.unsubMatchStarting = this.socketClient.onMatchStarting(
             ({ room, matchId }) => {
@@ -100,723 +141,471 @@ export class RoomLobbyUI {
             }
         );
 
-        this.render();
+        const screen = document.createElement("main");
+        screen.className = "tbg-page tbg-page--lobby";
+        screen.innerHTML = this.getMarkup();
+        this.container.appendChild(screen);
+        this.rootEl = screen;
+        this.bindEvents(screen);
+        background.show("lobby", screen, { seats: this.getSeats() });
+        this.update();
+        this.find("#tbg-toggle-ready-btn")?.focus({ preventScroll: true });
     }
 
     public destroy(): void {
-        if (this.unsubRoomState) {
-            this.unsubRoomState();
-            this.unsubRoomState = null;
-        }
-        if (this.unsubMatchStarting) {
-            this.unsubMatchStarting();
-            this.unsubMatchStarting = null;
-        }
-        if (this.copyFeedbackTimeout !== null) {
-            window.clearTimeout(this.copyFeedbackTimeout);
-            this.copyFeedbackTimeout = null;
-        }
-        if (this.rootEl) {
-            this.rootEl.remove();
-            this.rootEl = null;
-        }
+        this.unsubRoomState?.();
+        this.unsubRoomState = null;
+        this.unsubMatchStarting?.();
+        this.unsubMatchStarting = null;
+        this.unsubConnection?.();
+        this.unsubConnection = null;
+        if (this.copyTimeout !== null) window.clearTimeout(this.copyTimeout);
+        if (this.errorTimeout !== null) window.clearTimeout(this.errorTimeout);
+        this.rootEl?.remove();
+        this.rootEl = null;
     }
 
-    private getCurrentPlayerId(): string {
+    /** Says so when the connection is lost. The server sends the room again once it is back. */
+    private watchConnection(): () => void {
+        const socket = this.socketClient.getSocket();
+        const stopWaiting = () => {
+            if (this.returnTimeout !== null) window.clearTimeout(this.returnTimeout);
+            this.returnTimeout = null;
+        };
+        const say = (words: string) => {
+            stopWaiting();
+            this.offline = words;
+            this.update();
+        };
+        const onConnect = () => {
+            stopWaiting();
+            this.returnTimeout = window.setTimeout(() => {
+                if (this.offline !== null) say(ROOM_GONE);
+            }, RETURN_MS);
+        };
+        const unsubDisconnect = this.socketClient.onDisconnect((reason) =>
+            // The server only does this when the same player connects from somewhere else.
+            say(reason === "io server disconnect" ? OTHER_TAB : "Connection lost. Reconnecting...")
+        );
+        socket.on("connect", onConnect);
+        return () => {
+            stopWaiting();
+            unsubDisconnect();
+            socket.off("connect", onConnect);
+        };
+    }
+
+    /* ---- What the room is like now ---- */
+
+    private get myId(): string {
         return this.socketClient.getPlayerId() ?? this.user.playerId;
     }
 
-    private getStartEligibility(
-        state: RoomSessionState,
-        isHost: boolean
-    ): { allowed: boolean; reason?: string } {
-        if (!isHost) {
-            return {
-                allowed: false,
-                reason: "Waiting for the room host to start the match.",
-            };
-        }
-
-        if (state.status !== "LOBBY") {
-            return {
-                allowed: false,
-                reason: "Match is already in progress.",
-            };
-        }
-
-        if (state.players.length < 2) {
-            return {
-                allowed: false,
-                reason: "At least 2 players are required to start the match.",
-            };
-        }
-
-        if (state.players.some((p) => !p.connected)) {
-            return {
-                allowed: false,
-                reason: "Waiting for disconnected players to reconnect.",
-            };
-        }
-
-        if (state.players.some((p) => !p.isReady)) {
-            return {
-                allowed: false,
-                reason: "All players in the lobby must mark themselves Ready before kickoff.",
-            };
-        }
-
-        const redCount = state.players.filter((p) => p.team === "RED").length;
-        const blueCount = state.players.filter((p) => p.team === "BLUE").length;
-        if (redCount < 1 || blueCount < 1) {
-            return {
-                allowed: false,
-                reason: "Both Red and Blue squads must have at least one player.",
-            };
-        }
-
-        return { allowed: true };
+    private get me(): RoomPlayer | undefined {
+        return this.state.players.find((p) => p.playerId === this.myId);
     }
 
-    private render(): void {
-        if (this.rootEl) {
-            this.rootEl.remove();
+    private get isHost(): boolean {
+        return this.state.hostPlayerId === this.myId;
+    }
+
+    private getTeam(team: RoomTeam): RoomPlayer[] {
+        return this.state.players.filter((p) => p.team === team);
+    }
+
+    private get teamSize(): number {
+        return this.state.maxPlayers / 2;
+    }
+
+    /** What the match is waiting for, or nothing when the host can start it. */
+    private getWaitingFor(): string {
+        const { players, status } = this.state;
+        if (status !== "LOBBY") return "The match is starting...";
+        if (players.length < 2) return "You need at least 2 players to start.";
+        if (TEAMS.some((team) => this.getTeam(team).length === 0)) {
+            return "Both teams need at least one player.";
         }
+        const away = players.filter((p) => !p.connected).map((p) => p.displayName);
+        if (away.length > 0) return `Waiting for ${listNames(away)} to reconnect.`;
+        const unready = players
+            .filter((p) => !p.isReady)
+            .map((p) => (p.playerId === this.myId ? "you" : p.displayName));
+        if (unready.length > 0) return `Waiting for ${listNames(unready)} to get ready.`;
+        if (this.isHost) return "";
+        const host = players.find((p) => p.playerId === this.state.hostPlayerId);
+        return `Waiting for ${host?.displayName ?? "the host"} to start.`;
+    }
 
-        const state = this.state;
-        const currentPlayerId = this.getCurrentPlayerId();
-        const isHost = state.hostPlayerId === currentPlayerId;
-        const startCheck = this.getStartEligibility(state, isHost);
+    /** The ball's panels: every place in both teams. */
+    private getSeats(): Seat[] {
+        return TEAMS.flatMap((team) => {
+            const players = this.getTeam(team);
+            return Array.from({ length: this.teamSize }, (_, i): Seat => {
+                const player = players[i];
+                return {
+                    team: team === "RED" ? 1 : 2,
+                    state: !player ? 0 : player.isReady && player.connected ? 2 : 1,
+                };
+            });
+        });
+    }
 
-        const currentPlayer = state.players.find(
-            (p) => p.playerId === currentPlayerId
-        );
-        const redPlayers = state.players.filter((p) => p.team === "RED");
-        const bluePlayers = state.players.filter((p) => p.team === "BLUE");
-        const maxPerTeam = state.maxPlayers / 2;
-        const readyCount = state.players.filter((p) => p.isReady).length;
+    /* ---- Drawing ---- */
 
-        const displayName =
-            this.user.name || this.user.username || this.user.email.split("@")[0];
-        const handleText = this.user.username
-            ? `@${this.user.username}`
-            : this.user.email;
-
-        const screen = document.createElement("div");
-        screen.className = "tbg-shell-screen";
-
-        screen.innerHTML = `
-            <div class="tbg-pitch-backdrop" aria-hidden="true">
-                <div class="tbg-pitch-glow-orb"></div>
-                <svg class="tbg-pitch-svg" viewBox="0 0 1200 720" xmlns="http://www.w3.org/2000/svg">
-                    <rect x="60" y="40" width="1080" height="640" rx="6" />
-                    <line x1="600" y1="40" x2="600" y2="680" />
-                    <circle cx="600" cy="360" r="92" />
-                    <circle cx="600" cy="360" r="4" fill="rgba(34, 197, 94, 0.25)" />
-                    <rect x="60" y="180" width="170" height="360" />
-                    <rect x="60" y="265" width="64" height="190" />
-                    <path d="M 230 290 A 85 85 0 0 1 230 430" />
-                    <rect x="970" y="180" width="170" height="360" />
-                    <rect x="1076" y="265" width="64" height="190" />
-                    <path d="M 970 290 A 85 85 0 0 0 970 430" />
-                </svg>
-            </div>
-
-            <div class="tbg-shell-layout">
-                <!-- Top Navigation Bar -->
-                <header class="tbg-topbar">
-                    <div class="tbg-topbar-brand">
-                        <div class="tbg-logo tbg-logo--sm">
-                            TB<span class="tbg-logo-accent">G</span>
-                        </div>
-                        <span class="tbg-topbar-divider" aria-hidden="true"></span>
-                        <span class="tbg-topbar-tag">Match Lobby</span>
-                    </div>
-
-                    <div class="tbg-topbar-account">
-                        <div class="tbg-account-pill" title="${escapeHtml(this.user.email)}">
-                            <span class="tbg-account-avatar" aria-hidden="true">${escapeHtml(getInitials(displayName))}</span>
-                            <div class="tbg-account-meta">
-                                <span class="tbg-account-name">${escapeHtml(displayName)}</span>
-                                <span class="tbg-account-handle">${escapeHtml(handleText)}</span>
-                            </div>
-                        </div>
-                        <button
-                            type="button"
-                            class="tbg-btn-outline tbg-btn-outline--danger"
-                            id="tbg-lobby-signout"
-                        >
-                            Sign Out
-                        </button>
-                    </div>
-                </header>
-
-                <main class="tbg-lobby-main">
-                    <!-- Room Header Banner -->
-                    <section class="tbg-lobby-banner">
-                        <div class="tbg-lobby-banner-info">
-                            <div class="tbg-lobby-badges">
-                                <span class="tbg-badge tbg-badge--private">
-                                    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-                                        <path fill-rule="evenodd" d="M10 1a4.5 4.5 0 00-4.5 4.5V9H5a2 2 0 00-2 2v6a2 2 0 002 2h10a2 2 0 002-2v-6a2 2 0 00-2-2h-.5V5.5A4.5 4.5 0 0010 1zm3 8V5.5a3 3 0 10-6 0V9h6z" clip-rule="evenodd" />
-                                    </svg>
-                                    Private Room
-                                </span>
-                                <span class="tbg-badge tbg-badge--capacity">
-                                    ${state.players.length} / ${state.maxPlayers} Players (${maxPerTeam}v${maxPerTeam})
-                                </span>
-                                <span class="tbg-badge tbg-badge--ready">
-                                    ${readyCount} / ${state.players.length} Ready
-                                </span>
-                            </div>
-                            <h1 class="tbg-lobby-title">${escapeHtml(state.name)}</h1>
-                        </div>
-
-                        <div class="tbg-room-code-box">
-                            <div class="tbg-room-code-meta">
-                                <span class="tbg-room-code-label">Room Name</span>
-                                <strong class="tbg-room-code-value" id="tbg-room-name-value">${escapeHtml(state.name)}</strong>
-                            </div>
-                            <button
-                                type="button"
-                                class="tbg-copy-code-btn"
-                                id="tbg-copy-name-btn"
-                                aria-label="Copy room name"
-                            >
-                                <svg class="tbg-copy-icon" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-                                    <path d="M7 3.5A1.5 1.5 0 018.5 2h3.879a1.5 1.5 0 011.06.44l3.122 3.12A1.5 1.5 0 0117 6.622V12.5a1.5 1.5 0 01-1.5 1.5h-1v-3.379a3 3 0 00-.879-2.121L10.5 5.379A3 3 0 008.379 4.5H7v-1z" />
-                                    <path d="M4.5 6A1.5 1.5 0 003 7.5v9A1.5 1.5 0 004.5 18h7a1.5 1.5 0 001.5-1.5v-5.879a1.5 1.5 0 00-.44-1.06L9.44 6.439A1.5 1.5 0 008.378 6H4.5z" />
-                                </svg>
-                                <span id="tbg-copy-name-label">Copy Name</span>
-                            </button>
-                        </div>
-                    </section>
-
-                    <div class="tbg-error-banner" id="tbg-lobby-error" role="alert" ${
-                        this.errorMessage ? "" : "hidden"
-                    }>
-                        <svg class="tbg-error-icon" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-                            <path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-8-5a.75.75 0 01.75.75v4.5a.75.75 0 01-1.5 0v-4.5A.75.75 0 0110 5zm0 10a1 1 0 100-2 1 1 0 000 2z" clip-rule="evenodd" />
-                        </svg>
-                        <span id="tbg-lobby-error-text">${escapeHtml(this.errorMessage ?? "")}</span>
-                    </div>
-
-                    <!-- Match Settings Bar (Host configurable, synced to all players) -->
-                    ${this.renderMatchSettingsSection(state, isHost)}
-
-                    <!-- Teams Grid (RED vs BLUE) -->
-                    <section class="tbg-teams-grid">
-                        ${this.renderTeamColumn("RED", "Red Squad", redPlayers, maxPerTeam, currentPlayerId)}
-                        ${this.renderTeamColumn("BLUE", "Blue Squad", bluePlayers, maxPerTeam, currentPlayerId)}
-                    </section>
-
-                    <!-- Lobby Controls Footer -->
-                    <footer class="tbg-lobby-footer">
-                        <div class="tbg-lobby-footer-left">
-                            <button
-                                type="button"
-                                class="tbg-btn-outline tbg-btn-outline--danger"
-                                id="tbg-leave-match-btn"
-                            >
-                                Leave Match
-                            </button>
-                            <span class="tbg-lobby-status-hint">
-                                ${escapeHtml(
-                                    startCheck.allowed
-                                        ? "All players are ready! Host can start the match."
-                                        : startCheck.reason ?? ""
-                                )}
-                            </span>
-                        </div>
-
-                        <div class="tbg-lobby-footer-actions">
-                            <button
-                                type="button"
-                                class="tbg-ready-toggle-btn ${
-                                    currentPlayer?.isReady
-                                        ? "tbg-ready-toggle-btn--active"
-                                        : ""
-                                }"
-                                id="tbg-toggle-ready-btn"
-                            >
-                                <span class="tbg-ready-dot"></span>
-                                <span>${
-                                    currentPlayer?.isReady ? "Ready" : "Mark Ready"
-                                }</span>
-                            </button>
-
-                            ${
-                                isHost
-                                    ? `
-                                <button
-                                    type="button"
-                                    class="tbg-submit-btn tbg-start-match-btn"
-                                    id="tbg-start-match-btn"
-                                    ${startCheck.allowed ? "" : "disabled"}
-                                >
-                                    <span>Start Match</span>
-                                </button>
-                            `
-                                    : `
-                                <div class="tbg-host-wait-pill">
-                                    <span class="tbg-btn-spinner tbg-btn-spinner--green" aria-hidden="true"></span>
-                                    <span>Waiting for Host</span>
-                                </div>
-                            `
-                            }
-                        </div>
-                    </footer>
-                </main>
-            </div>
+    private getMarkup(): string {
+        const team = (name: RoomTeam) => `
+            <h2 class="tbg-page-${name.toLowerCase()}">${TEAM_NAMES[name]}</h2>
+            <ul class="tbg-page-seats" data-seats="${name}"></ul>
+            <button type="button" class="tbg-page-quiet" data-switch-team="${name}"></button>
         `;
-
-        this.container.appendChild(screen);
-        this.rootEl = screen;
-
-        this.bindEvents(screen, state, currentPlayer, isHost);
-    }
-
-    private renderMatchSettingsSection(
-        state: RoomSessionState,
-        isHost: boolean
-    ): string {
-        const { durationSeconds, goalLimit } = state.settings;
-        const canEdit = isHost && state.status === "LOBBY";
-        const durationMinutes = Math.round(durationSeconds / 60);
-        const isCustomDuration = !DURATION_PRESETS_SECONDS.includes(durationSeconds);
-        const isCustomGoal = !GOAL_LIMIT_PRESETS.includes(goalLimit);
-
-        if (!canEdit) {
+        const rule = (name: RuleName) => {
+            const { label, usual, min, max } = RULES[name];
+            const picks = [...usual.map(String), "other"].map(
+                (value) => `
+                    <button type="button" class="tbg-page-pick" data-value="${value}" data-bold="${
+                        value === "other" ? "Other" : value
+                    }">${value === "other" ? "Other" : value}</button>
+                `
+            );
             return `
-                <section class="tbg-lobby-settings" aria-label="Match settings">
-                    <div class="tbg-lobby-settings-head">
-                        <span class="tbg-panel-eyebrow">Match Rules</span>
-                        <span class="tbg-badge tbg-badge--capacity">
-                            ${state.status === "LOBBY" ? "Host Controlled" : "Locked"}
-                        </span>
+                <div role="group" aria-label="${label}" data-rule="${name}">
+                    <span class="tbg-page-rule">${label}</span>
+                    <div class="tbg-page-options">
+                        ${picks.join("")}
+                        <input
+                            type="number"
+                            class="tbg-page-other"
+                            id="tbg-setting-${name}-custom"
+                            min="${min}"
+                            max="${max}"
+                            step="1"
+                            aria-label="${label}"
+                            hidden
+                        />
                     </div>
-                    <div class="tbg-lobby-settings-summary">
-                        <div class="tbg-setting-readout">
-                            <span class="tbg-setting-label">Match Duration</span>
-                            <strong class="tbg-setting-value" id="tbg-setting-duration-display">
-                                ${escapeHtml(formatDurationLabel(durationSeconds))}
-                            </strong>
-                        </div>
-                        <div class="tbg-setting-readout">
-                            <span class="tbg-setting-label">Goal Limit</span>
-                            <strong class="tbg-setting-value" id="tbg-setting-goals-display">
-                                First to ${goalLimit} Goal${goalLimit === 1 ? "" : "s"}
-                            </strong>
-                        </div>
-                        <p class="tbg-setting-note">
-                            Match ends as soon as either team reaches the goal limit or time expires.
-                        </p>
-                    </div>
-                </section>
+                    <strong class="tbg-page-set" id="tbg-setting-${name}-display"></strong>
+                </div>
             `;
-        }
-
-        const durationOptions = DURATION_PRESETS_SECONDS.map(
-            (sec) => `
-                <option value="${sec}" ${durationSeconds === sec ? "selected" : ""}>
-                    ${formatDurationLabel(sec)}
-                </option>
-            `
-        ).join("");
-
-        const goalOptions = GOAL_LIMIT_PRESETS.map(
-            (goals) => `
-                <option value="${goals}" ${goalLimit === goals ? "selected" : ""}>
-                    ${goals} Goal${goals === 1 ? "" : "s"}
-                </option>
-            `
-        ).join("");
-
-        return `
-            <section class="tbg-lobby-settings" aria-label="Match settings">
-                <div class="tbg-lobby-settings-head">
-                    <div>
-                        <span class="tbg-panel-eyebrow">Match Rules</span>
-                        <span class="tbg-setting-note">Ends when either limit is reached</span>
-                    </div>
-                    <span class="tbg-role-tag tbg-role-tag--host">Host Settings</span>
+        };
+        return frame({
+            leave: `<button type="button" class="tbg-page-quiet" id="tbg-leave-match-btn">Leave room</button>`,
+            corner: `<button type="button" class="tbg-page-quiet" id="tbg-lobby-signout">Sign out</button>`,
+            top: `
+                <h1>${escapeHtml(this.state.name)}</h1>
+                <button type="button" class="tbg-page-quiet" id="tbg-copy-name-btn">Copy room name</button>
+            `,
+            left: team("RED"),
+            right: team("BLUE"),
+            lowLeft: rule("length"),
+            low: `
+                <div class="tbg-page-go">
+                    <button type="button" class="tbg-page-main" id="tbg-toggle-ready-btn" data-bold="Ready up"></button>
+                    <button type="button" class="tbg-page-main" id="tbg-start-match-btn">Start match</button>
                 </div>
-
-                <div class="tbg-lobby-settings-controls">
-                    <div class="tbg-setting-control-group">
-                        <label class="tbg-label" for="tbg-setting-duration-select">Match Duration</label>
-                        <div class="tbg-setting-input-row">
-                            <select class="tbg-input tbg-select" id="tbg-setting-duration-select">
-                                ${durationOptions}
-                                <option value="custom" ${isCustomDuration ? "selected" : ""}>Custom (min)</option>
-                            </select>
-                            <input
-                                type="number"
-                                class="tbg-input tbg-setting-custom-input"
-                                id="tbg-setting-duration-custom"
-                                min="${Math.ceil(MIN_MATCH_DURATION_SECONDS / 60)}"
-                                max="${Math.floor(MAX_MATCH_DURATION_SECONDS / 60)}"
-                                step="1"
-                                value="${durationMinutes}"
-                                aria-label="Custom duration in minutes"
-                                ${isCustomDuration ? "" : "hidden"}
-                            />
-                        </div>
-                    </div>
-
-                    <div class="tbg-setting-control-group">
-                        <label class="tbg-label" for="tbg-setting-goals-select">Goal Limit</label>
-                        <div class="tbg-setting-input-row">
-                            <select class="tbg-input tbg-select" id="tbg-setting-goals-select">
-                                ${goalOptions}
-                                <option value="custom" ${isCustomGoal ? "selected" : ""}>Custom</option>
-                            </select>
-                            <input
-                                type="number"
-                                class="tbg-input tbg-setting-custom-input"
-                                id="tbg-setting-goals-custom"
-                                min="${MIN_GOAL_LIMIT}"
-                                max="${MAX_GOAL_LIMIT}"
-                                step="1"
-                                value="${goalLimit}"
-                                aria-label="Custom goal limit"
-                                ${isCustomGoal ? "" : "hidden"}
-                            />
-                        </div>
-                    </div>
-                </div>
-            </section>
-        `;
+                <p class="tbg-page-why" id="tbg-lobby-status" role="status"></p>
+            `,
+            lowRight: rule("goals"),
+        });
     }
 
-    private renderTeamColumn(
-        team: RoomTeam,
-        title: string,
-        players: RoomPlayer[],
-        maxPerTeam: number,
-        currentPlayerId: string
-    ): string {
-        const isCurrentTeam = players.some((p) => p.playerId === currentPlayerId);
-        const isFull = players.length >= maxPerTeam;
-        const emptySlotsCount = Math.max(0, maxPerTeam - players.length);
+    /**
+     * Puts the room's latest state on the page. Everything that can be pressed or typed in stays
+     * where it is, so an update can't take the keyboard away or come between a press and a click.
+     */
+    private update(): void {
+        const root = this.rootEl;
+        if (!root) return;
+        const { me, isHost } = this;
+        const waitingFor = this.getWaitingFor();
 
-        const playerRows = players
-            .map((player) => {
-                const isMe = player.playerId === currentPlayerId;
-                const handle = player.username ? `@${player.username}` : "";
-                const statusLabel = !player.connected
-                    ? "Reconnecting..."
-                    : player.isReady
-                      ? "Ready"
-                      : "Not Ready";
-                const statusClass = !player.connected
-                    ? "tbg-ready-pill--unready"
-                    : player.isReady
-                      ? "tbg-ready-pill--ready"
-                      : "tbg-ready-pill--unready";
+        for (const team of TEAMS) {
+            const list = this.find(`[data-seats="${team}"]`);
+            const markup = this.getSeatsMarkup(team);
+            if (list && list.dataset.markup !== markup) {
+                list.innerHTML = markup;
+                list.dataset.markup = markup;
+            }
+            const button = this.find(`[data-switch-team="${team}"]`);
+            if (!button) continue;
+            const full = this.getTeam(team).length >= this.teamSize;
+            button.textContent = full
+                ? `${TEAM_NAMES[team]} is full`
+                : `Switch to ${TEAM_NAMES[team].toLowerCase()}`;
+            setOff(button, full);
+            const mine = me?.team === team;
+            if (mine && button === document.activeElement) {
+                this.find("#tbg-toggle-ready-btn")?.focus({ preventScroll: true });
+            }
+            button.style.visibility = mine ? "hidden" : "";
+        }
 
-                return `
-                    <li class="tbg-player-slot tbg-player-slot--occupied ${
-                        isMe ? "tbg-player-slot--me" : ""
-                    }">
-                        <div class="tbg-player-identity">
-                            <span class="tbg-player-team-dot tbg-player-team-dot--${team.toLowerCase()}"></span>
-                            <div class="tbg-player-names">
-                                <div class="tbg-player-name-row">
-                                    <span class="tbg-player-name">${escapeHtml(player.displayName)}</span>
-                                    ${
-                                        isMe
-                                            ? '<span class="tbg-role-tag tbg-role-tag--you">You</span>'
-                                            : ""
-                                    }
-                                    ${
-                                        player.isHost
-                                            ? '<span class="tbg-role-tag tbg-role-tag--host">Host</span>'
-                                            : ""
-                                    }
-                                </div>
-                                ${
-                                    handle
-                                        ? `<span class="tbg-player-handle">${escapeHtml(handle)}</span>`
-                                        : ""
-                                }
-                            </div>
-                        </div>
+        for (const name of RULE_NAMES) this.updateRule(name);
 
-                        <span class="tbg-ready-pill ${statusClass}">
-                            ${statusLabel}
-                        </span>
-                    </li>
-                `;
-            })
-            .join("");
+        const ready = this.find("#tbg-toggle-ready-btn");
+        if (ready) {
+            const isReady = me?.isReady === true;
+            ready.textContent = isReady ? "Ready" : "Ready up";
+            ready.setAttribute("aria-pressed", String(isReady));
+            if (isReady) ready.setAttribute("aria-label", "Ready, press to cancel");
+            else ready.removeAttribute("aria-label");
+            ready.title = isReady ? "Press to cancel" : "";
+        }
+        const start = this.find("#tbg-start-match-btn");
+        if (start) {
+            if (!isHost && start === document.activeElement) ready?.focus({ preventScroll: true });
+            start.hidden = !isHost;
+            setOff(start, waitingFor !== "" || this.offline !== null);
+        }
+        // Only when it changes, so screen readers don't repeat it.
+        const status = this.find("#tbg-lobby-status");
+        const words = this.error ?? this.offline ?? waitingFor;
+        if (status && status.textContent !== words) status.textContent = words;
+        status?.toggleAttribute("data-wrong", (this.error ?? this.offline) !== null);
 
-        const emptySlots = Array.from({ length: emptySlotsCount })
-            .map(
-                () => `
-                <li class="tbg-player-slot tbg-player-slot--empty">
-                    <span class="tbg-empty-slot-text">Open Pitch Slot</span>
+        background.set({ seats: this.getSeats() });
+    }
+
+    private updateRule(name: RuleName): void {
+        const group = this.find(`[data-rule="${name}"]`);
+        const input = group?.querySelector<HTMLInputElement>("input");
+        const shown = group?.querySelector<HTMLElement>(".tbg-page-set");
+        const options = group?.querySelector<HTMLElement>(".tbg-page-options");
+        if (!group || !input || !shown || !options) return;
+
+        const rule = RULES[name];
+        const value = rule.read(this.state.settings);
+        const canEdit = this.isHost && this.state.status === "LOBBY";
+        options.hidden = !canEdit;
+        shown.hidden = canEdit;
+        shown.textContent = rule.show(value);
+
+        const other = this.other.has(name) || !rule.usual.includes(value);
+        for (const button of options.querySelectorAll<HTMLButtonElement>("[data-value]")) {
+            const chosen = other ? "other" : String(value);
+            button.setAttribute("aria-pressed", String(button.dataset.value === chosen));
+        }
+        input.hidden = !other;
+        // Leave what the host is typing alone.
+        if (input !== document.activeElement) input.value = String(value);
+    }
+
+    private getSeatsMarkup(team: RoomTeam): string {
+        const players = this.getTeam(team);
+        const side = team === "RED" ? "left" : "right";
+        return Array.from({ length: this.teamSize }, (_, i) => {
+            const player = players[i];
+            if (!player) return `<li class="tbg-page-open" data-line="${side}">Open</li>`;
+            const ready = player.isReady && player.connected;
+            const tags = [
+                player.playerId === this.myId && "you",
+                player.playerId === this.state.hostPlayerId && "host",
+            ].filter(Boolean);
+            const status = !player.connected
+                ? "Reconnecting"
+                : player.isReady
+                  ? "Ready"
+                  : "Not ready";
+            const name = escapeHtml(player.displayName);
+            return `
+                <li data-line="${side}" data-team="${team.toLowerCase()}" ${ready ? "data-lit" : ""}>
+                    <span class="tbg-page-name" title="${name}">${name}</span>
+                    ${tags.length > 0 ? `<small>${tags.join(", ")}</small>` : ""}
+                    <small ${ready ? "data-ready" : ""}>${status}</small>
                 </li>
-            `
-            )
-            .join("");
-
-        return `
-            <article class="tbg-team-card tbg-team-card--${team.toLowerCase()}">
-                <header class="tbg-team-card-header">
-                    <div class="tbg-team-title-group">
-                        <span class="tbg-team-Crest tbg-team-crest--${team.toLowerCase()}"></span>
-                        <div>
-                            <h2 class="tbg-team-title">${escapeHtml(title)}</h2>
-                            <span class="tbg-team-count">${players.length} / ${maxPerTeam} Players</span>
-                        </div>
-                    </div>
-
-                    <button
-                        type="button"
-                        class="tbg-join-team-btn tbg-join-team-btn--${team.toLowerCase()}"
-                        data-switch-team="${team}"
-                        ${isCurrentTeam || isFull ? "disabled" : ""}
-                    >
-                        ${
-                            isCurrentTeam
-                                ? "Joined"
-                                : isFull
-                                  ? "Full"
-                                  : `Join ${team === "RED" ? "Red" : "Blue"}`
-                        }
-                    </button>
-                </header>
-
-                <ul class="tbg-player-list">
-                    ${playerRows}
-                    ${emptySlots}
-                </ul>
-            </article>
-        `;
+            `;
+        }).join("");
     }
 
-    private showLobbyError(message: string): void {
-        this.errorMessage = message;
-        if (!this.rootEl) return;
-        const banner = this.rootEl.querySelector<HTMLElement>("#tbg-lobby-error");
-        const text = this.rootEl.querySelector<HTMLElement>("#tbg-lobby-error-text");
-        if (!banner || !text) return;
-        text.textContent = message;
-        banner.hidden = false;
+    private find(selector: string): HTMLElement | null {
+        return this.rootEl?.querySelector<HTMLElement>(selector) ?? null;
     }
 
-    private bindEvents(
-        screen: HTMLElement,
-        state: RoomSessionState,
-        currentPlayer: RoomPlayer | undefined,
-        isHost: boolean
+    /* ---- What the player can do ---- */
+
+    private bindEvents(root: HTMLElement): void {
+        const on = (selector: string, action: (button: HTMLButtonElement) => void) => {
+            root.querySelectorAll<HTMLButtonElement>(selector).forEach((button) => {
+                button.addEventListener("click", () => {
+                    // Buttons that are off stay in reach of the keyboard, and say so.
+                    if (button.getAttribute("aria-disabled") !== "true") action(button);
+                });
+            });
+        };
+
+        on("#tbg-copy-name-btn", (button) => void this.copyName(button));
+        on("#tbg-leave-match-btn", (button) => void this.leave(button));
+        on("#tbg-lobby-signout", (button) => void this.signOut(button));
+
+        on("[data-switch-team]", (button) => {
+            const team: RoomTeam = button.dataset.switchTeam === "RED" ? "RED" : "BLUE";
+            void this.send(
+                () => this.socketClient.switchTeam(team),
+                "You couldn’t switch teams. Please try again."
+            );
+        });
+        on("#tbg-toggle-ready-btn", () => {
+            const next = !this.me?.isReady;
+            void this.send(
+                () => this.socketClient.setReady(next),
+                "That didn’t reach the server. Please try again."
+            );
+        });
+        on("#tbg-start-match-btn", () => {
+            void this.send(
+                () => this.socketClient.startMatch(),
+                "The match couldn’t start. Please try again."
+            );
+        });
+
+        for (const name of RULE_NAMES) this.bindRule(root, name, on);
+    }
+
+    private bindRule(
+        root: HTMLElement,
+        name: RuleName,
+        on: (selector: string, action: (button: HTMLButtonElement) => void) => void
     ): void {
-        const copyBtn = screen.querySelector<HTMLButtonElement>("#tbg-copy-name-btn");
-        const copyLabel = screen.querySelector<HTMLElement>("#tbg-copy-name-label");
-        const leaveBtn = screen.querySelector<HTMLButtonElement>("#tbg-leave-match-btn");
-        const readyBtn = screen.querySelector<HTMLButtonElement>("#tbg-toggle-ready-btn");
-        const startBtn = screen.querySelector<HTMLButtonElement>("#tbg-start-match-btn");
-        const signOutBtn = screen.querySelector<HTMLButtonElement>("#tbg-lobby-signout");
-        const teamSwitchBtns = screen.querySelectorAll<HTMLButtonElement>("[data-switch-team]");
+        const rule = RULES[name];
+        const input = root.querySelector<HTMLInputElement>(`#tbg-setting-${name}-custom`);
 
-        if (isHost && state.status === "LOBBY") {
-            const durationSelect = screen.querySelector<HTMLSelectElement>(
-                "#tbg-setting-duration-select"
-            );
-            const durationCustom = screen.querySelector<HTMLInputElement>(
-                "#tbg-setting-duration-custom"
-            );
-            const goalsSelect = screen.querySelector<HTMLSelectElement>(
-                "#tbg-setting-goals-select"
-            );
-            const goalsCustom = screen.querySelector<HTMLInputElement>(
-                "#tbg-setting-goals-custom"
-            );
-
-            const pushSettings = async (next: MatchSettings) => {
-                try {
-                    const updated = await this.socketClient.updateRoomSettings(next);
-                    this.state = updated;
-                    this.errorMessage = null;
-                    this.render();
-                } catch (err) {
-                    this.showLobbyError(
-                        err instanceof Error
-                            ? err.message
-                            : "Unable to update match settings."
-                    );
-                }
-            };
-
-            durationSelect?.addEventListener("change", () => {
-                if (durationSelect.value === "custom") {
-                    if (durationCustom) {
-                        durationCustom.hidden = false;
-                        durationCustom.focus();
-                    }
-                    return;
-                }
-                if (durationCustom) {
-                    durationCustom.hidden = true;
-                }
-                const durationSeconds = Number(durationSelect.value);
-                if (Number.isInteger(durationSeconds)) {
-                    void pushSettings({
-                        durationSeconds,
-                        goalLimit: this.state.settings.goalLimit,
-                    });
-                }
-            });
-
-            durationCustom?.addEventListener("change", () => {
-                const mins = Number(durationCustom.value);
-                if (!Number.isInteger(mins)) {
-                    this.showLobbyError("Custom duration must be a whole number of minutes.");
-                    return;
-                }
-                void pushSettings({
-                    durationSeconds: mins * 60,
-                    goalLimit: this.state.settings.goalLimit,
-                });
-            });
-
-            goalsSelect?.addEventListener("change", () => {
-                if (goalsSelect.value === "custom") {
-                    if (goalsCustom) {
-                        goalsCustom.hidden = false;
-                        goalsCustom.focus();
-                    }
-                    return;
-                }
-                if (goalsCustom) {
-                    goalsCustom.hidden = true;
-                }
-                const goalLimit = Number(goalsSelect.value);
-                if (Number.isInteger(goalLimit)) {
-                    void pushSettings({
-                        durationSeconds: this.state.settings.durationSeconds,
-                        goalLimit,
-                    });
-                }
-            });
-
-            goalsCustom?.addEventListener("change", () => {
-                const goalLimit = Number(goalsCustom.value);
-                if (!Number.isInteger(goalLimit)) {
-                    this.showLobbyError("Goal limit must be a whole number.");
-                    return;
-                }
-                void pushSettings({
-                    durationSeconds: this.state.settings.durationSeconds,
-                    goalLimit,
-                });
-            });
-        }
-
-        copyBtn?.addEventListener("click", async () => {
-            try {
-                await navigator.clipboard.writeText(state.name);
-                if (copyLabel) {
-                    copyLabel.textContent = "Copied!";
-                }
-                copyBtn.classList.add("tbg-copy-code-btn--copied");
-
-                if (this.copyFeedbackTimeout !== null) {
-                    window.clearTimeout(this.copyFeedbackTimeout);
-                }
-                this.copyFeedbackTimeout = window.setTimeout(() => {
-                    if (copyLabel) {
-                        copyLabel.textContent = "Copy Name";
-                    }
-                    copyBtn.classList.remove("tbg-copy-code-btn--copied");
-                }, 1800);
-            } catch {
-                if (copyLabel) {
-                    copyLabel.textContent = state.name;
-                }
+        on(`[data-rule="${name}"] [data-value]`, (button) => {
+            if (button.dataset.value === "other") {
+                this.other.add(name);
+                this.update();
+                input?.focus({ preventScroll: true });
+                input?.select();
+                return;
             }
+            this.other.delete(name);
+            void this.sendRule(name, Number(button.dataset.value));
         });
 
-        teamSwitchBtns.forEach((btn) => {
-            btn.addEventListener("click", async () => {
-                const targetTeam = btn.getAttribute("data-switch-team") as RoomTeam | null;
-                if (!targetTeam) return;
-                btn.disabled = true;
-                try {
-                    const updated = await this.socketClient.switchTeam(targetTeam);
-                    this.state = updated;
-                    this.errorMessage = null;
-                    this.render();
-                } catch (err) {
-                    this.showLobbyError(
-                        err instanceof Error ? err.message : "Unable to switch teams."
-                    );
-                    btn.disabled = false;
-                }
-            });
-        });
-
-        readyBtn?.addEventListener("click", async () => {
-            const nextReady = !(currentPlayer?.isReady ?? false);
-            readyBtn.disabled = true;
-            try {
-                const updated = await this.socketClient.setReady(nextReady);
-                this.state = updated;
-                this.errorMessage = null;
-                this.render();
-            } catch (err) {
-                this.showLobbyError(
-                    err instanceof Error ? err.message : "Unable to update ready status."
-                );
-                readyBtn.disabled = false;
-            }
-        });
-
-        startBtn?.addEventListener("click", async () => {
-            startBtn.disabled = true;
-            try {
-                await this.socketClient.startMatch();
-            } catch (err) {
-                this.showLobbyError(
-                    err instanceof Error ? err.message : "Unable to start match."
-                );
-                startBtn.disabled = false;
-            }
-        });
-
-        leaveBtn?.addEventListener("click", async () => {
-            if (this.isLeaving) return;
-            this.isLeaving = true;
-            leaveBtn.disabled = true;
-            leaveBtn.textContent = "Leaving...";
-
-            try {
-                await this.socketClient.leaveRoom();
-                this.onLeaveMatch();
-            } catch (err) {
-                this.isLeaving = false;
-                leaveBtn.disabled = false;
-                leaveBtn.textContent = "Leave Match";
-                this.showLobbyError(
-                    err instanceof Error
-                        ? err.message
-                        : "Unable to leave match. Please try again."
-                );
-            }
-        });
-
-        signOutBtn?.addEventListener("click", async () => {
-            if (this.isLeaving) return;
-            this.isLeaving = true;
-            signOutBtn.disabled = true;
-            signOutBtn.textContent = "Signing out...";
-            try {
-                await this.socketClient.leaveRoom(3_000).catch(() => {});
-                this.socketClient.disconnect();
-                await auth.signOut();
-            } finally {
-                this.onSignOut();
-            }
+        input?.addEventListener("change", () => {
+            const typed = Math.round(Number(input.value));
+            const current = rule.read(this.state.settings);
+            const value =
+                input.value === "" || !Number.isFinite(typed)
+                    ? current
+                    : Math.max(rule.min, Math.min(rule.max, typed));
+            input.value = String(value);
+            // Keep Other open, even when its value is one of the usual ones.
+            this.other.add(name);
+            if (value !== current) void this.sendRule(name, value);
         });
     }
+
+    private sendRule(name: RuleName, value: number): Promise<void> {
+        const rule = RULES[name];
+        const before = rule.read(this.state.settings);
+        const change = (to: number) => {
+            this.state = { ...this.state, settings: rule.write(this.state.settings, to) };
+            this.update();
+        };
+        // Shown at once, so that changing the other rule before the answer comes keeps this one.
+        change(value);
+        return this.send(
+            async () => {
+                try {
+                    return await this.socketClient.updateRoomSettings(this.state.settings);
+                } catch (err) {
+                    change(before);
+                    throw err;
+                }
+            },
+            `The ${rule.label.toLowerCase()} couldn’t be changed. Please try again.`,
+            true
+        );
+    }
+
+    /** Sends something to the server and shows the answer. Presses while one is on its way are ignored. */
+    private async send(
+        action: () => Promise<RoomSessionState | void>,
+        failed: string,
+        overlap = false
+    ): Promise<void> {
+        if (this.isLeaving || (this.waiting && !overlap)) return;
+        if (!overlap) this.waiting = true;
+        this.setError(null);
+        try {
+            const room = await action();
+            if (room) {
+                this.state = room;
+                this.offline = null;
+            }
+        } catch (err) {
+            this.setError(describeRoomError(err, LOBBY_ERRORS, failed));
+        } finally {
+            if (!overlap) this.waiting = false;
+        }
+        this.update();
+    }
+
+    private setError(message: string | null): void {
+        if (this.errorTimeout !== null) window.clearTimeout(this.errorTimeout);
+        this.errorTimeout = null;
+        this.error = message;
+        if (message === null || !this.rootEl) return;
+        this.errorTimeout = window.setTimeout(() => {
+            this.setError(null);
+            this.update();
+        }, ERROR_MS);
+    }
+
+    private async copyName(button: HTMLButtonElement): Promise<void> {
+        let words = "Copied";
+        try {
+            await navigator.clipboard.writeText(this.state.name);
+        } catch {
+            words = "Copy failed";
+        }
+        if (!this.rootEl) return;
+        button.textContent = words;
+        if (this.copyTimeout !== null) window.clearTimeout(this.copyTimeout);
+        this.copyTimeout = window.setTimeout(() => {
+            button.textContent = "Copy room name";
+        }, 1800);
+    }
+
+    private async leave(button: HTMLButtonElement): Promise<void> {
+        if (this.isLeaving) return;
+        this.isLeaving = true;
+        this.setError(null);
+        button.textContent = "Leaving...";
+        try {
+            await this.socketClient.leaveRoom();
+            this.onLeaveMatch();
+        } catch (err) {
+            this.isLeaving = false;
+            button.textContent = "Leave room";
+            this.setError(
+                describeRoomError(err, LOBBY_ERRORS, "You couldn’t leave the room. Please try again.")
+            );
+            this.update();
+        }
+    }
+
+    private async signOut(button: HTMLButtonElement): Promise<void> {
+        if (this.isLeaving) return;
+        this.isLeaving = true;
+        button.textContent = "Signing out...";
+        try {
+            await this.socketClient.leaveRoom(3_000).catch(() => {});
+            this.socketClient.disconnect();
+            await auth.signOut();
+        } finally {
+            this.onSignOut();
+        }
+    }
+}
+
+/** Off, but still in reach of the keyboard, so an update can't drop the focus. */
+function setOff(button: HTMLElement, off: boolean): void {
+    if (off) button.setAttribute("aria-disabled", "true");
+    else button.removeAttribute("aria-disabled");
+}
+
+/** "riya", "riya and zoya", or "3 players". Two long names count as too many, to stay on one line. */
+function listNames(names: string[]): string {
+    const all = names.join(" and ");
+    return names.length > 2 || (names.length === 2 && all.length > 36) ? `${names.length} players` : all;
 }

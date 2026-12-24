@@ -10,13 +10,19 @@ import {
     getMyProfile,
     ProfileApiError,
 } from "../api/profile";
+import { background } from "../scene/background";
 import {
     buildAuthenticatedUser,
+    describeError,
     MAX_DISPLAY_NAME_LENGTH,
+    USERNAME_TAKEN,
     validateProfileInput,
     type AuthenticatedUser,
     type ProfileSetupContext,
 } from "./ProfileSetupUI";
+import { beside, frame, pageField } from "../ui/page";
+import { bindPasswordToggles, FieldLock } from "../ui/form";
+import { escapeHtml } from "../ui/list";
 
 export type { AuthenticatedUser, ProfileSetupContext };
 
@@ -43,14 +49,8 @@ export interface AuthUICallbacks {
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MIN_PASSWORD_LENGTH = 8;
 
-function escapeHtml(value: string): string {
-    return value
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;")
-        .replace(/'/g, "&#39;");
-}
+const EMAIL_NOT_SENT = "The email couldn’t be sent. Please try again.";
+const PASSWORDS_DIFFER = "The passwords don’t match.";
 
 function isUnverifiedEmailError(error: {
     code?: string | null;
@@ -64,27 +64,20 @@ function isUnverifiedEmailError(error: {
     return msg.includes("not verified") || msg.includes("verify your email");
 }
 
-function formatResetError(code: string | null | undefined): string {
-    if (!code) {
-        return "This password reset link is invalid or has expired. Please request a new one.";
-    }
-    const normalized = code.toUpperCase();
-    if (normalized === "TOKEN_EXPIRED" || normalized === "EXPIRED") {
-        return "This password reset link has expired. Please request a new reset link.";
-    }
-    return "This password reset link is invalid or has already been used. Please request a new one.";
-}
-
 export class AuthUI {
     private container: HTMLElement;
     private rootEl: HTMLElement | null = null;
     private mode: AuthMode = "signin";
     private isLoading = false;
+    private readonly fields = new FieldLock();
     private callbacks: AuthUICallbacks;
     private pendingEmail = "";
     private resetToken: string | null = null;
     private resetTokenError: string | null = null;
-    private showSignInResendButton = false;
+    /** Forgot password shows that the link was sent, in place of the form. */
+    private resetSent = false;
+    /** Check your email was reached by creating an account. The server doesn't say when the email already has one. */
+    private signedUp = false;
 
     constructor(container: HTMLElement, callbacks: AuthUICallbacks) {
         this.container = container;
@@ -104,9 +97,10 @@ export class AuthUI {
         this.pendingEmail = options.email?.trim() ?? "";
         this.resetToken = options.resetToken?.trim() || null;
         this.resetTokenError = options.resetError?.trim() || null;
-        this.showSignInResendButton = false;
+        this.resetSent = false;
 
         this.render();
+        document.addEventListener("keydown", this.onKeyDown);
 
         if (options.initialError) {
             this.showError(options.initialError);
@@ -117,16 +111,24 @@ export class AuthUI {
     }
 
     public destroy(): void {
+        document.removeEventListener("keydown", this.onKeyDown);
         if (this.rootEl) {
             this.rootEl.remove();
             this.rootEl = null;
         }
     }
 
+    /** Escape goes back to sign in. */
+    private readonly onKeyDown = (event: KeyboardEvent): void => {
+        if (event.key !== "Escape" || event.isComposing || this.mode === "signin") return;
+        this.switchMode("signin");
+    };
+
     private switchMode(
         nextMode: AuthMode,
         options?: {
             email?: string;
+            signedUp?: boolean;
             success?: string;
             error?: string;
         }
@@ -140,7 +142,8 @@ export class AuthUI {
             this.resetToken = null;
             this.resetTokenError = null;
         }
-        this.showSignInResendButton = false;
+        this.resetSent = false;
+        this.signedUp = options?.signedUp ?? false;
         this.render();
         if (options?.error) {
             this.showError(options.error);
@@ -148,6 +151,19 @@ export class AuthUI {
         if (options?.success) {
             this.showSuccess(options.success);
         }
+        this.focusFirst();
+    }
+
+    /** Shows the same page again after what it has to say has changed. */
+    private refresh(): void {
+        this.render();
+        this.focusFirst();
+    }
+
+    private focusFirst(): void {
+        this.rootEl
+            ?.querySelector<HTMLElement>("input:not([type=hidden]), button")
+            ?.focus({ preventScroll: true });
     }
 
     private render(): void {
@@ -155,504 +171,231 @@ export class AuthUI {
             this.rootEl.remove();
         }
 
-        const screen = document.createElement("div");
-        screen.className = "tbg-auth-screen";
-
-        let cardMarkup: string;
-        switch (this.mode) {
-            case "signup":
-                cardMarkup = this.getSignUpMarkup();
-                break;
-            case "verify-email":
-                cardMarkup = this.getVerifyEmailMarkup();
-                break;
-            case "forgot-password":
-                cardMarkup = this.getForgotPasswordMarkup();
-                break;
-            case "reset-password":
-                cardMarkup = this.getResetPasswordMarkup();
-                break;
-            case "signin":
-            default:
-                cardMarkup = this.getSignInMarkup();
-                break;
-        }
-
-        screen.innerHTML = `
-            <div class="tbg-pitch-backdrop" aria-hidden="true">
-                <div class="tbg-pitch-glow-orb"></div>
-                <svg class="tbg-pitch-svg" viewBox="0 0 1200 720" xmlns="http://www.w3.org/2000/svg">
-                    <!-- Outer touchlines & goal lines -->
-                    <rect x="60" y="40" width="1080" height="640" rx="6" />
-                    <!-- Halfway line -->
-                    <line x1="600" y1="40" x2="600" y2="680" />
-                    <!-- Center circle & kickoff spot -->
-                    <circle cx="600" cy="360" r="92" />
-                    <circle cx="600" cy="360" r="4" fill="rgba(34, 197, 94, 0.25)" />
-                    <!-- Left penalty area & goal box -->
-                    <rect x="60" y="180" width="170" height="360" />
-                    <rect x="60" y="265" width="64" height="190" />
-                    <path d="M 230 290 A 85 85 0 0 1 230 430" />
-                    <!-- Right penalty area & goal box -->
-                    <rect x="970" y="180" width="170" height="360" />
-                    <rect x="1076" y="265" width="64" height="190" />
-                    <path d="M 970 290 A 85 85 0 0 0 970 430" />
-                    <!-- Corner arcs -->
-                    <path d="M 60 62 A 22 22 0 0 0 82 40" />
-                    <path d="M 1118 40 A 22 22 0 0 0 1140 62" />
-                    <path d="M 60 658 A 22 22 0 0 1 82 680" />
-                    <path d="M 1118 680 A 22 22 0 0 1 1140 658" />
-                </svg>
-            </div>
-
-            <div class="tbg-auth-container">
-                <header class="tbg-brand">
-                    <div class="tbg-brand-badge">
-                        <span class="tbg-brand-ball-dot"></span>
-                        <span class="tbg-brand-pill-text">Multiplayer Pitch Arena</span>
-                    </div>
-                    <h1 class="tbg-logo">TB<span class="tbg-logo-accent">G</span></h1>
-                    <p class="tbg-tagline">The game starts here.</p>
-                </header>
-
-                <section class="tbg-auth-card" aria-live="polite">
-                    ${cardMarkup}
-                </section>
-            </div>
-        `;
+        const screen = document.createElement("main");
+        screen.className = `tbg-page tbg-page--loose tbg-page--${this.mode}`;
+        screen.innerHTML = this.getMarkup();
 
         this.container.appendChild(screen);
         this.rootEl = screen;
 
         this.bindEvents(screen);
+        background.show("loose", screen);
+    }
+
+    private getMarkup(): string {
+        switch (this.mode) {
+            case "signup":
+                return this.getSignUpMarkup();
+            case "verify-email":
+                return this.getVerifyEmailMarkup();
+            case "forgot-password":
+                return this.getForgotPasswordMarkup();
+            case "reset-password":
+                return this.getResetPasswordMarkup();
+            case "signin":
+                return this.getSignInMarkup();
+        }
     }
 
     private getBannersMarkup(): string {
         return `
-            <div class="tbg-error-banner" id="tbg-error-banner" role="alert" hidden>
-                <svg class="tbg-error-icon" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-                    <path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-8-5a.75.75 0 01.75.75v4.5a.75.75 0 01-1.5 0v-4.5A.75.75 0 0110 5zm0 10a1 1 0 100-2 1 1 0 000 2z" clip-rule="evenodd" />
-                </svg>
-                <span id="tbg-error-text"></span>
-            </div>
-            <div class="tbg-success-banner" id="tbg-success-banner" role="status" hidden>
-                <svg class="tbg-success-icon" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-                    <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.857-9.809a.75.75 0 00-1.214-.882l-3.483 4.79-1.88-1.88a.75.75 0 10-1.06 1.061l2.5 2.5a.75.75 0 001.137-.089l4-5.5z" clip-rule="evenodd" />
-                </svg>
-                <span id="tbg-success-text"></span>
-            </div>
+            <p id="tbg-error-banner" role="alert" hidden><span id="tbg-error-text"></span></p>
+            <p id="tbg-success-banner" role="status" hidden><span id="tbg-success-text"></span></p>
         `;
     }
 
     private getSignInMarkup(): string {
-        const prefillEmail = escapeHtml(this.pendingEmail);
-        return `
-            <div class="tbg-card-header">
-                <h2 class="tbg-card-title">Welcome back</h2>
-                <p class="tbg-card-subtitle">Sign in to step onto the pitch.</p>
-            </div>
-
-            <form class="tbg-form" id="tbg-auth-form" novalidate>
+        return this.getFormMarkup(
+            beside(
+                "left",
+                `
+                <h1 class="tbg-page-title--big">The Ball Game</h1>
+                ${this.getEmailMarkup("right")}
+                ${pageField({
+                    id: "tbg-password",
+                    name: "password",
+                    label: "Password",
+                    type: "password",
+                    autocomplete: "current-password",
+                    line: "right",
+                })}
                 ${this.getBannersMarkup()}
-
-                <div class="tbg-field">
-                    <label class="tbg-label" for="tbg-email">Email</label>
-                    <div class="tbg-input-wrapper">
-                        <input
-                            class="tbg-input"
-                            id="tbg-email"
-                            name="email"
-                            type="email"
-                            autocomplete="email"
-                            placeholder="player@tbg.gg"
-                            value="${prefillEmail}"
-                            required
-                        />
-                    </div>
+                ${this.getSubmitMarkup()}
+                <div class="tbg-page-links">
+                    <button type="button" class="tbg-page-quiet" id="tbg-signin-resend-btn" hidden>Send the email again</button>
+                    <button type="button" class="tbg-page-quiet" id="tbg-switch-mode">Create an account</button>
+                    <button type="button" class="tbg-page-quiet" id="tbg-forgot-link">Forgot password</button>
                 </div>
-
-                <div class="tbg-field">
-                    <div class="tbg-label-row">
-                        <label class="tbg-label" for="tbg-password">Password</label>
-                        <button type="button" class="tbg-inline-link" id="tbg-forgot-link">
-                            Forgot password?
-                        </button>
-                    </div>
-                    <div class="tbg-input-wrapper">
-                        <input
-                            class="tbg-input tbg-input--with-toggle"
-                            id="tbg-password"
-                            name="password"
-                            type="password"
-                            autocomplete="current-password"
-                            placeholder="Enter your password"
-                            required
-                        />
-                        <button
-                            type="button"
-                            class="tbg-password-toggle"
-                            data-toggle-password="tbg-password"
-                            aria-label="Show password"
-                        >
-                            Show
-                        </button>
-                    </div>
-                </div>
-
-                <button type="submit" class="tbg-submit-btn" id="tbg-submit-btn">
-                    <span id="tbg-submit-label">Sign In</span>
-                </button>
-
-                <button
-                    type="button"
-                    class="tbg-secondary-btn"
-                    id="tbg-signin-resend-btn"
-                    ${this.showSignInResendButton ? "" : "hidden"}
-                >
-                    Resend Verification Email
-                </button>
-            </form>
-
-            <footer class="tbg-auth-footer">
-                New to the club?
-                <button type="button" class="tbg-switch-link" id="tbg-switch-mode">
-                    Create an account
-                </button>
-            </footer>
-        `;
+                `
+            )
+        );
     }
 
     private getSignUpMarkup(): string {
-        return `
-            <div class="tbg-card-header">
-                <h2 class="tbg-card-title">Create your player profile</h2>
-                <p class="tbg-card-subtitle">Register your club credentials to join live matches.</p>
-            </div>
-
-            <form class="tbg-form" id="tbg-auth-form" novalidate>
-                ${this.getBannersMarkup()}
-
-                <div class="tbg-form-row">
-                    <div class="tbg-field">
-                        <label class="tbg-label" for="tbg-display-name">Display Name</label>
-                        <div class="tbg-input-wrapper">
-                            <input
-                                class="tbg-input"
-                                id="tbg-display-name"
-                                name="displayName"
-                                type="text"
-                                autocomplete="name"
-                                maxlength="${MAX_DISPLAY_NAME_LENGTH}"
-                                placeholder="Alex Hunter"
-                                required
-                            />
-                        </div>
+        return this.getFormMarkup(
+            frame({
+                top: "<h1>Create an account</h1>",
+                left: [
+                    pageField({
+                        id: "tbg-display-name",
+                        name: "displayName",
+                        label: "Display name",
+                        type: "text",
+                        autocomplete: "name",
+                        maxLength: MAX_DISPLAY_NAME_LENGTH,
+                        line: "left",
+                    }),
+                    pageField({
+                        id: "tbg-username",
+                        name: "username",
+                        label: "Username",
+                        type: "text",
+                        autocomplete: "off",
+                        maxLength: 24,
+                        line: "left",
+                    }),
+                    this.getEmailMarkup("left"),
+                ].join(""),
+                right:
+                    this.getNewPasswordMarkup("Password", "right") +
+                    this.getConfirmPasswordMarkup(),
+                low: `
+                    ${this.getBannersMarkup()}
+                    ${this.getSubmitMarkup()}
+                    <div class="tbg-page-links">
+                        <button type="button" class="tbg-page-quiet" id="tbg-switch-mode">I already have one</button>
                     </div>
-
-                    <div class="tbg-field">
-                        <label class="tbg-label" for="tbg-username">Username</label>
-                        <div class="tbg-input-wrapper">
-                            <input
-                                class="tbg-input"
-                                id="tbg-username"
-                                name="username"
-                                type="text"
-                                autocomplete="username"
-                                maxlength="24"
-                                placeholder="alex_10"
-                                required
-                            />
-                        </div>
-                    </div>
-                </div>
-
-                <div class="tbg-field">
-                    <label class="tbg-label" for="tbg-email">Email</label>
-                    <div class="tbg-input-wrapper">
-                        <input
-                            class="tbg-input"
-                            id="tbg-email"
-                            name="email"
-                            type="email"
-                            autocomplete="email"
-                            placeholder="player@tbg.gg"
-                            required
-                        />
-                    </div>
-                </div>
-
-                <div class="tbg-field">
-                    <label class="tbg-label" for="tbg-password">Password</label>
-                    <div class="tbg-input-wrapper">
-                        <input
-                            class="tbg-input tbg-input--with-toggle"
-                            id="tbg-password"
-                            name="password"
-                            type="password"
-                            autocomplete="new-password"
-                            placeholder="At least 8 characters"
-                            required
-                        />
-                        <button
-                            type="button"
-                            class="tbg-password-toggle"
-                            data-toggle-password="tbg-password"
-                            aria-label="Show password"
-                        >
-                            Show
-                        </button>
-                    </div>
-                </div>
-
-                <div class="tbg-field">
-                    <label class="tbg-label" for="tbg-confirm-password">Confirm Password</label>
-                    <div class="tbg-input-wrapper">
-                        <input
-                            class="tbg-input tbg-input--with-toggle"
-                            id="tbg-confirm-password"
-                            name="confirmPassword"
-                            type="password"
-                            autocomplete="new-password"
-                            placeholder="Repeat your password"
-                            required
-                        />
-                        <button
-                            type="button"
-                            class="tbg-password-toggle"
-                            data-toggle-password="tbg-confirm-password"
-                            aria-label="Show confirm password"
-                        >
-                            Show
-                        </button>
-                    </div>
-                </div>
-
-                <button type="submit" class="tbg-submit-btn" id="tbg-submit-btn">
-                    <span id="tbg-submit-label">Create Account</span>
-                </button>
-            </form>
-
-            <footer class="tbg-auth-footer">
-                Already have an account?
-                <button type="button" class="tbg-switch-link" id="tbg-switch-mode">
-                    Sign In
-                </button>
-            </footer>
-        `;
+                `,
+            })
+        );
     }
 
     private getVerifyEmailMarkup(): string {
-        const hasEmail = this.pendingEmail.length > 0;
-        const safeEmail = escapeHtml(this.pendingEmail);
-
-        return `
-            <div class="tbg-card-header">
-                <h2 class="tbg-card-title">Verify your email</h2>
-                <p class="tbg-card-subtitle">
-                    ${
-                        hasEmail
-                            ? "We sent a verification link to your inbox."
-                            : "Enter your email address to receive a new verification link."
-                    }
-                </p>
-            </div>
-
-            <form class="tbg-form" id="tbg-auth-form" novalidate>
-                ${this.getBannersMarkup()}
-
-                ${
-                    hasEmail
-                        ? `
-                    <div class="tbg-verify-box">
-                        <p class="tbg-verify-text">
-                            Please check <strong class="tbg-verify-email-chip">${safeEmail}</strong> and click the verification link to activate your TBG account.
-                        </p>
-                        <p class="tbg-verify-hint">
-                            The link expires in 24 hours. Don't forget to check your spam or junk folder.
-                        </p>
-                    </div>
-                    <input type="hidden" name="email" value="${safeEmail}" />
-                `
-                        : `
-                    <div class="tbg-field">
-                        <label class="tbg-label" for="tbg-email">Email</label>
-                        <div class="tbg-input-wrapper">
-                            <input
-                                class="tbg-input"
-                                id="tbg-email"
-                                name="email"
-                                type="email"
-                                autocomplete="email"
-                                placeholder="player@tbg.gg"
-                                required
-                            />
-                        </div>
-                    </div>
-                `
-                }
-
-                <button type="submit" class="tbg-submit-btn" id="tbg-submit-btn">
-                    <span id="tbg-submit-label">Resend Verification Email</span>
-                </button>
-            </form>
-
-            <footer class="tbg-auth-footer">
-                Already verified?
-                <button type="button" class="tbg-switch-link" id="tbg-back-signin">
-                    Back to Sign In
-                </button>
-            </footer>
-        `;
+        const email = escapeHtml(this.pendingEmail);
+        // Without an address, the player came from a link that failed.
+        const words = email
+            ? `
+                <h1>Check your email</h1>
+                <p class="tbg-page-note">We sent a link to ${email}. Open it to finish creating your account.</p>
+                <p class="tbg-page-note">It works for 24 hours. If you can’t see it, look in your spam folder.${this.signedUp ? " If you’ve signed up with this email before, sign in instead." : ""}</p>
+                <input type="hidden" name="email" value="${email}" />
+            `
+            : `
+                <h1>That link didn’t work</h1>
+                <p class="tbg-page-note">It may be old or already used. Enter your email and we’ll send a new one.</p>
+                ${this.getEmailMarkup()}
+            `;
+        return this.getFormMarkup(
+            beside(
+                "above",
+                words + this.getBannersMarkup() + this.getSubmitMarkup() + this.getBackMarkup()
+            )
+        );
     }
 
     private getForgotPasswordMarkup(): string {
-        const prefillEmail = escapeHtml(this.pendingEmail);
-
-        return `
-            <div class="tbg-card-header">
-                <h2 class="tbg-card-title">Reset your password</h2>
-                <p class="tbg-card-subtitle">Enter your account email and we'll send you a password reset link.</p>
-            </div>
-
-            <form class="tbg-form" id="tbg-auth-form" novalidate>
-                ${this.getBannersMarkup()}
-
-                <div class="tbg-field">
-                    <label class="tbg-label" for="tbg-email">Email</label>
-                    <div class="tbg-input-wrapper">
-                        <input
-                            class="tbg-input"
-                            id="tbg-email"
-                            name="email"
-                            type="email"
-                            autocomplete="email"
-                            placeholder="player@tbg.gg"
-                            value="${prefillEmail}"
-                            required
-                        />
-                    </div>
+        if (this.resetSent) {
+            return beside(
+                "right",
+                `
+                <h1>Check your email</h1>
+                <p class="tbg-page-note">If ${escapeHtml(this.pendingEmail)} has an account, a link to set a new password is on its way. It works for 1 hour.</p>
+                <button type="button" class="tbg-page-main" id="tbg-back-signin">Back to sign in</button>
+                <div class="tbg-page-links">
+                    <button type="button" class="tbg-page-quiet" id="tbg-request-new-reset">Use a different email</button>
                 </div>
-
-                <button type="submit" class="tbg-submit-btn" id="tbg-submit-btn">
-                    <span id="tbg-submit-label">Send Reset Link</span>
-                </button>
-            </form>
-
-            <footer class="tbg-auth-footer">
-                Remembered your password?
-                <button type="button" class="tbg-switch-link" id="tbg-back-signin">
-                    Back to Sign In
-                </button>
-            </footer>
-        `;
+                `
+            );
+        }
+        return this.getFormMarkup(
+            beside(
+                "right",
+                `
+                <h1>Forgot password</h1>
+                <p class="tbg-page-note">Enter your email and we’ll send you a link to set a new one.</p>
+                ${this.getEmailMarkup("left")}
+                ${this.getBannersMarkup()}
+                ${this.getSubmitMarkup()}
+                ${this.getBackMarkup()}
+                `
+            )
+        );
     }
 
     private getResetPasswordMarkup(): string {
-        const hasValidToken = Boolean(this.resetToken) && !this.resetTokenError;
-
-        if (!hasValidToken) {
-            const message = escapeHtml(formatResetError(this.resetTokenError));
-            return `
-                <div class="tbg-card-header">
-                    <h2 class="tbg-card-title">Reset link unavailable</h2>
-                    <p class="tbg-card-subtitle">Your password reset link could not be verified.</p>
-                </div>
-
-                <div class="tbg-form">
-                    <div class="tbg-error-banner" id="tbg-error-banner" role="alert">
-                        <svg class="tbg-error-icon" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-                            <path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-8-5a.75.75 0 01.75.75v4.5a.75.75 0 01-1.5 0v-4.5A.75.75 0 0110 5zm0 10a1 1 0 100-2 1 1 0 000 2z" clip-rule="evenodd" />
-                        </svg>
-                        <span id="tbg-error-text">${message}</span>
-                    </div>
-
-                    <button type="button" class="tbg-submit-btn" id="tbg-request-new-reset">
-                        Request a New Reset Link
-                    </button>
-                </div>
-
-                <footer class="tbg-auth-footer">
-                    <button type="button" class="tbg-switch-link" id="tbg-back-signin">
-                        Back to Sign In
-                    </button>
-                </footer>
-            `;
+        if (!this.resetToken || this.resetTokenError) {
+            return beside(
+                "right",
+                `
+                <h1>This link has expired</h1>
+                <p class="tbg-page-note">Links to set a new password work once, for 1 hour.</p>
+                <button type="button" class="tbg-page-main" id="tbg-request-new-reset">Send a new link</button>
+                ${this.getBackMarkup()}
+                `
+            );
         }
+        return this.getFormMarkup(
+            frame({
+                top: "<h1>Set a new password</h1>",
+                left: this.getNewPasswordMarkup("New password", "left"),
+                right: this.getConfirmPasswordMarkup(),
+                low: this.getBannersMarkup() + this.getSubmitMarkup() + this.getBackMarkup(),
+            })
+        );
+    }
 
+    private getFormMarkup(content: string): string {
+        return `<form class="tbg-page-form" id="tbg-auth-form" novalidate>${content}</form>`;
+    }
+
+    private getEmailMarkup(line?: "left" | "right"): string {
+        return pageField({
+            id: "tbg-email",
+            name: "email",
+            label: "Email",
+            type: "email",
+            // The email is what players sign in with, so password managers should save it as the username.
+            autocomplete: "username",
+            value: escapeHtml(this.pendingEmail),
+            line,
+        });
+    }
+
+    private getNewPasswordMarkup(label: string, line: "left" | "right"): string {
+        return pageField({
+            id: "tbg-password",
+            name: "password",
+            label,
+            type: "password",
+            autocomplete: "new-password",
+            line,
+        });
+    }
+
+    private getConfirmPasswordMarkup(): string {
+        return pageField({
+            id: "tbg-confirm-password",
+            name: "confirmPassword",
+            label: "Confirm password",
+            type: "password",
+            autocomplete: "new-password",
+            line: "right",
+        });
+    }
+
+    private getSubmitMarkup(): string {
         return `
-            <div class="tbg-card-header">
-                <h2 class="tbg-card-title">Set a new password</h2>
-                <p class="tbg-card-subtitle">Choose a strong new password for your TBG account.</p>
+            <button type="submit" class="tbg-page-main" id="tbg-submit-btn">
+                <span id="tbg-submit-label">${this.getSubmitLabels().defaultLabel}</span>
+            </button>
+        `;
+    }
+
+    private getBackMarkup(): string {
+        return `
+            <div class="tbg-page-links">
+                <button type="button" class="tbg-page-quiet" id="tbg-back-signin">Back to sign in</button>
             </div>
-
-            <form class="tbg-form" id="tbg-auth-form" novalidate>
-                ${this.getBannersMarkup()}
-
-                <div class="tbg-field">
-                    <label class="tbg-label" for="tbg-password">New Password</label>
-                    <div class="tbg-input-wrapper">
-                        <input
-                            class="tbg-input tbg-input--with-toggle"
-                            id="tbg-password"
-                            name="password"
-                            type="password"
-                            autocomplete="new-password"
-                            placeholder="At least 8 characters"
-                            required
-                        />
-                        <button
-                            type="button"
-                            class="tbg-password-toggle"
-                            data-toggle-password="tbg-password"
-                            aria-label="Show password"
-                        >
-                            Show
-                        </button>
-                    </div>
-                </div>
-
-                <div class="tbg-field">
-                    <label class="tbg-label" for="tbg-confirm-password">Confirm New Password</label>
-                    <div class="tbg-input-wrapper">
-                        <input
-                            class="tbg-input tbg-input--with-toggle"
-                            id="tbg-confirm-password"
-                            name="confirmPassword"
-                            type="password"
-                            autocomplete="new-password"
-                            placeholder="Repeat your new password"
-                            required
-                        />
-                        <button
-                            type="button"
-                            class="tbg-password-toggle"
-                            data-toggle-password="tbg-confirm-password"
-                            aria-label="Show confirm password"
-                        >
-                            Show
-                        </button>
-                    </div>
-                </div>
-
-                <button type="submit" class="tbg-submit-btn" id="tbg-submit-btn">
-                    <span id="tbg-submit-label">Update Password</span>
-                </button>
-
-                <button
-                    type="button"
-                    class="tbg-secondary-btn"
-                    id="tbg-request-new-reset"
-                    hidden
-                >
-                    Request a New Reset Link
-                </button>
-            </form>
-
-            <footer class="tbg-auth-footer">
-                <button type="button" class="tbg-switch-link" id="tbg-back-signin">
-                    Back to Sign In
-                </button>
-            </footer>
         `;
     }
 
@@ -663,21 +406,8 @@ export class AuthUI {
         const backSignInBtn = screen.querySelector<HTMLButtonElement>("#tbg-back-signin");
         const signInResendBtn = screen.querySelector<HTMLButtonElement>("#tbg-signin-resend-btn");
         const requestNewResetBtn = screen.querySelector<HTMLButtonElement>("#tbg-request-new-reset");
-        const toggleButtons = screen.querySelectorAll<HTMLButtonElement>("[data-toggle-password]");
 
-        toggleButtons.forEach((btn) => {
-            btn.addEventListener("click", () => {
-                const targetId = btn.getAttribute("data-toggle-password");
-                if (!targetId) return;
-                const input = screen.querySelector<HTMLInputElement>(`#${targetId}`);
-                if (!input) return;
-
-                const isHidden = input.type === "password";
-                input.type = isHidden ? "text" : "password";
-                btn.textContent = isHidden ? "Hide" : "Show";
-                btn.setAttribute("aria-label", isHidden ? "Hide password" : "Show password");
-            });
-        });
+        bindPasswordToggles(screen);
 
         switchBtn?.addEventListener("click", () => {
             this.switchMode(this.mode === "signin" ? "signup" : "signin");
@@ -725,7 +455,8 @@ export class AuthUI {
         });
     }
 
-    private showError(message: string): void {
+    /** Red, unless it only says what to do next. */
+    private showError(message: string, look: "wrong" | "calm" = "wrong"): void {
         if (!this.rootEl) return;
         this.clearSuccess();
         const banner = this.rootEl.querySelector<HTMLElement>("#tbg-error-banner");
@@ -733,6 +464,7 @@ export class AuthUI {
         if (!banner || !text) return;
 
         text.textContent = message;
+        banner.toggleAttribute("data-calm", look === "calm");
         banner.hidden = false;
     }
 
@@ -771,28 +503,28 @@ export class AuthUI {
         switch (this.mode) {
             case "signup":
                 return {
-                    defaultLabel: "Create Account",
+                    defaultLabel: "Create account",
                     loadingLabel: "Creating account...",
                 };
             case "verify-email":
                 return {
-                    defaultLabel: "Resend Verification Email",
-                    loadingLabel: "Sending email...",
+                    defaultLabel: this.pendingEmail ? "Send it again" : "Send a new link",
+                    loadingLabel: "Sending...",
                 };
             case "forgot-password":
                 return {
-                    defaultLabel: "Send Reset Link",
-                    loadingLabel: "Sending reset link...",
+                    defaultLabel: "Send link",
+                    loadingLabel: "Sending...",
                 };
             case "reset-password":
                 return {
-                    defaultLabel: "Update Password",
-                    loadingLabel: "Updating password...",
+                    defaultLabel: "Save password",
+                    loadingLabel: "Saving...",
                 };
             case "signin":
             default:
                 return {
-                    defaultLabel: "Sign In",
+                    defaultLabel: "Sign in",
                     loadingLabel: "Signing in...",
                 };
         }
@@ -802,33 +534,11 @@ export class AuthUI {
         this.isLoading = loading;
         if (!this.rootEl) return;
 
-        const submitBtn = this.rootEl.querySelector<HTMLButtonElement>("#tbg-submit-btn");
-        const inputs = this.rootEl.querySelectorAll<HTMLInputElement>(".tbg-input");
-        const auxButtons = this.rootEl.querySelectorAll<HTMLButtonElement>(
-            "#tbg-switch-mode, #tbg-forgot-link, #tbg-back-signin, #tbg-signin-resend-btn, #tbg-request-new-reset"
-        );
-
-        inputs.forEach((input) => {
-            input.disabled = loading;
-        });
-
-        auxButtons.forEach((btn) => {
-            btn.disabled = loading;
-        });
-
-        if (submitBtn) {
-            submitBtn.disabled = loading;
-            const { defaultLabel, loadingLabel } = this.getSubmitLabels();
-
-            if (loading) {
-                submitBtn.innerHTML = `
-                    <span class="tbg-btn-spinner" aria-hidden="true"></span>
-                    <span>${loadingLabel}</span>
-                `;
-            } else {
-                submitBtn.innerHTML = `<span id="tbg-submit-label">${defaultLabel}</span>`;
-            }
-        }
+        const label = this.rootEl.querySelector<HTMLElement>("#tbg-submit-label");
+        const { defaultLabel, loadingLabel } = this.getSubmitLabels();
+        if (label) label.textContent = loading ? loadingLabel : defaultLabel;
+        this.fields.set(this.rootEl.querySelector<HTMLElement>("#tbg-auth-form"), loading);
+        background.set({ busy: loading });
     }
 
     private async handleSignIn(form: HTMLFormElement): Promise<void> {
@@ -862,7 +572,6 @@ export class AuthUI {
 
             if (response.error) {
                 if (isUnverifiedEmailError(response.error)) {
-                    this.showSignInResendButton = true;
                     const resendBtn = this.rootEl?.querySelector<HTMLButtonElement>(
                         "#tbg-signin-resend-btn"
                     );
@@ -870,12 +579,14 @@ export class AuthUI {
                         resendBtn.hidden = false;
                     }
                     this.showError(
-                        "Please verify your email address before signing in. Check your inbox or resend the verification email below."
+                        "Verify your email before you sign in. The link is in your inbox.",
+                        "calm"
                     );
                 } else {
                     this.showError(
-                        response.error.message ||
-                            "Invalid email or password. Please try again."
+                        response.error.code === "INVALID_EMAIL_OR_PASSWORD"
+                            ? "Wrong email or password."
+                            : response.error.message || "Could not sign in. Please try again."
                     );
                 }
                 this.setLoadingState(false);
@@ -919,10 +630,7 @@ export class AuthUI {
                         return;
                     }
 
-                    const message =
-                        profileErr instanceof Error
-                            ? profileErr.message
-                            : "Signed in, but failed to load your player profile. Please try again.";
+                    const message = describeError(profileErr);
                     this.showError(message);
                     this.setLoadingState(false);
                     return;
@@ -932,11 +640,7 @@ export class AuthUI {
             this.showError("Unable to complete sign-in. Please try again.");
             this.setLoadingState(false);
         } catch (err) {
-            const message =
-                err instanceof Error
-                    ? err.message
-                    : "A network error occurred while signing in.";
-            this.showError(message);
+            this.showError(describeError(err));
             this.setLoadingState(false);
         }
     }
@@ -958,25 +662,14 @@ export class AuthUI {
                 callbackURL: getEmailVerificationCallbackUrl(),
             });
 
+            this.setLoadingState(false);
             if (response.error) {
-                this.showError(
-                    response.error.message ||
-                        "Could not resend verification email. Please try again."
-                );
-                this.setLoadingState(false);
+                this.showError(EMAIL_NOT_SENT);
                 return;
             }
-
-            this.setLoadingState(false);
-            this.showSuccess(
-                `Verification email sent to ${email}. Please check your inbox.`
-            );
-        } catch (err) {
-            const message =
-                err instanceof Error
-                    ? err.message
-                    : "A network error occurred while sending the verification email.";
-            this.showError(message);
+            this.switchMode("verify-email", { email });
+        } catch {
+            this.showError(EMAIL_NOT_SENT);
             this.setLoadingState(false);
         }
     }
@@ -1017,9 +710,7 @@ export class AuthUI {
         }
 
         if (password !== confirmPassword) {
-            this.showError(
-                "Passwords do not match. Please double-check your confirmation."
-            );
+            this.showError(PASSWORDS_DIFFER);
             return;
         }
 
@@ -1050,7 +741,7 @@ export class AuthUI {
             if (!sessionToken || (createdUser && !createdUser.emailVerified)) {
                 savePendingSignupUsername(email, username);
                 this.setLoadingState(false);
-                this.switchMode("verify-email", { email });
+                this.switchMode("verify-email", { email, signedUp: true });
                 return;
             }
 
@@ -1102,8 +793,7 @@ export class AuthUI {
 
                     const errorMessage =
                         profileErr.status === 409
-                            ? profileErr.message ||
-                              "That username is already taken. Please choose another."
+                            ? USERNAME_TAKEN
                             : profileErr.message ||
                               "Account created, but we could not create your player profile. Please try again.";
 
@@ -1116,10 +806,7 @@ export class AuthUI {
                     return;
                 }
 
-                const message =
-                    profileErr instanceof Error
-                        ? profileErr.message
-                        : "Account created, but a network error occurred while saving your player profile. Please try again.";
+                const message = describeError(profileErr);
 
                 this.callbacks.onProfileSetupRequired({
                     email: sessionEmail,
@@ -1130,11 +817,7 @@ export class AuthUI {
                 return;
             }
         } catch (err) {
-            const message =
-                err instanceof Error
-                    ? err.message
-                    : "A network error occurred while creating your account.";
-            this.showError(message);
+            this.showError(describeError(err));
             this.setLoadingState(false);
         }
     }
@@ -1153,7 +836,6 @@ export class AuthUI {
             return;
         }
 
-        this.pendingEmail = email;
         this.setLoadingState(true);
 
         try {
@@ -1162,25 +844,20 @@ export class AuthUI {
                 callbackURL: getEmailVerificationCallbackUrl(),
             });
 
+            this.setLoadingState(false);
             if (response.error) {
-                this.showError(
-                    response.error.message ||
-                        "Could not resend verification email. Please try again."
-                );
-                this.setLoadingState(false);
+                this.showError(EMAIL_NOT_SENT);
                 return;
             }
-
-            this.setLoadingState(false);
-            this.showSuccess(
-                "Verification email resent! Please check your inbox and spam folder."
-            );
-        } catch (err) {
-            const message =
-                err instanceof Error
-                    ? err.message
-                    : "A network error occurred while resending the verification email.";
-            this.showError(message);
+            if (this.pendingEmail) {
+                this.showSuccess("Sent again.");
+                return;
+            }
+            // The first link failed. Now there is a new one, so say where it went.
+            this.pendingEmail = email;
+            this.refresh();
+        } catch {
+            this.showError(EMAIL_NOT_SENT);
             this.setLoadingState(false);
         }
     }
@@ -1212,25 +889,15 @@ export class AuthUI {
                 redirectTo: getPasswordResetRedirectUrl(),
             });
 
+            this.setLoadingState(false);
             if (response.error) {
-                this.showError(
-                    response.error.message ||
-                        "Unable to send password reset email. Please try again."
-                );
-                this.setLoadingState(false);
+                this.showError(EMAIL_NOT_SENT);
                 return;
             }
-
-            this.setLoadingState(false);
-            this.showSuccess(
-                "If an account exists for that email, a password reset link has been sent. Please check your inbox."
-            );
-        } catch (err) {
-            const message =
-                err instanceof Error
-                    ? err.message
-                    : "A network error occurred while requesting a password reset.";
-            this.showError(message);
+            this.resetSent = true;
+            this.refresh();
+        } catch {
+            this.showError(EMAIL_NOT_SENT);
             this.setLoadingState(false);
         }
     }
@@ -1240,10 +907,8 @@ export class AuthUI {
         this.clearError();
         this.clearSuccess();
 
-        if (!this.resetToken) {
-            this.showError(formatResetError("INVALID_TOKEN"));
-            return;
-        }
+        // Without one the form isn't shown.
+        if (!this.resetToken) return;
 
         const formData = new FormData(form);
         const password = String(formData.get("password") ?? "");
@@ -1262,9 +927,7 @@ export class AuthUI {
         }
 
         if (password !== confirmPassword) {
-            this.showError(
-                "Passwords do not match. Please double-check your confirmation."
-            );
+            this.showError(PASSWORDS_DIFFER);
             return;
         }
 
@@ -1285,20 +948,13 @@ export class AuthUI {
                     errMsg.toLowerCase().includes("expired");
 
                 if (isTokenErr) {
-                    this.showError(formatResetError(response.error.code));
-                    const requestNewBtn =
-                        this.rootEl?.querySelector<HTMLButtonElement>(
-                            "#tbg-request-new-reset"
-                        );
-                    if (requestNewBtn) {
-                        requestNewBtn.hidden = false;
-                    }
-                } else {
-                    this.showError(
-                        errMsg || "Unable to reset password. Please try again."
-                    );
+                    this.resetTokenError = response.error.code || "INVALID_TOKEN";
+                    this.setLoadingState(false);
+                    this.refresh();
+                    return;
                 }
 
+                this.showError(errMsg || "Unable to reset password. Please try again.");
                 this.setLoadingState(false);
                 return;
             }
@@ -1306,14 +962,10 @@ export class AuthUI {
             this.setLoadingState(false);
             this.switchMode("signin", {
                 success:
-                    "Your password has been updated! Sign in with your new password.",
+                    "Your password is updated. Sign in with the new one.",
             });
         } catch (err) {
-            const message =
-                err instanceof Error
-                    ? err.message
-                    : "A network error occurred while updating your password.";
-            this.showError(message);
+            this.showError(describeError(err));
             this.setLoadingState(false);
         }
     }

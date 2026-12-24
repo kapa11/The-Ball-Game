@@ -1,3 +1,6 @@
+import "@fontsource/chakra-petch/400.css";
+import "@fontsource/chakra-petch/500.css";
+import "@fontsource/chakra-petch/700.css";
 import "./style.css";
 import { Application } from "pixi.js";
 import { GameClient } from "./GameClient";
@@ -22,12 +25,18 @@ import {
     type MatchResultsFallback,
 } from "./matches/MatchResultsUI";
 import { SocketClient } from "./network/SocketClient";
-import type { RoomSessionState } from "./rooms/roomTypes";
+import type { HistoryPlace } from "./matches/MatchHistoryPanel";
+import { TEAM_NAMES, type RoomSessionState } from "./rooms/roomTypes";
+import { background } from "./scene/background";
+import { frame } from "./ui/page";
 
 const appContainer = document.getElementById("app") ?? document.body;
 const socketClient = new SocketClient();
 
 let gameStarted = false;
+
+/** Closes the screen that is showing. Replies can arrive late, so every new screen calls this first. */
+let closeScreen = (): void => {};
 
 function escapeHtml(value: string): string {
     return value
@@ -51,7 +60,9 @@ async function startGame(
     matchId: string
 ): Promise<void> {
     if (gameStarted) return;
+    closeScreen();
     gameStarted = true;
+    background.hide();
 
     appContainer.innerHTML = "";
 
@@ -77,7 +88,7 @@ async function startGame(
     scoreboard.innerHTML = `
         <div class="tbg-live-team tbg-live-team--red">
             <span class="tbg-live-team-dot"></span>
-            <span class="tbg-live-team-label">RED</span>
+            <span class="tbg-live-team-label">${TEAM_NAMES.RED.toUpperCase()}</span>
             <strong class="tbg-live-score" id="tbg-live-red-score">0</strong>
         </div>
         <div class="tbg-live-clock-wrap">
@@ -154,6 +165,7 @@ async function startGame(
         gameViewport.remove();
         gameStarted = false;
     };
+    closeScreen = teardownGame;
 
     leaveBtn?.addEventListener("click", async () => {
         if (isLeaving || tornDown) return;
@@ -262,7 +274,7 @@ async function startGame(
         onMatchEnded: (info) => {
             if (tornDown) return;
             teardownGame();
-            showMatchResults(user, info);
+            showMatchResults(user, { ...info, players: room.players });
         },
     });
 
@@ -273,6 +285,7 @@ function showAuthScreen(
     optionsOrError?: string | AuthMountOptions,
     mode: AuthMode = "signin"
 ): void {
+    closeScreen();
     socketClient.disconnect();
     appContainer.innerHTML = "";
 
@@ -287,10 +300,12 @@ function showAuthScreen(
         },
     });
 
+    closeScreen = () => authUI.destroy();
     authUI.mount(mode, optionsOrError);
 }
 
 function showProfileSetup(context: ProfileSetupContext): void {
+    closeScreen();
     socketClient.disconnect();
     appContainer.innerHTML = "";
 
@@ -309,10 +324,13 @@ function showProfileSetup(context: ProfileSetupContext): void {
         },
     });
 
+    closeScreen = () => profileSetupUI.destroy();
     profileSetupUI.mount();
 }
 
-function showDashboard(user: AuthenticatedUser): void {
+/** The main menu, or match history when the player is coming back from a match's details. */
+function showDashboard(user: AuthenticatedUser, history?: HistoryPlace): void {
+    closeScreen();
     appContainer.innerHTML = "";
 
     // Establish the persistent authenticated Socket.IO connection upon entering Dashboard.
@@ -345,10 +363,10 @@ function showDashboard(user: AuthenticatedUser): void {
             dashboardUI.destroy();
             showRoomLobby(user, roomState);
         },
-        onSelectMatch: (matchId) => {
+        onSelectMatch: (place) => {
             cleanupDashboardListeners();
             dashboardUI.destroy();
-            showMatchDetail(user, matchId);
+            showMatchDetail(user, place);
         },
         onSignOut: () => {
             cleanupDashboardListeners();
@@ -358,8 +376,14 @@ function showDashboard(user: AuthenticatedUser): void {
         },
     });
 
+    closeScreen = () => {
+        cleanupDashboardListeners();
+        dashboardUI.destroy();
+    };
+
     // Restore lobby or active match automatically if reconnecting within the grace window.
     unsubRestoredRoom = socketClient.onRoomState((roomState) => {
+        if (dashboardUI.signingOut) return;
         if (roomState.status === "IN_MATCH" && roomState.matchId) {
             cleanupDashboardListeners();
             dashboardUI.destroy();
@@ -373,18 +397,20 @@ function showDashboard(user: AuthenticatedUser): void {
     });
 
     unsubRestoredMatch = socketClient.onMatchStarting(({ room, matchId }) => {
+        if (dashboardUI.signingOut) return;
         cleanupDashboardListeners();
         dashboardUI.destroy();
         void startGame(user, room, matchId);
     });
 
-    dashboardUI.mount();
+    dashboardUI.mount(history);
 }
 
 function showRoomLobby(
     user: AuthenticatedUser,
     initialRoomState: RoomSessionState
 ): void {
+    closeScreen();
     appContainer.innerHTML = "";
 
     const lobbyUI = new RoomLobbyUI(
@@ -408,6 +434,7 @@ function showRoomLobby(
         }
     );
 
+    closeScreen = () => lobbyUI.destroy();
     lobbyUI.mount();
 }
 
@@ -415,10 +442,14 @@ function showMatchResults(
     user: AuthenticatedUser,
     info: MatchResultsFallback
 ): void {
+    closeScreen();
     appContainer.innerHTML = "";
 
+    let isLeaving = false;
     const resultsUI = new MatchResultsUI(appContainer, user, info, {
         onReturnToDashboard: async () => {
+            if (isLeaving) return;
+            isLeaving = true;
             // If the player is still in the post-match room lobby, leave cleanly so they land on Dashboard.
             await socketClient.leaveRoom(3_000).catch(() => {});
             resultsUI.destroy();
@@ -432,16 +463,18 @@ function showMatchResults(
         },
     });
 
+    closeScreen = () => resultsUI.destroy();
     resultsUI.mount();
 }
 
-function showMatchDetail(user: AuthenticatedUser, matchId: string): void {
+function showMatchDetail(user: AuthenticatedUser, place: HistoryPlace): void {
+    closeScreen();
     appContainer.innerHTML = "";
 
-    const detailUI = new MatchDetailUI(appContainer, user, matchId, {
+    const detailUI = new MatchDetailUI(appContainer, user, place.matchId, {
         onBack: () => {
             detailUI.destroy();
-            showDashboard(user);
+            showDashboard(user, place);
         },
         onSignOut: () => {
             detailUI.destroy();
@@ -450,17 +483,16 @@ function showMatchDetail(user: AuthenticatedUser, matchId: string): void {
         },
     });
 
+    closeScreen = () => detailUI.destroy();
     detailUI.mount();
 }
 
 function showBootLoader(): HTMLElement {
-    const loader = document.createElement("div");
-    loader.className = "tbg-boot-loader";
-    loader.innerHTML = `
-        <div class="tbg-boot-spinner" aria-hidden="true"></div>
-        <div class="tbg-boot-text">Connecting to TBG...</div>
-    `;
+    const loader = document.createElement("main");
+    loader.className = "tbg-page";
+    loader.innerHTML = frame({ low: `<p class="tbg-page-note" role="status">Connecting...</p>` });
     appContainer.appendChild(loader);
+    background.show("closed", loader);
     return loader;
 }
 
@@ -470,7 +502,17 @@ function clearUrlAuthParams(): void {
     }
 }
 
+/** Has the font ready before the first page, so its words don't change width. A slow one isn't waited for. */
+function loadFont(): Promise<unknown> {
+    const files = [400, 500, 700].map((weight) => document.fonts.load(`${weight} 1em "Chakra Petch"`));
+    return Promise.race([
+        Promise.allSettled(files),
+        new Promise((resolve) => setTimeout(resolve, 1000)),
+    ]);
+}
+
 async function bootstrap(): Promise<void> {
+    await loadFont();
     const pathname = window.location.pathname.replace(/\/+$/, "") || "/";
     const searchParams = new URLSearchParams(window.location.search);
 
@@ -500,11 +542,8 @@ async function bootstrap(): Promise<void> {
     }
 
     if (urlErrorParam) {
-        const errorMessage =
-            urlErrorParam.toUpperCase() === "TOKEN_EXPIRED"
-                ? "Your verification link has expired. Enter your email below to request a new one."
-                : "That verification link is invalid or has already been used. Enter your email below to request a new one.";
-        showAuthScreen({ initialError: errorMessage }, "verify-email");
+        // With no address, this says the link failed and asks for the email to send a new one.
+        showAuthScreen({}, "verify-email");
         return;
     }
 
@@ -562,7 +601,7 @@ async function bootstrap(): Promise<void> {
     if (verifiedParam === "1") {
         showAuthScreen({
             initialSuccess:
-                "Your email has been verified! Sign in to continue.",
+                "Your email is verified. Sign in to play.",
         });
         return;
     }

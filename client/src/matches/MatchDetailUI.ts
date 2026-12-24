@@ -5,38 +5,37 @@ import type {
 import { getMatchDetail, MatchesApiError } from "../api/matches";
 import { auth } from "../auth/auth";
 import type { AuthenticatedUser } from "../auth/AuthUI";
+import { SESSION_EXPIRED } from "../rooms/roomErrors";
+import { TEAM_NAMES } from "../rooms/roomTypes";
+import { background } from "../scene/background";
+import { escapeHtml } from "../ui/list";
+import { beside } from "../ui/page";
 import { computeMatchOutcome } from "./MatchHistoryPanel";
+import { goalPanels, OUTCOME_TITLES } from "./matchSummary";
 
-function escapeHtml(value: string): string {
-    return value
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;")
-        .replace(/'/g, "&#39;");
+type Match = MatchDetailResponse["match"];
+
+/** Someone leaving, and how far through the match that was, from 0 to 1. */
+interface Leaver {
+    name: string;
+    time: Date;
+    at: number;
 }
 
-function getInitials(name: string): string {
-    const parts = name.trim().split(/\s+/).filter(Boolean);
-    if (parts.length === 0) return "TB";
-    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
-}
+const showTime = (date: Date): string =>
+    date.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 
-function formatTimestamp(iso: string | null): string {
-    if (!iso) return "—";
-    const date = new Date(iso);
-    if (Number.isNaN(date.getTime())) return "—";
-    return date.toLocaleString(undefined, {
-        month: "short",
+/** "23 December", with the year when it's another one. */
+function showDay(date: Date): string {
+    const thisYear = date.getFullYear() === new Date().getFullYear();
+    return date.toLocaleDateString("en-GB", {
         day: "numeric",
-        year: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
+        month: "long",
+        ...(thisYear ? {} : { year: "numeric" }),
     });
 }
 
+/** One match from the history: the ball stays where it was, with a panel for every goal. */
 export class MatchDetailUI {
     private readonly container: HTMLElement;
     private readonly user: AuthenticatedUser;
@@ -44,7 +43,11 @@ export class MatchDetailUI {
     private readonly onBack: () => void;
     private readonly onSignOut: () => void;
     private rootEl: HTMLElement | null = null;
+    private leavers: Leaver[] = [];
     private destroyed = false;
+    private isLeaving = false;
+    /** The labels on the timeline depend on how much room there is. */
+    private readonly sizes = new ResizeObserver(() => this.labelLeavers());
 
     constructor(
         container: HTMLElement,
@@ -63,213 +66,200 @@ export class MatchDetailUI {
     }
 
     public mount(): void {
-        this.renderShell(`<div class="tbg-history-state"><span class="tbg-btn-spinner tbg-btn-spinner--green"></span><span>Loading match details...</span></div>`);
-        void this.loadDetail();
+        const screen = document.createElement("main");
+        screen.className = "tbg-page tbg-page--details";
+        screen.innerHTML = `
+            <div class="tbg-page-leave">
+                <button type="button" class="tbg-page-quiet" id="tbg-detail-back-btn">Back</button>
+            </div>
+            <div class="tbg-page-corner">
+                <button type="button" class="tbg-page-quiet" id="tbg-detail-signout">Sign out</button>
+            </div>
+            ${beside("left", "")}
+        `;
+        this.container.appendChild(screen);
+        this.rootEl = screen;
+
+        // On the document, so Escape also works after a click on the wall.
+        document.addEventListener("keydown", this.onKeyDown);
+        const back = screen.querySelector<HTMLButtonElement>("#tbg-detail-back-btn");
+        back?.addEventListener("click", () => this.goBack());
+        const signOut = screen.querySelector<HTMLButtonElement>("#tbg-detail-signout");
+        signOut?.addEventListener("click", () => void this.signOut(signOut));
+
+        background.show("closed", screen);
+        void this.load();
+        back?.focus({ preventScroll: true });
     }
 
     public destroy(): void {
         this.destroyed = true;
-        if (this.rootEl) {
-            this.rootEl.remove();
-            this.rootEl = null;
+        this.sizes.disconnect();
+        document.removeEventListener("keydown", this.onKeyDown);
+        this.rootEl?.remove();
+        this.rootEl = null;
+    }
+
+    private readonly onKeyDown = (event: KeyboardEvent): void => {
+        if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+        if (event.key === "Escape") this.goBack();
+    };
+
+    private goBack(): void {
+        if (!this.isLeaving) this.onBack();
+    }
+
+    private async signOut(button: HTMLButtonElement): Promise<void> {
+        if (this.isLeaving) return;
+        this.isLeaving = true;
+        button.textContent = "Signing out...";
+        try {
+            await auth.signOut();
+        } finally {
+            this.onSignOut();
         }
     }
 
-    private async loadDetail(): Promise<void> {
+    private async load(): Promise<void> {
+        this.setWords(`<h1>Match details</h1><p class="tbg-page-note" role="status">Loading the match...</p>`);
         try {
             const match = await getMatchDetail(this.matchId);
-            if (this.destroyed) return;
-            this.renderMatch(match);
+            if (!this.destroyed) this.render(match);
         } catch (err) {
             if (this.destroyed) return;
-            const message =
-                err instanceof MatchesApiError || err instanceof Error
-                    ? err.message
-                    : "Unable to load match details.";
-            this.renderShell(`
-                <div class="tbg-history-state tbg-history-state--error">
-                    <p>${escapeHtml(message)}</p>
-                    <div class="tbg-results-actions">
-                        <button type="button" class="tbg-btn-outline" id="tbg-detail-retry">Retry</button>
-                        <button type="button" class="tbg-submit-btn" id="tbg-detail-back-err">Back to Dashboard</button>
-                    </div>
-                </div>
+            const expired = err instanceof MatchesApiError && err.status === 401;
+            this.setWords(`
+                <h1>Match details</h1>
+                <p class="tbg-page-note" role="alert">${expired ? SESSION_EXPIRED : "This match couldn’t be loaded."}</p>
+                <button type="button" class="tbg-page-main" id="tbg-detail-retry">Try again</button>
             `);
             this.rootEl
                 ?.querySelector<HTMLButtonElement>("#tbg-detail-retry")
                 ?.addEventListener("click", () => {
-                    this.mount();
+                    void this.load();
+                    this.rootEl
+                        ?.querySelector<HTMLElement>("#tbg-detail-back-btn")
+                        ?.focus({ preventScroll: true });
                 });
-            this.rootEl
-                ?.querySelector<HTMLButtonElement>("#tbg-detail-back-err")
-                ?.addEventListener("click", () => this.onBack());
         }
     }
 
-    private renderMatch(match: MatchDetailResponse["match"]): void {
-        const me = match.participants.find(
-            (p) => p.playerId === this.user.playerId
-        );
-        const outcome = me
-            ? computeMatchOutcome(
-                  match.status,
-                  me.team,
-                  match.redScore,
-                  match.blueScore
-              )
-            : match.status === "ABANDONED"
-              ? "ABANDONED"
-              : "DRAW";
-
-        const redPlayers = match.participants.filter((p) => p.team === "RED");
-        const bluePlayers = match.participants.filter((p) => p.team === "BLUE");
-
-        const content = `
-            <section class="tbg-results-card">
-                <div class="tbg-results-header">
-                    <span class="tbg-outcome-pill tbg-outcome-pill--${outcome.toLowerCase()}">${outcome}</span>
-                    <span class="tbg-badge tbg-badge--capacity">${escapeHtml(match.status)}</span>
-                </div>
-
-                <div class="tbg-scoreboard">
-                    <div class="tbg-scoreboard-side tbg-scoreboard-side--red">
-                        <span class="tbg-scoreboard-label">RED SQUAD</span>
-                        <strong class="tbg-scoreboard-value">${match.redScore}</strong>
-                    </div>
-                    <span class="tbg-scoreboard-vs">:</span>
-                    <div class="tbg-scoreboard-side tbg-scoreboard-side--blue">
-                        <span class="tbg-scoreboard-label">BLUE SQUAD</span>
-                        <strong class="tbg-scoreboard-value">${match.blueScore}</strong>
-                    </div>
-                </div>
-
-                <div class="tbg-match-timestamps">
-                    <div><span>Started</span><strong>${escapeHtml(formatTimestamp(match.startedAt))}</strong></div>
-                    <div><span>Ended</span><strong>${escapeHtml(formatTimestamp(match.endedAt))}</strong></div>
-                    <div><span>Match ID</span><strong class="tbg-mono">${escapeHtml(match.matchId)}</strong></div>
-                </div>
-
-                <div class="tbg-teams-grid">
-                    ${this.renderTeamList("RED", "Red Squad", redPlayers)}
-                    ${this.renderTeamList("BLUE", "Blue Squad", bluePlayers)}
-                </div>
-
-                <div class="tbg-results-actions">
-                    <button type="button" class="tbg-submit-btn" id="tbg-detail-back-btn">
-                        Back to Dashboard
-                    </button>
-                </div>
-            </section>
-        `;
-
-        this.renderShell(content);
-
-        this.rootEl
-            ?.querySelector<HTMLButtonElement>("#tbg-detail-back-btn")
-            ?.addEventListener("click", () => this.onBack());
+    private setWords(markup: string): void {
+        const words = this.rootEl?.querySelector(".tbg-page-text");
+        if (words) words.innerHTML = markup;
     }
 
-    private renderTeamList(
-        team: "RED" | "BLUE",
-        title: string,
-        participants: MatchDetailParticipant[]
-    ): string {
-        const rows = participants
-            .map((p) => {
-                const isMe = p.playerId === this.user.playerId;
-                return `
-                    <li class="tbg-player-slot tbg-player-slot--occupied ${
-                        isMe ? "tbg-player-slot--me" : ""
-                    }">
-                        <div class="tbg-player-identity">
-                            <span class="tbg-player-team-dot tbg-player-team-dot--${team.toLowerCase()}"></span>
-                            <div class="tbg-player-names">
-                                <div class="tbg-player-name-row">
-                                    <span class="tbg-player-name">${escapeHtml(p.displayName)}</span>
-                                    ${isMe ? '<span class="tbg-role-tag tbg-role-tag--you">You</span>' : ""}
-                                </div>
-                                <span class="tbg-player-handle">@${escapeHtml(p.username)}</span>
-                            </div>
-                        </div>
-                        <div class="tbg-participant-times">
-                            <span>Joined: ${escapeHtml(formatTimestamp(p.joinedAt))}</span>
-                            <span>${p.leftAt ? `Left: ${escapeHtml(formatTimestamp(p.leftAt))}` : "Full match"}</span>
-                        </div>
-                    </li>
-                `;
-            })
+    private render(match: Match): void {
+        const root = this.rootEl;
+        if (!root) return;
+        const { redScore, blueScore, status, participants } = match;
+        const me = participants.find((p) => p.playerId === this.user.playerId);
+        const outcome =
+            status === "PLAYING" || status === "WAITING"
+                ? null
+                : computeMatchOutcome(status, me?.team ?? "RED", redScore, blueScore);
+
+        const start = new Date(match.startedAt ?? match.createdAt);
+        const end = match.endedAt ? new Date(match.endedAt) : null;
+        this.leavers = end ? getLeavers(participants, start, end) : [];
+        // The same words for everyone, whatever there is room for on the line.
+        const story = this.leavers.map((p) => `${p.name} left at ${showTime(p.time)}`).join(", ");
+
+        const half = (team: "RED" | "BLUE", own: number, other: number) => {
+            const players = participants.filter((p) => p.team === team);
+            return `
+                <div class="tbg-page-half">
+                    <strong class="tbg-page-score" ${own < other ? "data-lost" : ""} ${own > 9 ? "data-long" : ""}>${own}</strong>
+                    <h2 class="tbg-page-${team.toLowerCase()}">${TEAM_NAMES[team]}</h2>
+                    <ul>${players.map((p) => this.getPlayerMarkup(p)).join("")}</ul>
+                </div>
+            `;
+        };
+        this.setWords(`
+            <h1 ${outcome ? `data-outcome="${outcome}"` : ""}>${outcome ? OUTCOME_TITLES[outcome] : "Still being played"}</h1>
+            <p class="tbg-page-note">${showDay(start)}</p>
+            <div class="tbg-page-halves">
+                ${half("RED", redScore, blueScore)}
+                ${half("BLUE", blueScore, redScore)}
+            </div>
+            <div class="tbg-page-time" data-line="level" data-lit>
+                <span>${showTime(start)}</span>
+                <div class="tbg-page-times" data-level role="img" aria-label="${escapeHtml(story || "Nobody left early")}"></div>
+                <span>${end ? showTime(end) : "now"}</span>
+            </div>
+            <p class="tbg-page-note tbg-page-id">Match ID ${escapeHtml(match.matchId)}</p>
+        `);
+        background.show("score", root, { seats: goalPanels(redScore, blueScore) });
+        this.sizes.disconnect();
+        const line = root.querySelector(".tbg-page-times");
+        if (line && this.leavers.length > 0) this.sizes.observe(line);
+    }
+
+    private getPlayerMarkup(player: MatchDetailParticipant): string {
+        const name = escapeHtml(player.displayName);
+        return `
+            <li>
+                <span class="tbg-page-name" title="${name}">${name}</span>
+                ${player.playerId === this.user.playerId ? "<small>you</small>" : ""}
+                ${player.leftAt ? "<small>left</small>" : ""}
+            </li>
+        `;
+    }
+
+    /** Marks when each player left. Labels that would run into each other become one. */
+    private labelLeavers(): void {
+        const line = this.rootEl?.querySelector<HTMLElement>(".tbg-page-times");
+        if (!line) return;
+        const width = line.clientWidth;
+        line.innerHTML = this.leavers
+            .map((p) => `<i style="left: ${(p.at * 100).toFixed(2)}%"></i>`)
             .join("");
 
-        return `
-            <article class="tbg-team-card tbg-team-card--${team.toLowerCase()}">
-                <header class="tbg-team-card-header">
-                    <h3 class="tbg-team-title">${escapeHtml(title)}</h3>
-                    <span class="tbg-team-count">${participants.length} Player${participants.length === 1 ? "" : "s"}</span>
-                </header>
-                <ul class="tbg-player-list">
-                    ${rows || '<li class="tbg-player-slot tbg-player-slot--empty"><span class="tbg-empty-slot-text">No participants</span></li>'}
-                </ul>
-            </article>
-        `;
-    }
-
-    private renderShell(mainContent: string): void {
-        if (this.rootEl) {
-            this.rootEl.remove();
+        interface Label {
+            element: HTMLElement;
+            people: Leaver[];
+            left: number;
+            right: number;
         }
-
-        const displayName =
-            this.user.name || this.user.username || this.user.email.split("@")[0];
-        const handleText = this.user.username
-            ? `@${this.user.username}`
-            : this.user.email;
-
-        const screen = document.createElement("div");
-        screen.className = "tbg-shell-screen";
-        screen.innerHTML = `
-            <div class="tbg-pitch-backdrop" aria-hidden="true">
-                <div class="tbg-pitch-glow-orb"></div>
-            </div>
-            <div class="tbg-shell-layout">
-                <header class="tbg-topbar">
-                    <div class="tbg-topbar-brand">
-                        <div class="tbg-logo tbg-logo--sm">TB<span class="tbg-logo-accent">G</span></div>
-                        <span class="tbg-topbar-divider" aria-hidden="true"></span>
-                        <span class="tbg-topbar-tag">Match Details</span>
-                    </div>
-                    <div class="tbg-topbar-account">
-                        <div class="tbg-account-pill" title="${escapeHtml(this.user.email)}">
-                            <span class="tbg-account-avatar" aria-hidden="true">${escapeHtml(getInitials(displayName))}</span>
-                            <div class="tbg-account-meta">
-                                <span class="tbg-account-name">${escapeHtml(displayName)}</span>
-                                <span class="tbg-account-handle">${escapeHtml(handleText)}</span>
-                            </div>
-                        </div>
-                        <button type="button" class="tbg-btn-outline tbg-btn-outline--danger" id="tbg-detail-signout">
-                            Sign Out
-                        </button>
-                    </div>
-                </header>
-                <main class="tbg-dashboard-main">
-                    ${mainContent}
-                </main>
-            </div>
-        `;
-
-        this.container.appendChild(screen);
-        this.rootEl = screen;
-
-        screen
-            .querySelector<HTMLButtonElement>("#tbg-detail-signout")
-            ?.addEventListener("click", async (e) => {
-                const btn = e.currentTarget as HTMLButtonElement;
-                btn.disabled = true;
-                btn.textContent = "Signing out...";
-                try {
-                    await auth.signOut();
-                } finally {
-                    this.onSignOut();
-                }
-            });
+        const write = (people: Leaver[]): Label => {
+            const element = document.createElement("span");
+            const names = people.map((p) => p.name);
+            element.textContent =
+                people.length === 1
+                    ? `${names[0]} left at ${showTime(people[0].time)}`
+                    : people.length === 2
+                      ? `${names.join(" and ")} left`
+                      : `${names.length} players left`;
+            line.append(element);
+            // Over the middle of its marks, but never past either end of the line.
+            const middle = (people[0].at + people[people.length - 1].at) / 2;
+            const size = element.offsetWidth;
+            const left = Math.max(0, Math.min(width - size, middle * width - size / 2));
+            element.style.left = `${left}px`;
+            return { element, people, left, right: left + size };
+        };
+        const labels: Label[] = [];
+        for (const leaver of this.leavers) {
+            let label = write([leaver]);
+            for (let last = labels.at(-1); last && last.right + 12 > label.left; last = labels.at(-1)) {
+                labels.pop();
+                last.element.remove();
+                label.element.remove();
+                label = write([...last.people, ...label.people]);
+            }
+            labels.push(label);
+        }
     }
+}
+
+function getLeavers(players: MatchDetailParticipant[], start: Date, end: Date): Leaver[] {
+    const length = Math.max(1, end.getTime() - start.getTime());
+    return players
+        .flatMap((p) => {
+            if (!p.leftAt) return [];
+            const time = new Date(p.leftAt);
+            const at = Math.max(0, Math.min(1, (time.getTime() - start.getTime()) / length));
+            return { name: p.displayName, time, at };
+        })
+        .sort((a, b) => a.at - b.at);
 }
