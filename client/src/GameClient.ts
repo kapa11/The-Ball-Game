@@ -11,6 +11,7 @@ import type {
 import type { SimulationSnapshot } from "../../shared/game/game/SimulationSnapshot.ts";
 
 import type { SocketClient } from "./network/SocketClient";
+import { InputAckTracker } from "./network/InputAckTracker";
 import { SnapshotInterpolator } from "./network/SnapshotInterpolator";
 import { Input } from "./input/Input";
 import { InputTransmitter } from "./input/InputTransmitter";
@@ -42,6 +43,7 @@ export class GameClient {
     readonly input: Input;
     readonly playerInputReader: PlayerInputReader;
     readonly inputTransmitter: InputTransmitter;
+    readonly inputAckTracker = new InputAckTracker();
     readonly snapshotInterpolator = new SnapshotInterpolator();
 
     /** What happens in the match, for the crowd and for sound later on. */
@@ -94,6 +96,7 @@ export class GameClient {
                 this.matchStatus = "WAITING";
                 this.input.reset();
                 this.inputTransmitter.resetState();
+                this.inputAckTracker.reset();
                 this.snapshotInterpolator.reset();
                 this.latestSnapshot = null;
                 this.displaySnapshot = null;
@@ -106,6 +109,10 @@ export class GameClient {
 
                 if (message.type === "state") {
                     this.latestSnapshot = message.snapshot;
+                    this.inputAckTracker.updateFromSnapshot(
+                        message.snapshot,
+                        this.playerId
+                    );
                     this.snapshotInterpolator.push(
                         message.snapshot,
                         performance.now()
@@ -117,6 +124,7 @@ export class GameClient {
                 this.matchId = data.matchId;
                 this.matchStatus = data.status;
                 this.inputTransmitter.resetState();
+                this.inputAckTracker.reset();
                 this.snapshotInterpolator.reset();
                 this.latestSnapshot = null;
                 this.displaySnapshot = null;
@@ -128,6 +136,7 @@ export class GameClient {
                 this.matchId = data.matchId;
                 this.matchStatus = data.status;
                 this.inputTransmitter.resetState();
+                this.inputAckTracker.reset();
                 this.snapshotInterpolator.reset();
                 this.latestSnapshot = null;
                 this.displaySnapshot = null;
@@ -193,12 +202,17 @@ export class GameClient {
         }
     }
 
+    public getLastAcknowledgedInputSeq(): number {
+        return this.inputAckTracker.getLastAcknowledgedSeq();
+    }
+
     public destroy(): void {
         if (this.destroyed) return;
         this.destroyed = true;
         this.matchStatus = "WAITING";
         this.latestSnapshot = null;
         this.displaySnapshot = null;
+        this.inputAckTracker.reset();
         this.snapshotInterpolator.reset();
 
         for (const unsubscribe of this.unsubscribers) {

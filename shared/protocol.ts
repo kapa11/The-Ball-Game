@@ -18,6 +18,7 @@ export type NetworkPlayer = {
     y: number;
     vx: number;
     vy: number;
+    lastProcessedInputSeq?: number;
 };
 
 export type MatchPhase =

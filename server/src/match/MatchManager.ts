@@ -90,6 +90,7 @@ interface ActiveMatch {
     lastRawKickState: Map<string, boolean>;
     lastInputAtMs: Map<string, number>;
     lastInputSeq: Map<string, number>;
+    lastProcessedInputSeq: Map<string, number>;
     participants: Map<string, MatchParticipant>;
     createdAt: Date;
     startedAt: Date | null;
@@ -252,6 +253,7 @@ export class MatchManager {
             lastRawKickState: new Map<string, boolean>(),
             lastInputAtMs: new Map<string, number>(),
             lastInputSeq: new Map<string, number>(),
+            lastProcessedInputSeq: new Map<string, number>(),
             participants: new Map<string, MatchParticipant>(),
             createdAt: new Date(this.wallClockNow()),
             startedAt: null,
@@ -333,7 +335,10 @@ export class MatchManager {
             );
         }
 
-        return match.game.getSnapshot(nowMonotonicMs, match.tick);
+        return this.attachInputAcknowledgements(
+            match,
+            match.game.getSnapshot(nowMonotonicMs, match.tick)
+        );
     }
 
     public getMatchTimingTelemetry(
@@ -448,6 +453,7 @@ export class MatchManager {
             // starting from seq = 1 is never rejected and stale kick/movement state
             // from the previous socket cannot carry over.
             match.lastInputSeq.delete(player.playerId);
+            match.lastProcessedInputSeq.set(player.playerId, 0);
             match.lastInputAtMs.delete(player.playerId);
             match.lastRawKickState.delete(player.playerId);
             match.inputs.set(player.playerId, createNeutralInput());
@@ -491,6 +497,7 @@ export class MatchManager {
         match.participants.set(player.playerId, participant);
         match.game.addPlayer(player.playerId, team);
         match.inputs.set(player.playerId, createNeutralInput());
+        match.lastProcessedInputSeq.set(player.playerId, 0);
         this.playerToMatchId.set(player.playerId, matchId);
 
         const summary = this.toSummary(match);
@@ -523,6 +530,7 @@ export class MatchManager {
         match.lastRawKickState.delete(playerId);
         match.lastInputAtMs.delete(playerId);
         match.lastInputSeq.delete(playerId);
+        match.lastProcessedInputSeq.delete(playerId);
 
         const summaryAfterLeave = this.toSummary(match);
         if (participant) {
@@ -595,9 +603,11 @@ export class MatchManager {
         match.lastRawKickState.clear();
         match.lastInputAtMs.clear();
         match.lastInputSeq.clear();
+        match.lastProcessedInputSeq.clear();
         for (const participant of match.participants.values()) {
             if (participant.connected) {
                 match.inputs.set(participant.playerId, createNeutralInput());
+                match.lastProcessedInputSeq.set(participant.playerId, 0);
             }
         }
 
@@ -680,6 +690,7 @@ export class MatchManager {
 
         // Neutralize directional inputs independently for any player whose
         // last valid input packet is older than staleInputTimeoutMs.
+        const stalePlayers = new Set<string>();
         for (const [playerId, playerInput] of match.inputs) {
             const lastAt = match.lastInputAtMs.get(playerId);
             if (
@@ -690,6 +701,21 @@ export class MatchManager {
                 playerInput.down = false;
                 playerInput.left = false;
                 playerInput.right = false;
+                playerInput.kick = false;
+                stalePlayers.add(playerId);
+            }
+        }
+
+        // Capture the latest received input sequence per non-stale player that
+        // is about to be consumed by this authoritative simulation step.
+        const consumedSeqByPlayer = new Map<string, number>();
+        for (const playerId of match.inputs.keys()) {
+            if (stalePlayers.has(playerId)) {
+                continue;
+            }
+            const receivedSeq = match.lastInputSeq.get(playerId);
+            if (receivedSeq !== undefined) {
+                consumedSeqByPlayer.set(playerId, receivedSeq);
             }
         }
 
@@ -718,15 +744,27 @@ export class MatchManager {
         );
         match.tick += 1;
 
+        // Advance per-player acknowledgements only after the simulation step
+        // has actually consumed the inputs.
+        for (const [playerId, consumedSeq] of consumedSeqByPlayer) {
+            const prevAck = match.lastProcessedInputSeq.get(playerId) ?? 0;
+            if (consumedSeq > prevAck) {
+                match.lastProcessedInputSeq.set(playerId, consumedSeq);
+            }
+        }
+
         const tickEndMs = this.monotonicNow();
         const tickDurationMs = Math.max(0, tickEndMs - tickStartMs);
         this.recordTickTelemetry(match, tickEndMs, tickDurationMs);
 
-        const snapshot: SimulationSnapshot = {
-            ...rawSnapshot,
-            tick: match.tick,
-            serverTimeMs: tickStartMs,
-        };
+        const snapshot: SimulationSnapshot = this.attachInputAcknowledgements(
+            match,
+            {
+                ...rawSnapshot,
+                tick: match.tick,
+                serverTimeMs: tickStartMs,
+            }
+        );
 
         // Consume latched kicks exactly once after this simulation tick.
         if (hadKick) {
@@ -936,7 +974,22 @@ export class MatchManager {
         match.lastRawKickState.clear();
         match.lastInputAtMs.clear();
         match.lastInputSeq.clear();
+        match.lastProcessedInputSeq.clear();
         this.activeMatches.delete(matchId);
+    }
+
+    private attachInputAcknowledgements(
+        match: ActiveMatch,
+        snapshot: SimulationSnapshot
+    ): SimulationSnapshot {
+        return {
+            ...snapshot,
+            players: snapshot.players.map((player) => ({
+                ...player,
+                lastProcessedInputSeq:
+                    match.lastProcessedInputSeq.get(player.id) ?? 0,
+            })),
+        };
     }
 
     public shutdown(): void {
