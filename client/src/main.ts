@@ -1,5 +1,5 @@
-import "@fontsource/jost/300.css";
-import "@fontsource/jost/400.css";
+import "@fontsource/chakra-petch/400.css";
+import "@fontsource/chakra-petch/500.css";
 import "./style.css";
 import { Application } from "pixi.js";
 import { GameClient } from "./GameClient";
@@ -501,7 +501,17 @@ function clearUrlAuthParams(): void {
     }
 }
 
+/** Has the font ready before the first page, so its words don't change width. A slow one isn't waited for. */
+function loadFont(): Promise<unknown> {
+    const files = [400, 500].map((weight) => document.fonts.load(`${weight} 1em "Chakra Petch"`));
+    return Promise.race([
+        Promise.allSettled(files),
+        new Promise((resolve) => setTimeout(resolve, 1000)),
+    ]);
+}
+
 async function bootstrap(): Promise<void> {
+    await loadFont();
     const pathname = window.location.pathname.replace(/\/+$/, "") || "/";
     const searchParams = new URLSearchParams(window.location.search);
 
