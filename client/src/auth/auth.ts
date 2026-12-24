@@ -5,7 +5,6 @@ const API_BASE_URL = (
 ).replace(/\/+$/, "");
 
 const AUTH_TOKEN_STORAGE_KEY = "tbg_auth_bearer_token";
-const PENDING_SIGNUP_USERNAME_PREFIX = "tbg_pending_signup_username:";
 
 export function getEmailVerificationCallbackUrl(): string {
     return `${window.location.origin}/?verified=1`;
@@ -13,45 +12,6 @@ export function getEmailVerificationCallbackUrl(): string {
 
 export function getPasswordResetRedirectUrl(): string {
     return `${window.location.origin}/?view=reset-password`;
-}
-
-/**
- * Temporarily remembers the username typed during signup so ProfileSetupUI can
- * pre-fill it after the user clicks the email verification link.
- * This is strictly a UX pre-fill convenience — the backend players table remains
- * the authoritative source of truth.
- */
-export function savePendingSignupUsername(
-    email: string,
-    username: string
-): void {
-    const normalizedEmail = email.trim().toLowerCase();
-    const trimmedUsername = username.trim();
-    if (!normalizedEmail || !trimmedUsername) return;
-    try {
-        window.sessionStorage.setItem(
-            `${PENDING_SIGNUP_USERNAME_PREFIX}${normalizedEmail}`,
-            trimmedUsername
-        );
-    } catch {
-        // Ignore storage errors in restricted browsing modes.
-    }
-}
-
-export function consumePendingSignupUsername(email: string): string | undefined {
-    const normalizedEmail = email.trim().toLowerCase();
-    if (!normalizedEmail) return undefined;
-    try {
-        const key = `${PENDING_SIGNUP_USERNAME_PREFIX}${normalizedEmail}`;
-        const value = window.sessionStorage.getItem(key);
-        if (value) {
-            window.sessionStorage.removeItem(key);
-            return value;
-        }
-    } catch {
-        // Ignore storage errors.
-    }
-    return undefined;
 }
 
 let inMemoryBearerToken: string | null = null;

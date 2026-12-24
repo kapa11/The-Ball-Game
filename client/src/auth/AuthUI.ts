@@ -1,12 +1,9 @@
 import {
     auth,
-    consumePendingSignupUsername,
     getEmailVerificationCallbackUrl,
     getPasswordResetRedirectUrl,
-    savePendingSignupUsername,
 } from "./auth";
 import {
-    createMyProfile,
     getMyProfile,
     ProfileApiError,
 } from "../api/profile";
@@ -14,9 +11,6 @@ import { background } from "../scene/background";
 import {
     buildAuthenticatedUser,
     describeError,
-    MAX_DISPLAY_NAME_LENGTH,
-    USERNAME_TAKEN,
-    validateProfileInput,
     type AuthenticatedUser,
     type ProfileSetupContext,
 } from "./ProfileSetupUI";
@@ -235,27 +229,7 @@ export class AuthUI {
         return this.getFormMarkup(
             frame({
                 top: "<h1>Create an account</h1>",
-                left: [
-                    pageField({
-                        id: "tbg-display-name",
-                        name: "displayName",
-                        label: "Display name",
-                        type: "text",
-                        autocomplete: "name",
-                        maxLength: MAX_DISPLAY_NAME_LENGTH,
-                        line: "left",
-                    }),
-                    pageField({
-                        id: "tbg-username",
-                        name: "username",
-                        label: "Username",
-                        type: "text",
-                        autocomplete: "off",
-                        maxLength: 24,
-                        line: "left",
-                    }),
-                    this.getEmailMarkup("left"),
-                ].join(""),
+                left: this.getEmailMarkup("left"),
                 right:
                     this.getNewPasswordMarkup("Password", "right") +
                     this.getConfirmPasswordMarkup(),
@@ -608,8 +582,7 @@ export class AuthUI {
                         if (profileErr.status === 404) {
                             this.callbacks.onProfileSetupRequired({
                                 email: sessionEmail,
-                                displayName: sessionName,
-                                username: consumePendingSignupUsername(sessionEmail),
+                                displayName: sessionName || undefined,
                             });
                             return;
                         }
@@ -680,20 +653,12 @@ export class AuthUI {
         this.clearSuccess();
 
         const formData = new FormData(form);
-        const displayName = String(formData.get("displayName") ?? "").trim();
-        const username = String(formData.get("username") ?? "").trim();
         const email = String(formData.get("email") ?? "").trim();
         const password = String(formData.get("password") ?? "");
         const confirmPassword = String(formData.get("confirmPassword") ?? "");
 
-        if (!displayName || !username || !email || !password || !confirmPassword) {
+        if (!email || !password || !confirmPassword) {
             this.showError("All fields are required to create an account.");
-            return;
-        }
-
-        const profileValidationError = validateProfileInput(displayName, username);
-        if (profileValidationError) {
-            this.showError(profileValidationError);
             return;
         }
 
@@ -718,7 +683,7 @@ export class AuthUI {
 
         try {
             const response = await auth.signUp.email({
-                name: displayName,
+                name: "",
                 email,
                 password,
                 callbackURL: getEmailVerificationCallbackUrl(),
@@ -739,7 +704,6 @@ export class AuthUI {
             // When email verification is required, Better Auth creates the user
             // with emailVerified: false and returns token: null.
             if (!sessionToken || (createdUser && !createdUser.emailVerified)) {
-                savePendingSignupUsername(email, username);
                 this.setLoadingState(false);
                 this.switchMode("verify-email", { email, signedUp: true });
                 return;
@@ -754,68 +718,12 @@ export class AuthUI {
                 return;
             }
 
-            const sessionEmail = createdUser.email;
-
-            try {
-                const profile = await createMyProfile({
-                    username,
-                    displayName,
-                });
-                this.callbacks.onSuccess(
-                    buildAuthenticatedUser(profile, sessionEmail)
-                );
-                return;
-            } catch (profileErr) {
-                if (profileErr instanceof ProfileApiError) {
-                    if (profileErr.status === 401) {
-                        this.setLoadingState(false);
-                        this.switchMode("signin", {
-                            email: sessionEmail,
-                            error: "Account created, but your session could not be verified. Please sign in to finish setting up your profile.",
-                        });
-                        return;
-                    }
-
-                    if (
-                        profileErr.status === 409 &&
-                        profileErr.message.toLowerCase().includes("already exists")
-                    ) {
-                        try {
-                            const existingProfile = await getMyProfile();
-                            this.callbacks.onSuccess(
-                                buildAuthenticatedUser(existingProfile, sessionEmail)
-                            );
-                            return;
-                        } catch {
-                            // Fall through to profile setup with error
-                        }
-                    }
-
-                    const errorMessage =
-                        profileErr.status === 409
-                            ? USERNAME_TAKEN
-                            : profileErr.message ||
-                              "Account created, but we could not create your player profile. Please try again.";
-
-                    this.callbacks.onProfileSetupRequired({
-                        email: sessionEmail,
-                        displayName,
-                        username,
-                        initialError: errorMessage,
-                    });
-                    return;
-                }
-
-                const message = describeError(profileErr);
-
-                this.callbacks.onProfileSetupRequired({
-                    email: sessionEmail,
-                    displayName,
-                    username,
-                    initialError: message,
-                });
-                return;
-            }
+            // Fallback when auto-sign-in is active: send the new user directly to Profile Setup.
+            this.callbacks.onProfileSetupRequired({
+                email: createdUser.email,
+                displayName: createdUser.name || undefined,
+            });
+            return;
         } catch (err) {
             this.showError(describeError(err));
             this.setLoadingState(false);

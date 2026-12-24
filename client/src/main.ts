@@ -4,7 +4,7 @@ import "@fontsource/chakra-petch/700.css";
 import "./style.css";
 import { Application } from "pixi.js";
 import { GameClient } from "./GameClient";
-import { auth, consumePendingSignupUsername } from "./auth/auth";
+import { auth } from "./auth/auth";
 import {
     AuthUI,
     type AuthMode,
@@ -566,10 +566,7 @@ async function bootstrap(): Promise<void> {
                     if (profileErr.status === 404) {
                         showProfileSetup({
                             email: sessionUser.email,
-                            displayName: sessionUser.name,
-                            username: consumePendingSignupUsername(
-                                sessionUser.email
-                            ),
+                            displayName: sessionUser.name || undefined,
                         });
                         return;
                     }

@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { eq } from "drizzle-orm";
 
 import { db } from "../db/client.ts";
-import { players } from "../db/schema.ts";
+import { players, user as userTable } from "../db/schema.ts";
 import {
     AuthConfigurationError,
     AuthServiceUnavailableError,
@@ -168,14 +168,29 @@ export async function handleProfileRequest(
                 return;
             }
 
-            const [profile] = await db
-                .insert(players)
-                .values({
-                    userId: user.id,
-                    username: username.trim(),
-                    displayName: displayName.trim(),
-                })
-                .returning();
+            const trimmedUsername = username.trim();
+            const trimmedDisplayName = displayName.trim();
+
+            const profile = await db.transaction(async (tx) => {
+                const [createdProfile] = await tx
+                    .insert(players)
+                    .values({
+                        userId: user.id,
+                        username: trimmedUsername,
+                        displayName: trimmedDisplayName,
+                    })
+                    .returning();
+
+                await tx
+                    .update(userTable)
+                    .set({
+                        name: trimmedDisplayName,
+                        updatedAt: new Date(),
+                    })
+                    .where(eq(userTable.id, user.id));
+
+                return createdProfile;
+            });
 
             sendJson(res, 201, { profile });
             return;
