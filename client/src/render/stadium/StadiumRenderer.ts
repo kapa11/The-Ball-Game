@@ -1,5 +1,4 @@
 import { Container } from "pixi.js";
-import type { SimulationSnapshot } from "../../../../shared/game/game/SimulationSnapshot.ts";
 import {
     createStadiumMetrics,
     StadiumArchitectureRenderer,
@@ -7,10 +6,10 @@ import {
 } from "./StadiumArchitectureRenderer";
 import { CrowdRenderer } from "./CrowdRenderer";
 import { StadiumLightingRenderer } from "./StadiumLightingRenderer";
-import {
+import type {
     StadiumEventBus,
-    type StadiumEventListener,
-    type StadiumIntensityListener,
+    StadiumEventListener,
+    StadiumIntensityListener,
 } from "./StadiumEvents";
 
 /**
@@ -21,7 +20,8 @@ import {
  *    (mounted BELOW FieldRenderer, players, and ball)
  *  - `lightingOverlay`: floodlight beams and outer-stand depth vignette
  *    (mounted ABOVE gameplay entities with eventMode = "none")
- *  - `events`: rendering-independent event & intensity bus for future audio systems
+ *  - `events`: rendering-independent event & intensity bus for future audio systems.
+ *    It is made and fed by GameClient, which also drives MatchScene with it.
  */
 export class StadiumRenderer {
     public readonly metrics: StadiumGeometryMetrics;
@@ -34,9 +34,9 @@ export class StadiumRenderer {
     private readonly lighting: StadiumLightingRenderer;
     private readonly unsubGoalEvent: () => void;
 
-    constructor() {
+    constructor(events: StadiumEventBus) {
         this.metrics = createStadiumMetrics();
-        this.events = new StadiumEventBus();
+        this.events = events;
 
         this.backgroundLayer = new Container();
         this.backgroundLayer.eventMode = "none";
@@ -73,8 +73,7 @@ export class StadiumRenderer {
         return this.events.subscribeIntensity(listener);
     }
 
-    public update(dt: number, snapshot: SimulationSnapshot | null): void {
-        this.events.processSnapshot(snapshot, dt);
+    public update(dt: number): void {
         const { crowdExcitement } = this.events.getIntensityState();
         this.crowd.update(dt, crowdExcitement);
         this.lighting.update(dt);
@@ -82,7 +81,6 @@ export class StadiumRenderer {
 
     public destroy(): void {
         this.unsubGoalEvent();
-        this.events.clear();
         this.backgroundLayer.destroy({ children: true });
         this.lighting.destroy();
     }

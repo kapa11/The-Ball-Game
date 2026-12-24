@@ -1,4 +1,4 @@
-import { Application, Container } from "pixi.js";
+import { type Application, UPDATE_PRIORITY } from "pixi.js";
 
 import type {
     MatchAbandonedPayload,
@@ -15,10 +15,9 @@ import { Input } from "./input/Input";
 import { InputTransmitter } from "./input/InputTransmitter";
 import { PlayerInputReader } from "./input/PlayerInputReader";
 
-import { FieldRenderer } from "./render/FieldRenderer";
-import { PlayerRenderer } from "./render/PlayerRenderer";
-import { BallRenderer } from "./render/BallRenderer";
-import { StadiumRenderer } from "./render/stadium/StadiumRenderer";
+import { MatchScene } from "./render/match/MatchScene";
+import { PixiMatch } from "./render/PixiMatch";
+import { StadiumEventBus } from "./render/stadium/StadiumEvents";
 
 export interface GameClientCallbacks {
     onSnapshot?: (snapshot: SimulationSnapshot) => void;
@@ -36,11 +35,6 @@ export class GameClient {
     private readonly socketClient: SocketClient;
     private readonly callbacks: GameClientCallbacks;
     private readonly unsubscribers: (() => void)[] = [];
-    private readonly onResize = () => {
-        if (!this.destroyed) {
-            this.layoutWorld();
-        }
-    };
     private destroyed = false;
     private matchEndedNotified = false;
 
@@ -48,12 +42,11 @@ export class GameClient {
     readonly playerInputReader: PlayerInputReader;
     readonly inputTransmitter: InputTransmitter;
 
-    readonly worldContainer: Container;
-    readonly entitiesLayer: Container;
-    readonly stadiumRenderer: StadiumRenderer;
-    readonly fieldRenderer: FieldRenderer;
-    readonly playerRenderers = new Map<string, PlayerRenderer>();
-    readonly ballRenderer: BallRenderer;
+    /** What happens in the match, for the crowd and for sound later on. */
+    readonly events = new StadiumEventBus();
+    private readonly scene: MatchScene;
+    /** Only while the scene can't draw. */
+    private fallback: PixiMatch | null = null;
 
     private latestSnapshot: SimulationSnapshot | null = null;
     private playerId: string | null = null;
@@ -62,6 +55,7 @@ export class GameClient {
 
     constructor(
         app: Application,
+        viewport: HTMLElement,
         socketClient: SocketClient,
         initialMatchId?: string,
         callbacks: GameClientCallbacks = {}
@@ -158,37 +152,26 @@ export class GameClient {
             })
         );
 
-        // Set up layered world container (stadium background -> pitch -> entities -> lighting).
-        this.worldContainer = new Container();
-        this.entitiesLayer = new Container();
-        this.stadiumRenderer = new StadiumRenderer();
-        this.fieldRenderer = new FieldRenderer();
-        this.ballRenderer = new BallRenderer();
-
-        this.entitiesLayer.addChild(this.ballRenderer);
-
-        this.worldContainer.addChild(this.stadiumRenderer.backgroundLayer);
-        this.worldContainer.addChild(this.fieldRenderer);
-        this.worldContainer.addChild(this.entitiesLayer);
-        this.worldContainer.addChild(this.stadiumRenderer.lightingOverlay);
-
-        this.app.stage.addChild(this.worldContainer);
-        this.layoutWorld();
-        this.app.renderer.on("resize", this.onResize);
+        this.scene = new MatchScene(viewport);
+        this.events.subscribe((event) => {
+            if (event.type === "GOAL_SCORED" && event.team) this.scene.goal(event.team);
+        });
+        this.usePixi(!this.scene.ok);
     }
 
-    private layoutWorld(): void {
-        const m = this.stadiumRenderer.metrics;
-        const screenW = this.app.screen.width;
-        const screenH = this.app.screen.height;
-        if (screenW <= 0 || screenH <= 0) return;
-
-        const scale = Math.min(screenW / m.worldWidth, screenH / m.worldHeight);
-        this.worldContainer.scale.set(scale);
-        this.worldContainer.position.set(
-            screenW / 2 - m.pitchCenterX * scale,
-            screenH / 2 - m.pitchCenterY * scale
-        );
+    /** Swaps the drawing. The app's ticker always runs, because it drives update(). */
+    private usePixi(use: boolean): void {
+        const { app } = this;
+        app.ticker.remove(app.render, app);
+        app.canvas.hidden = !use;
+        this.scene.hidden = use;
+        if (use) {
+            this.fallback = new PixiMatch(app, this.events);
+            app.ticker.add(app.render, app, UPDATE_PRIORITY.LOW);
+        } else {
+            this.fallback?.destroy();
+            this.fallback = null;
+        }
     }
 
     public destroy(): void {
@@ -197,8 +180,6 @@ export class GameClient {
         this.matchStatus = "WAITING";
         this.latestSnapshot = null;
 
-        this.app.renderer.off("resize", this.onResize);
-
         for (const unsubscribe of this.unsubscribers) {
             unsubscribe();
         }
@@ -206,24 +187,10 @@ export class GameClient {
 
         this.input.destroy();
 
-        for (const renderer of this.playerRenderers.values()) {
-            this.entitiesLayer.removeChild(renderer);
-            renderer.destroy();
-        }
-        this.playerRenderers.clear();
-
-        this.entitiesLayer.removeChild(this.ballRenderer);
-        this.ballRenderer.destroy();
-
-        this.worldContainer.removeChild(this.fieldRenderer);
-        this.fieldRenderer.destroy();
-
-        this.worldContainer.removeChild(this.stadiumRenderer.backgroundLayer);
-        this.worldContainer.removeChild(this.stadiumRenderer.lightingOverlay);
-        this.stadiumRenderer.destroy();
-
-        this.app.stage.removeChild(this.worldContainer);
-        this.worldContainer.destroy({ children: true });
+        this.events.clear();
+        this.scene.destroy();
+        this.fallback?.destroy();
+        this.fallback = null;
     }
 
     private notifyMatchEnded(info: {
@@ -238,15 +205,6 @@ export class GameClient {
         this.callbacks.onMatchEnded?.(info);
     }
 
-    private addPlayerRenderer(playerId: string): PlayerRenderer {
-        const renderer = new PlayerRenderer();
-
-        this.playerRenderers.set(playerId, renderer);
-        this.entitiesLayer.addChild(renderer);
-
-        return renderer;
-    }
-
     update(dt: number) {
         if (this.destroyed) {
             return;
@@ -259,36 +217,14 @@ export class GameClient {
             this.inputTransmitter.sendIfNeeded(playerInput, performance.now());
         }
 
-        // Reconcile rendered sprites against the latest authoritative server snapshot.
-        if (this.latestSnapshot !== null) {
-            const snapshot = this.latestSnapshot;
-            const activePlayerIds = new Set<string>();
+        // Notices goals and kick-offs, before they are drawn.
+        this.events.processSnapshot(this.latestSnapshot, dt);
 
-            for (const player of snapshot.players) {
-                activePlayerIds.add(player.id);
+        // The scene can lose its graphics in the middle of a match, and get them back.
+        if (this.scene.ok === (this.fallback !== null)) this.usePixi(!this.scene.ok);
 
-                let renderer = this.playerRenderers.get(player.id);
-
-                if (!renderer) {
-                    renderer = this.addPlayerRenderer(player.id);
-                }
-
-                renderer.sync(player);
-            }
-
-            for (const [playerId, renderer] of this.playerRenderers) {
-                if (!activePlayerIds.has(playerId)) {
-                    this.entitiesLayer.removeChild(renderer);
-                    renderer.destroy();
-                    this.playerRenderers.delete(playerId);
-                }
-            }
-
-            this.ballRenderer.sync(snapshot.ball);
-        }
-
-        // Update stadium crowd waves, floodlight pulses, and decoupled audio event hooks.
-        this.stadiumRenderer.update(dt, this.latestSnapshot);
+        this.scene.update(dt, this.latestSnapshot, this.playerId);
+        this.fallback?.update(dt, this.latestSnapshot);
 
         this.playerInputReader.endFrame();
     }

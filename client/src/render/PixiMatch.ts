@@ -1,0 +1,93 @@
+import { type Application, Container } from "pixi.js";
+import type { SimulationSnapshot } from "../../../shared/game/game/SimulationSnapshot.ts";
+import { BallRenderer } from "./BallRenderer";
+import { FieldRenderer } from "./FieldRenderer";
+import { PlayerRenderer } from "./PlayerRenderer";
+import type { StadiumEventBus } from "./stadium/StadiumEvents";
+import { StadiumRenderer } from "./stadium/StadiumRenderer";
+
+/** The simpler PixiJS drawing of a match, for browsers where MatchScene can't draw. */
+export class PixiMatch {
+    private readonly app: Application;
+    private readonly worldContainer = new Container();
+    private readonly entitiesLayer = new Container();
+    private readonly stadiumRenderer: StadiumRenderer;
+    private readonly fieldRenderer = new FieldRenderer();
+    private readonly playerRenderers = new Map<string, PlayerRenderer>();
+    private readonly ballRenderer = new BallRenderer();
+    private readonly onResize = () => this.layoutWorld();
+
+    constructor(app: Application, events: StadiumEventBus) {
+        this.app = app;
+        this.stadiumRenderer = new StadiumRenderer(events);
+        this.entitiesLayer.addChild(this.ballRenderer);
+
+        // Stadium background -> pitch -> entities -> lighting.
+        this.worldContainer.addChild(this.stadiumRenderer.backgroundLayer);
+        this.worldContainer.addChild(this.fieldRenderer);
+        this.worldContainer.addChild(this.entitiesLayer);
+        this.worldContainer.addChild(this.stadiumRenderer.lightingOverlay);
+
+        this.app.stage.addChild(this.worldContainer);
+        this.layoutWorld();
+        this.app.renderer.on("resize", this.onResize);
+    }
+
+    private layoutWorld(): void {
+        const m = this.stadiumRenderer.metrics;
+        const screenW = this.app.screen.width;
+        const screenH = this.app.screen.height;
+        if (screenW <= 0 || screenH <= 0) return;
+
+        const scale = Math.min(screenW / m.worldWidth, screenH / m.worldHeight);
+        this.worldContainer.scale.set(scale);
+        this.worldContainer.position.set(
+            screenW / 2 - m.pitchCenterX * scale,
+            screenH / 2 - m.pitchCenterY * scale
+        );
+    }
+
+    update(dt: number, snapshot: SimulationSnapshot | null): void {
+        // Reconcile rendered sprites against the latest authoritative server snapshot.
+        if (snapshot !== null) {
+            const activePlayerIds = new Set<string>();
+
+            for (const player of snapshot.players) {
+                activePlayerIds.add(player.id);
+
+                let renderer = this.playerRenderers.get(player.id);
+
+                if (!renderer) {
+                    renderer = new PlayerRenderer();
+                    this.playerRenderers.set(player.id, renderer);
+                    this.entitiesLayer.addChild(renderer);
+                }
+
+                renderer.sync(player);
+            }
+
+            for (const [playerId, renderer] of this.playerRenderers) {
+                if (!activePlayerIds.has(playerId)) {
+                    this.entitiesLayer.removeChild(renderer);
+                    renderer.destroy();
+                    this.playerRenderers.delete(playerId);
+                }
+            }
+
+            this.ballRenderer.sync(snapshot.ball);
+        }
+
+        // Update stadium crowd waves and floodlight pulses.
+        this.stadiumRenderer.update(dt);
+    }
+
+    destroy(): void {
+        this.app.renderer.off("resize", this.onResize);
+        this.playerRenderers.clear();
+        this.worldContainer.removeChild(this.stadiumRenderer.backgroundLayer);
+        this.worldContainer.removeChild(this.stadiumRenderer.lightingOverlay);
+        this.stadiumRenderer.destroy();
+        this.app.stage.removeChild(this.worldContainer);
+        this.worldContainer.destroy({ children: true });
+    }
+}

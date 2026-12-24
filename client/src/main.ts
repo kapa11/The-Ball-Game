@@ -38,15 +38,6 @@ let gameStarted = false;
 /** Closes the screen that is showing. Replies can arrive late, so every new screen calls this first. */
 let closeScreen = (): void => {};
 
-function escapeHtml(value: string): string {
-    return value
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;")
-        .replace(/'/g, "&#39;");
-}
-
 function formatMatchClock(remainingSeconds: number): string {
     const clamped = Math.max(0, Math.ceil(remainingSeconds));
     const minutes = Math.floor(clamped / 60);
@@ -77,28 +68,29 @@ async function startGame(
     let app: Application | null = null;
     let gameClient: GameClient | null = null;
 
-    // Unified fixed topbar holding the centered Live Scoreboard and top-right HUD
-    // in separate non-overlapping layout tracks across all viewport widths.
+    // Plain text over the crowd, above the pitch: the room, the score and clock, and the ways out.
     const topBar = document.createElement("div");
     topBar.className = "tbg-game-topbar";
+
+    const roomLabel = document.createElement("div");
+    roomLabel.className = "tbg-hud-room";
+    roomLabel.textContent = roomLabel.title = room.name;
 
     const scoreboard = document.createElement("div");
     scoreboard.className = "tbg-live-scoreboard";
     scoreboard.setAttribute("aria-live", "polite");
     scoreboard.innerHTML = `
         <div class="tbg-live-team tbg-live-team--red">
-            <span class="tbg-live-team-dot"></span>
-            <span class="tbg-live-team-label">${TEAM_NAMES.RED.toUpperCase()}</span>
+            <span>${TEAM_NAMES.RED}</span>
             <strong class="tbg-live-score" id="tbg-live-red-score">0</strong>
         </div>
-        <div class="tbg-live-clock-wrap">
-            <strong class="tbg-live-clock" id="tbg-live-clock">${formatMatchClock(room.settings.durationSeconds)}</strong>
+        <div class="tbg-live-clock-wrap" aria-live="off">
+            <span class="tbg-live-clock" id="tbg-live-clock">${formatMatchClock(room.settings.durationSeconds)}</span>
             <span class="tbg-live-limit" id="tbg-live-limit">First to ${room.settings.goalLimit}</span>
         </div>
         <div class="tbg-live-team tbg-live-team--blue">
             <strong class="tbg-live-score" id="tbg-live-blue-score">0</strong>
-            <span class="tbg-live-team-label">BLUE</span>
-            <span class="tbg-live-team-dot"></span>
+            <span>${TEAM_NAMES.BLUE}</span>
         </div>
     `;
 
@@ -112,21 +104,15 @@ async function startGame(
     let lastRenderedClock = formatMatchClock(room.settings.durationSeconds);
     let lastRenderedLimit = room.settings.goalLimit;
 
-    // Top-right session HUD bar (Room Name + User + Leave Match + Sign Out)
     const hud = document.createElement("div");
     hud.className = "tbg-game-hud";
-    const displayLabel = escapeHtml(user.username || user.name || user.email);
-    const roomName = escapeHtml(room.name);
     hud.innerHTML = `
-        <span class="tbg-hud-room" title="${roomName}">ROOM ${roomName}</span>
-        <span class="tbg-hud-user" title="${escapeHtml(user.email)}">${displayLabel}</span>
+        <button type="button" id="tbg-game-leave-btn">Leave match</button>
+        <button type="button" id="tbg-signout-btn">Sign out</button>
         <span class="tbg-hud-error" id="tbg-game-hud-error" role="alert" hidden></span>
-        <button type="button" class="tbg-signout-btn" id="tbg-game-leave-btn">Leave Match</button>
-        <button type="button" class="tbg-signout-btn" id="tbg-signout-btn">Sign Out</button>
     `;
 
-    topBar.appendChild(scoreboard);
-    topBar.appendChild(hud);
+    topBar.append(roomLabel, scoreboard, hud);
     document.body.appendChild(topBar);
 
     const hudErrorEl = hud.querySelector<HTMLElement>("#tbg-game-hud-error");
@@ -184,7 +170,7 @@ async function startGame(
         } catch (err) {
             isLeaving = false;
             leaveBtn.disabled = false;
-            leaveBtn.textContent = "Leave Match";
+            leaveBtn.textContent = "Leave match";
             showHudError(
                 err instanceof Error
                     ? err.message
@@ -233,7 +219,7 @@ async function startGame(
     app = pixiApp;
     gameViewport.appendChild(app.canvas);
 
-    gameClient = new GameClient(app, socketClient, matchId, {
+    gameClient = new GameClient(app, gameViewport, socketClient, matchId, {
         onSnapshot: (snapshot) => {
             if (tornDown) return;
 
