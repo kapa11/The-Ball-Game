@@ -541,4 +541,86 @@ describe("M8.2 Client SnapshotInterpolator", () => {
             "Ball inside right goal clamps to right goal back wall - radius"
         );
     });
+
+    it("aligns per-player lastProcessedInputSeq with discrete snapshot selection without cross-player leakage", () => {
+        const interp = new SnapshotInterpolator({
+            interpolationDelayMs: 100,
+        });
+
+        interp.push(
+            makeSnapshot({
+                tick: 10,
+                serverTimeMs: 1000,
+                players: [
+                    {
+                        id: "p1",
+                        team: "RED",
+                        x: 300,
+                        y: 400,
+                        vx: 0,
+                        vy: 0,
+                        lastProcessedInputSeq: 4,
+                    },
+                    {
+                        id: "p2",
+                        team: "BLUE",
+                        x: 800,
+                        y: 400,
+                        vx: 0,
+                        vy: 0,
+                        lastProcessedInputSeq: 12,
+                    },
+                ],
+            }),
+            1000
+        );
+        interp.push(
+            makeSnapshot({
+                tick: 13,
+                serverTimeMs: 1050,
+                players: [
+                    {
+                        id: "p1",
+                        team: "RED",
+                        x: 320,
+                        y: 400,
+                        vx: 0,
+                        vy: 0,
+                        lastProcessedInputSeq: 6,
+                    },
+                    {
+                        id: "p2",
+                        team: "BLUE",
+                        x: 780,
+                        y: 400,
+                        vx: 0,
+                        vy: 0,
+                        lastProcessedInputSeq: 15,
+                    },
+                    {
+                        id: "p3_new",
+                        team: "RED",
+                        x: 250,
+                        y: 350,
+                        vx: 0,
+                        vy: 0,
+                        lastProcessedInputSeq: 2,
+                    },
+                ],
+            }),
+            1050
+        );
+
+        // t < 1 (renderTime = 1025, t = 0.5): existing players use A's ack, new player falls back to B's ack
+        const mid = interp.sample(1125)!;
+        assert.equal(mid.players.find((p) => p.id === "p1")?.lastProcessedInputSeq, 4);
+        assert.equal(mid.players.find((p) => p.id === "p2")?.lastProcessedInputSeq, 12);
+        assert.equal(mid.players.find((p) => p.id === "p3_new")?.lastProcessedInputSeq, 2);
+
+        // t >= 1 (renderTime = 1050): all players use B's ack, no cross-player leakage
+        const atB = interp.sample(1150)!;
+        assert.equal(atB.players.find((p) => p.id === "p1")?.lastProcessedInputSeq, 6);
+        assert.equal(atB.players.find((p) => p.id === "p2")?.lastProcessedInputSeq, 15);
+        assert.equal(atB.players.find((p) => p.id === "p3_new")?.lastProcessedInputSeq, 2);
+    });
 });
