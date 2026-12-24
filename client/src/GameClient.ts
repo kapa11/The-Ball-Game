@@ -12,6 +12,7 @@ import type { SimulationSnapshot } from "../../shared/game/game/SimulationSnapsh
 
 import type { SocketClient } from "./network/SocketClient";
 import { InputAckTracker } from "./network/InputAckTracker";
+import { LocalPlayerPredictor } from "./network/LocalPlayerPredictor";
 import { SnapshotInterpolator } from "./network/SnapshotInterpolator";
 import { Input } from "./input/Input";
 import { InputTransmitter } from "./input/InputTransmitter";
@@ -44,6 +45,7 @@ export class GameClient {
     readonly playerInputReader: PlayerInputReader;
     readonly inputTransmitter: InputTransmitter;
     readonly inputAckTracker = new InputAckTracker();
+    readonly localPlayerPredictor = new LocalPlayerPredictor();
     readonly snapshotInterpolator = new SnapshotInterpolator();
 
     /** What happens in the match, for the crowd and for sound later on. */
@@ -97,6 +99,7 @@ export class GameClient {
                 this.input.reset();
                 this.inputTransmitter.resetState();
                 this.inputAckTracker.reset();
+                this.localPlayerPredictor.reset();
                 this.snapshotInterpolator.reset();
                 this.latestSnapshot = null;
                 this.displaySnapshot = null;
@@ -104,12 +107,22 @@ export class GameClient {
             this.socketClient.onMessage((message: ServerMessage) => {
                 if (message.type === "welcome") {
                     this.playerId = message.playerId;
+                    if (this.latestSnapshot) {
+                        this.localPlayerPredictor.syncFromAuthoritativeSnapshot(
+                            this.latestSnapshot,
+                            this.playerId
+                        );
+                    }
                     console.log("Assigned player ID:", this.playerId);
                 }
 
                 if (message.type === "state") {
                     this.latestSnapshot = message.snapshot;
                     this.inputAckTracker.updateFromSnapshot(
+                        message.snapshot,
+                        this.playerId
+                    );
+                    this.localPlayerPredictor.syncFromAuthoritativeSnapshot(
                         message.snapshot,
                         this.playerId
                     );
@@ -125,6 +138,7 @@ export class GameClient {
                 this.matchStatus = data.status;
                 this.inputTransmitter.resetState();
                 this.inputAckTracker.reset();
+                this.localPlayerPredictor.reset();
                 this.snapshotInterpolator.reset();
                 this.latestSnapshot = null;
                 this.displaySnapshot = null;
@@ -137,6 +151,7 @@ export class GameClient {
                 this.matchStatus = data.status;
                 this.inputTransmitter.resetState();
                 this.inputAckTracker.reset();
+                this.localPlayerPredictor.reset();
                 this.snapshotInterpolator.reset();
                 this.latestSnapshot = null;
                 this.displaySnapshot = null;
@@ -213,6 +228,7 @@ export class GameClient {
         this.latestSnapshot = null;
         this.displaySnapshot = null;
         this.inputAckTracker.reset();
+        this.localPlayerPredictor.reset();
         this.snapshotInterpolator.reset();
 
         for (const unsubscribe of this.unsubscribers) {
@@ -254,13 +270,22 @@ export class GameClient {
         const playerInput: PlayerInput = this.playerInputReader.read();
 
         if (this.socketClient.isConnected() && this.matchStatus === "PLAYING") {
-            this.inputTransmitter.sendIfNeeded(playerInput, performance.now());
+            const nowMs = performance.now();
+            this.inputTransmitter.sendIfNeeded(playerInput, nowMs);
+            this.localPlayerPredictor.update(
+                dt,
+                playerInput,
+                this.inputTransmitter.getLastSeq(),
+                nowMs
+            );
         }
 
-        // Sample the buffered interpolated snapshot for the current frame.
-        const renderSnapshot = this.snapshotInterpolator.sample(
+        // Sample interpolated remote players + ball, then overlay predicted local player.
+        const interpolatedSnapshot = this.snapshotInterpolator.sample(
             performance.now()
         );
+        const renderSnapshot =
+            this.localPlayerPredictor.composeSnapshot(interpolatedSnapshot);
         this.displaySnapshot = renderSnapshot;
 
         // Notices goals and kick-offs, before they are drawn.

@@ -91,6 +91,7 @@ interface ActiveMatch {
     lastInputAtMs: Map<string, number>;
     lastInputSeq: Map<string, number>;
     lastProcessedInputSeq: Map<string, number>;
+    lastProcessedInputTicks: Map<string, number>;
     participants: Map<string, MatchParticipant>;
     createdAt: Date;
     startedAt: Date | null;
@@ -254,6 +255,7 @@ export class MatchManager {
             lastInputAtMs: new Map<string, number>(),
             lastInputSeq: new Map<string, number>(),
             lastProcessedInputSeq: new Map<string, number>(),
+            lastProcessedInputTicks: new Map<string, number>(),
             participants: new Map<string, MatchParticipant>(),
             createdAt: new Date(this.wallClockNow()),
             startedAt: null,
@@ -454,6 +456,7 @@ export class MatchManager {
             // from the previous socket cannot carry over.
             match.lastInputSeq.delete(player.playerId);
             match.lastProcessedInputSeq.set(player.playerId, 0);
+            match.lastProcessedInputTicks.set(player.playerId, 0);
             match.lastInputAtMs.delete(player.playerId);
             match.lastRawKickState.delete(player.playerId);
             match.inputs.set(player.playerId, createNeutralInput());
@@ -498,6 +501,7 @@ export class MatchManager {
         match.game.addPlayer(player.playerId, team);
         match.inputs.set(player.playerId, createNeutralInput());
         match.lastProcessedInputSeq.set(player.playerId, 0);
+        match.lastProcessedInputTicks.set(player.playerId, 0);
         this.playerToMatchId.set(player.playerId, matchId);
 
         const summary = this.toSummary(match);
@@ -531,6 +535,7 @@ export class MatchManager {
         match.lastInputAtMs.delete(playerId);
         match.lastInputSeq.delete(playerId);
         match.lastProcessedInputSeq.delete(playerId);
+        match.lastProcessedInputTicks.delete(playerId);
 
         const summaryAfterLeave = this.toSummary(match);
         if (participant) {
@@ -604,10 +609,12 @@ export class MatchManager {
         match.lastInputAtMs.clear();
         match.lastInputSeq.clear();
         match.lastProcessedInputSeq.clear();
+        match.lastProcessedInputTicks.clear();
         for (const participant of match.participants.values()) {
             if (participant.connected) {
                 match.inputs.set(participant.playerId, createNeutralInput());
                 match.lastProcessedInputSeq.set(participant.playerId, 0);
+                match.lastProcessedInputTicks.set(participant.playerId, 0);
             }
         }
 
@@ -727,6 +734,7 @@ export class MatchManager {
             }
         }
 
+        const wasPlaying = match.game.matchState.state === GameState.PLAYING;
         const prevRedScore = match.redScore;
         const prevBlueScore = match.blueScore;
         const authoritativeElapsed =
@@ -745,11 +753,27 @@ export class MatchManager {
         match.tick += 1;
 
         // Advance per-player acknowledgements only after the simulation step
-        // has actually consumed the inputs.
+        // has actually consumed the inputs. Track per-sequence tick progress
+        // strictly during PLAYING; reset tick progress during non-PLAYING
+        // phases (GOAL_SCORED / RESETTING) so the first PLAYING tick after
+        // kickoff always starts at tick index 1.
+        if (!wasPlaying) {
+            for (const playerId of match.inputs.keys()) {
+                match.lastProcessedInputTicks.set(playerId, 0);
+            }
+        }
         for (const [playerId, consumedSeq] of consumedSeqByPlayer) {
             const prevAck = match.lastProcessedInputSeq.get(playerId) ?? 0;
             if (consumedSeq > prevAck) {
                 match.lastProcessedInputSeq.set(playerId, consumedSeq);
+                match.lastProcessedInputTicks.set(
+                    playerId,
+                    wasPlaying ? 1 : 0
+                );
+            } else if (wasPlaying && consumedSeq === prevAck && prevAck > 0) {
+                const prevTicks =
+                    match.lastProcessedInputTicks.get(playerId) ?? 0;
+                match.lastProcessedInputTicks.set(playerId, prevTicks + 1);
             }
         }
 
@@ -784,9 +808,10 @@ export class MatchManager {
             this.hooks.onMatchSnapshot?.(match.id, snapshot);
             match.lastBroadcastTime = tickStartMs;
             this.completeMatch(matchId);
-        } else if (hadKick || goalScored) {
-            // Immediately broadcast kick and goal events, bypassing the 20 Hz throttle.
-            // Uses the current simulation tick without incrementing it.
+        } else if ((wasPlaying && hadKick) || goalScored) {
+            // Immediately broadcast kick (during PLAYING only) and goal events,
+            // bypassing the 20 Hz throttle. Uses the current simulation tick
+            // without incrementing it.
             this.hooks.onMatchSnapshot?.(match.id, snapshot);
             match.lastBroadcastTime = tickStartMs;
         }
@@ -975,6 +1000,7 @@ export class MatchManager {
         match.lastInputAtMs.clear();
         match.lastInputSeq.clear();
         match.lastProcessedInputSeq.clear();
+        match.lastProcessedInputTicks.clear();
         this.activeMatches.delete(matchId);
     }
 
@@ -988,6 +1014,8 @@ export class MatchManager {
                 ...player,
                 lastProcessedInputSeq:
                     match.lastProcessedInputSeq.get(player.id) ?? 0,
+                lastProcessedInputTicks:
+                    match.lastProcessedInputTicks.get(player.id) ?? 0,
             })),
         };
     }

@@ -350,6 +350,7 @@ export class SnapshotInterpolator {
             out.vx = p.vx;
             out.vy = p.vy;
             out.lastProcessedInputSeq = p.lastProcessedInputSeq;
+            out.lastProcessedInputTicks = p.lastProcessedInputTicks;
             this.outputPlayers[i] = out;
         }
 
@@ -410,10 +411,9 @@ export class SnapshotInterpolator {
 
             out.id = pB.id;
             out.team = pB.team;
-            out.lastProcessedInputSeq =
-                t >= 1
-                    ? pB.lastProcessedInputSeq
-                    : (pA?.lastProcessedInputSeq ?? pB.lastProcessedInputSeq);
+            const ackSource = t >= 1 || !pA ? pB : pA;
+            out.lastProcessedInputSeq = ackSource.lastProcessedInputSeq;
+            out.lastProcessedInputTicks = ackSource.lastProcessedInputTicks;
 
             if (pA && pA.team === pB.team) {
                 const dx = pB.x - pA.x;
@@ -512,6 +512,7 @@ export class SnapshotInterpolator {
             out.vx = isFrozen ? 0 : p.vx;
             out.vy = isFrozen ? 0 : p.vy;
             out.lastProcessedInputSeq = p.lastProcessedInputSeq;
+            out.lastProcessedInputTicks = p.lastProcessedInputTicks;
             this.outputPlayers[i] = out;
         }
 

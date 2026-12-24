@@ -10,6 +10,7 @@ export interface SimulationSnapshot {
         vx: number;
         vy: number;
         lastProcessedInputSeq?: number;
+        lastProcessedInputTicks?: number;
     }[];
 
     ball: {
