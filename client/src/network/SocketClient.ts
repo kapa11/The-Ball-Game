@@ -24,7 +24,9 @@ export class SocketClient {
 
     public connect(): Socket {
         if (this.socket) {
-            if (!this.socket.connected) {
+            // Not while it is still connecting: that would open a second connection, and the
+            // server closes the first one along with anything already asked on it.
+            if (!this.socket.connected && !this.socket.active) {
                 this.socket.connect();
             }
             return this.socket;

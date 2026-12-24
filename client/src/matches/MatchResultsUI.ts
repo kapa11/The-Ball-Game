@@ -21,6 +21,21 @@ export interface MatchResultsFallback {
 
 type Match = MatchDetailResponse["match"];
 
+/** The saved match, or null if it can't be loaded. Never fails. */
+export async function loadMatchResult(matchId: string): Promise<Match | null> {
+    // The server saves the match as it ends, so its record can come a moment later.
+    for (const delay of [0, 350, 750]) {
+        if (delay > 0) await new Promise((r) => setTimeout(r, delay));
+        try {
+            const match = await getMatchDetail(matchId);
+            if (match.status !== "PLAYING") return match;
+        } catch {
+            // Try again, then show what the match itself said.
+        }
+    }
+    return null;
+}
+
 interface ResultPlayer {
     playerId: string;
     displayName: string;
@@ -33,6 +48,7 @@ export class MatchResultsUI {
     private readonly container: HTMLElement;
     private readonly user: AuthenticatedUser;
     private readonly fallback: MatchResultsFallback;
+    private readonly result: Promise<Match | null>;
     private readonly onReturnToDashboard: () => void;
     private readonly onSignOut: () => void;
     private rootEl: HTMLElement | null = null;
@@ -46,8 +62,10 @@ export class MatchResultsUI {
         callbacks: {
             onReturnToDashboard: () => void;
             onSignOut: () => void;
-        }
+        },
+        result: Promise<Match | null> = loadMatchResult(fallback.matchId)
     ) {
+        this.result = result;
         this.container = container;
         this.user = user;
         this.fallback = fallback;
@@ -74,22 +92,8 @@ export class MatchResultsUI {
     }
 
     private async load(): Promise<void> {
-        // The server saves the match as it ends, so its record can come a moment later.
-        for (const delay of [0, 350, 750]) {
-            if (delay > 0) await new Promise((r) => setTimeout(r, delay));
-            if (this.destroyed) return;
-            try {
-                const match = await getMatchDetail(this.fallback.matchId);
-                if (this.destroyed) return;
-                if (match.status !== "PLAYING") {
-                    this.render(match);
-                    return;
-                }
-            } catch {
-                // Try again, then show what the match itself said.
-            }
-        }
-        if (!this.destroyed) this.render(null);
+        const match = await this.result;
+        if (!this.destroyed) this.render(match);
     }
 
     /** Shows the saved match, or what the match itself said while it isn't saved yet. */
