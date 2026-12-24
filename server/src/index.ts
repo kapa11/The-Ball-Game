@@ -1,15 +1,17 @@
 import "dotenv/config";
+import { timingSafeEqual } from "node:crypto";
 import { Server } from "socket.io";
 import { eq } from "drizzle-orm";
 import type {
     ClientMessage,
     MatchAbandonedPayload,
     MatchJoinedPayload,
+    NetPongPayload,
     RoomActionAck,
     RoomMatchStartingPayload,
     SimpleActionAck,
 } from "../../shared/protocol.ts";
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage } from "node:http";
 import { ALLOWED_ORIGIN, handleCors, sendJson } from "./api/http.ts";
 import { createMatchesRequestHandler } from "./api/matches.ts";
 import { handleProfileRequest } from "./api/profile.ts";
@@ -32,6 +34,7 @@ import {
     isTransientNetworkOrDnsError,
     withTransientDbRetry,
 } from "./net/dnsResilience.ts";
+import { ServerPerfMonitor } from "./metrics/ServerPerfMonitor.ts";
 import { RoomManager } from "./room/RoomManager.ts";
 
 interface SocketData {
@@ -42,6 +45,46 @@ const handleMatchesRequest = createMatchesRequestHandler({
     store: new DrizzleMatchReadStore(),
     validateToken: validateSession,
 });
+
+const DEBUG_METRICS_ENABLED = process.env.TBG_DEBUG_METRICS === "1";
+const PERF_MONITOR_ENABLED =
+    DEBUG_METRICS_ENABLED ||
+    process.env.TBG_PERF_METRICS === "1" ||
+    process.env.TBG_TIMING_TELEMETRY === "1";
+
+function isLoopbackAddress(address: string | undefined): boolean {
+    if (!address) return false;
+    return (
+        address === "127.0.0.1" ||
+        address === "::1" ||
+        address === "::ffff:127.0.0.1"
+    );
+}
+
+function isAuthorizedDebugMetricsRequest(req: IncomingMessage): boolean {
+    if (!DEBUG_METRICS_ENABLED) {
+        return false;
+    }
+
+    const configuredToken = process.env.TBG_DEBUG_METRICS_TOKEN?.trim();
+    if (configuredToken) {
+        const headerValue = req.headers["x-debug-metrics-token"];
+        const provided =
+            typeof headerValue === "string" ? headerValue.trim() : "";
+        if (!provided) return false;
+        const expectedBuf = Buffer.from(configuredToken, "utf8");
+        const providedBuf = Buffer.from(provided, "utf8");
+        if (expectedBuf.length !== providedBuf.length) return false;
+        return timingSafeEqual(expectedBuf, providedBuf);
+    }
+
+    // Without an explicit debug token, allow loopback inspection only (and never behind a forwarded public proxy).
+    const forwardedFor = req.headers["x-forwarded-for"];
+    if (forwardedFor) {
+        return false;
+    }
+    return isLoopbackAddress(req.socket.remoteAddress);
+}
 
 const httpServer = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
@@ -59,6 +102,23 @@ const httpServer = createServer((req, res) => {
 
     if (pathname === "/api/matches" || pathname.startsWith("/api/matches/")) {
         void handleMatchesRequest(req, res);
+        return;
+    }
+
+    if (pathname === "/api/debug/metrics") {
+        if (!DEBUG_METRICS_ENABLED) {
+            sendJson(res, 404, { error: "Not found" });
+            return;
+        }
+        if (req.method !== "GET") {
+            sendJson(res, 405, { error: "Method not allowed" });
+            return;
+        }
+        if (!isAuthorizedDebugMetricsRequest(req)) {
+            sendJson(res, 403, { error: "Forbidden" });
+            return;
+        }
+        sendJson(res, 200, serverPerfMonitor.getSnapshot());
         return;
     }
 
@@ -317,6 +377,13 @@ const matchManager = new MatchManager({
         },
     },
 });
+
+const serverPerfMonitor = new ServerPerfMonitor({
+    getMatchesTelemetry: () => matchManager.getAllMatchTimingTelemetry(),
+});
+if (PERF_MONITOR_ENABLED) {
+    serverPerfMonitor.start();
+}
 
 function safeAck<T>(ack: unknown, response: T): void {
     if (typeof ack === "function") {
@@ -625,6 +692,24 @@ io.on("connection", async (socket) => {
         }
     });
 
+    socket.on("net:ping", (payload: unknown, ack?: unknown) => {
+        if (activeSocketsByPlayerId.get(playerId) !== socket.id) {
+            return;
+        }
+        if (typeof payload !== "object" || payload === null) {
+            return;
+        }
+        const clientSentAtMs = (payload as { clientSentAtMs?: unknown })
+            .clientSentAtMs;
+        if (
+            typeof clientSentAtMs !== "number" ||
+            !Number.isFinite(clientSentAtMs)
+        ) {
+            return;
+        }
+        safeAck<NetPongPayload>(ack, { clientSentAtMs });
+    });
+
     socket.on("message", (message: ClientMessage) => {
         if (activeSocketsByPlayerId.get(playerId) !== socket.id) {
             return;
@@ -737,6 +822,7 @@ function handleShutdown(signal: string): void {
     shuttingDown = true;
 
     console.log(`Received ${signal}; shutting down server cleanly...`);
+    serverPerfMonitor.stop();
     matchPersistence.stopBackgroundRetry();
     matchManager.shutdown();
     roomManager.shutdown();

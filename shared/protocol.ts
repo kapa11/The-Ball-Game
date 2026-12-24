@@ -163,6 +163,14 @@ export type SimpleActionAck =
     | { ok: true }
     | { ok: false; error: string };
 
+export type NetPingPayload = {
+    clientSentAtMs: number;
+};
+
+export type NetPongPayload = {
+    clientSentAtMs: number;
+};
+
 export type MatchHistoryParticipant = {
     playerId: string;
     username: string;

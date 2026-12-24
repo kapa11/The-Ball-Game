@@ -117,6 +117,8 @@ export class SnapshotInterpolator {
     private lastAcceptedTick = -1;
     private clockGap = Infinity;
     private lastRenderTimeMs: number | null = null;
+    private extrapolationFrames = 0;
+    private freezeFrames = 0;
 
     // Pre-allocated scratch / output structures to avoid per-frame GC allocations.
     private readonly playerLookupA = new Map<
@@ -174,11 +176,27 @@ export class SnapshotInterpolator {
         return this.lastRenderTimeMs;
     }
 
+    public getMetrics(): {
+        bufferedCount: number;
+        lastAcceptedTick: number;
+        extrapolationFrames: number;
+        freezeFrames: number;
+    } {
+        return {
+            bufferedCount: this.buffer.length,
+            lastAcceptedTick: this.lastAcceptedTick,
+            extrapolationFrames: this.extrapolationFrames,
+            freezeFrames: this.freezeFrames,
+        };
+    }
+
     public reset(): void {
         this.buffer.length = 0;
         this.lastAcceptedTick = -1;
         this.clockGap = Infinity;
         this.lastRenderTimeMs = null;
+        this.extrapolationFrames = 0;
+        this.freezeFrames = 0;
         this.playerLookupA.clear();
         this.outputPlayers.length = 0;
     }
@@ -491,6 +509,10 @@ export class SnapshotInterpolator {
         }
 
         const isFrozen = overshootMs > this.maxExtrapolationMs;
+        this.extrapolationFrames += 1;
+        if (isFrozen) {
+            this.freezeFrames += 1;
+        }
         const extrapSec =
             Math.min(overshootMs, this.maxExtrapolationMs) / 1000;
 

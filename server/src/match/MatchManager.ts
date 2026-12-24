@@ -4,6 +4,10 @@ import { Game } from "../../../shared/game/Game.ts";
 import { GameState } from "../../../shared/game/game/GameState.ts";
 import type { PlayerInputs, Team } from "../../../shared/game/game/PlayerData.ts";
 import type { SimulationSnapshot } from "../../../shared/game/game/SimulationSnapshot.ts";
+import {
+    WindowedStats,
+    type PercentileSummary,
+} from "../../../shared/metrics/WindowedStats.ts";
 import type {
     MatchParticipantPayload,
     MatchSettings,
@@ -65,6 +69,10 @@ export interface MatchTimingTelemetry {
     maxSchedulingDelayMs: number;
     catchUpSteps: number;
     droppedSteps: number;
+    tickDurationMs: PercentileSummary;
+    schedulingDelayMs: PercentileSummary;
+    broadcastIntervalMs: PercentileSummary;
+    emitDurationMs: PercentileSummary;
 }
 
 interface InternalTimingTelemetry {
@@ -79,6 +87,11 @@ interface InternalTimingTelemetry {
     windowSteps: number;
     lastStepsPerSecond: number;
     lastLoggedAtMs: number;
+    lastEmittedAtMs: number | null;
+    tickDurationStats: WindowedStats;
+    schedulingDelayStats: WindowedStats;
+    broadcastIntervalStats: WindowedStats;
+    emitDurationStats: WindowedStats;
 }
 
 interface ActiveMatch {
@@ -162,6 +175,35 @@ const DEFAULT_STALE_INPUT_TIMEOUT_MS = 750;
 const DEFAULT_MAX_CATCH_UP_STEPS = 5;
 const DEFAULT_TELEMETRY_LOG_INTERVAL_MS = 10_000;
 const TELEMETRY_SPS_WINDOW_MS = 1_000;
+const TELEMETRY_TICK_WINDOW_CAPACITY = 600;
+const TELEMETRY_BROADCAST_WINDOW_CAPACITY = 200;
+
+function createInternalTimingTelemetry(
+    monoNow: number
+): InternalTimingTelemetry {
+    return {
+        totalSteps: 0,
+        totalTickDurationMs: 0,
+        maxTickDurationMs: 0,
+        lastSchedulingDelayMs: 0,
+        maxSchedulingDelayMs: 0,
+        catchUpSteps: 0,
+        droppedSteps: 0,
+        windowStartMs: monoNow,
+        windowSteps: 0,
+        lastStepsPerSecond: 0,
+        lastLoggedAtMs: monoNow,
+        lastEmittedAtMs: null,
+        tickDurationStats: new WindowedStats(TELEMETRY_TICK_WINDOW_CAPACITY),
+        schedulingDelayStats: new WindowedStats(TELEMETRY_TICK_WINDOW_CAPACITY),
+        broadcastIntervalStats: new WindowedStats(
+            TELEMETRY_BROADCAST_WINDOW_CAPACITY
+        ),
+        emitDurationStats: new WindowedStats(
+            TELEMETRY_BROADCAST_WINDOW_CAPACITY
+        ),
+    };
+}
 
 function createNeutralInput(): PlayerInput {
     return {
@@ -226,7 +268,8 @@ export class MatchManager {
             this.autoTick;
         this.enableTelemetryLogging =
             options.enableTelemetryLogging ??
-            process.env.TBG_TIMING_TELEMETRY === "1";
+            (process.env.TBG_TIMING_TELEMETRY === "1" ||
+                process.env.TBG_PERF_METRICS === "1");
         this.telemetryLogIntervalMs =
             options.telemetryLogIntervalMs ?? DEFAULT_TELEMETRY_LOG_INTERVAL_MS;
         this.hooks = options.hooks ?? {};
@@ -270,19 +313,7 @@ export class MatchManager {
             expectedCallbackAtMs: null,
             loopTimer: null,
             lastBroadcastTime: -Infinity,
-            telemetry: {
-                totalSteps: 0,
-                totalTickDurationMs: 0,
-                maxTickDurationMs: 0,
-                lastSchedulingDelayMs: 0,
-                maxSchedulingDelayMs: 0,
-                catchUpSteps: 0,
-                droppedSteps: 0,
-                windowStartMs: monoNow,
-                windowSteps: 0,
-                lastStepsPerSecond: 0,
-                lastLoggedAtMs: monoNow,
-            },
+            telemetry: createInternalTimingTelemetry(monoNow),
         };
 
         this.activeMatches.set(id, match);
@@ -372,7 +403,22 @@ export class MatchManager {
             maxSchedulingDelayMs: t.maxSchedulingDelayMs,
             catchUpSteps: t.catchUpSteps,
             droppedSteps: t.droppedSteps,
+            tickDurationMs: t.tickDurationStats.getSummary(),
+            schedulingDelayMs: t.schedulingDelayStats.getSummary(),
+            broadcastIntervalMs: t.broadcastIntervalStats.getSummary(),
+            emitDurationMs: t.emitDurationStats.getSummary(),
         };
+    }
+
+    public getAllMatchTimingTelemetry(): MatchTimingTelemetry[] {
+        const results: MatchTimingTelemetry[] = [];
+        for (const matchId of this.activeMatches.keys()) {
+            const telemetry = this.getMatchTimingTelemetry(matchId);
+            if (telemetry) {
+                results.push(telemetry);
+            }
+        }
+        return results;
     }
 
     public getFinishedMatch(matchId: string): MatchArchiveRecord | null {
@@ -588,19 +634,7 @@ export class MatchManager {
         match.lastLoopAtMs = monoNow;
         match.expectedCallbackAtMs = null;
         match.lastBroadcastTime = -Infinity;
-        match.telemetry = {
-            totalSteps: 0,
-            totalTickDurationMs: 0,
-            maxTickDurationMs: 0,
-            lastSchedulingDelayMs: 0,
-            maxSchedulingDelayMs: 0,
-            catchUpSteps: 0,
-            droppedSteps: 0,
-            windowStartMs: monoNow,
-            windowSteps: 0,
-            lastStepsPerSecond: 0,
-            lastLoggedAtMs: monoNow,
-        };
+        match.telemetry = createInternalTimingTelemetry(monoNow);
         match.redScore = 0;
         match.blueScore = 0;
         match.game.resetForKickoff();
@@ -805,15 +839,13 @@ export class MatchManager {
 
         if (snapshot.phase === GameState.FINISHED) {
             // Emit the final FINISHED snapshot before completeMatch() triggers room cleanup.
-            this.hooks.onMatchSnapshot?.(match.id, snapshot);
-            match.lastBroadcastTime = tickStartMs;
+            this.emitMatchSnapshot(match, snapshot, tickStartMs);
             this.completeMatch(matchId);
         } else if ((wasPlaying && hadKick) || goalScored) {
             // Immediately broadcast kick (during PLAYING only) and goal events,
             // bypassing the 20 Hz throttle. Uses the current simulation tick
             // without incrementing it.
-            this.hooks.onMatchSnapshot?.(match.id, snapshot);
-            match.lastBroadcastTime = tickStartMs;
+            this.emitMatchSnapshot(match, snapshot, tickStartMs);
         }
 
         return snapshot;
@@ -842,6 +874,7 @@ export class MatchManager {
                 callbackNowMs - match.expectedCallbackAtMs
             );
             match.telemetry.lastSchedulingDelayMs = delayMs;
+            match.telemetry.schedulingDelayStats.record(delayMs);
             if (delayMs > match.telemetry.maxSchedulingDelayMs) {
                 match.telemetry.maxSchedulingDelayMs = delayMs;
             }
@@ -895,8 +928,7 @@ export class MatchManager {
         ) {
             const nowMs = this.monotonicNow();
             if (nowMs - match.lastBroadcastTime >= this.broadcastIntervalMs) {
-                this.hooks.onMatchSnapshot?.(match.id, latestSnapshot);
-                match.lastBroadcastTime = nowMs;
+                this.emitMatchSnapshot(match, latestSnapshot, nowMs);
             }
         }
 
@@ -1028,6 +1060,27 @@ export class MatchManager {
         this.playerToMatchId.clear();
     }
 
+    private emitMatchSnapshot(
+        match: ActiveMatch,
+        snapshot: SimulationSnapshot,
+        broadcastTimeMs: number
+    ): void {
+        const t = match.telemetry;
+        const emitStartMs = this.monotonicNow();
+        if (t.lastEmittedAtMs !== null) {
+            t.broadcastIntervalStats.record(
+                Math.max(0, emitStartMs - t.lastEmittedAtMs)
+            );
+        }
+        t.lastEmittedAtMs = emitStartMs;
+
+        this.hooks.onMatchSnapshot?.(match.id, snapshot);
+
+        const emitEndMs = this.monotonicNow();
+        t.emitDurationStats.record(Math.max(0, emitEndMs - emitStartMs));
+        match.lastBroadcastTime = broadcastTimeMs;
+    }
+
     private recordTickTelemetry(
         match: ActiveMatch,
         nowMonotonicMs: number,
@@ -1036,6 +1089,7 @@ export class MatchManager {
         const t = match.telemetry;
         t.totalSteps += 1;
         t.totalTickDurationMs += tickDurationMs;
+        t.tickDurationStats.record(tickDurationMs);
         if (tickDurationMs > t.maxTickDurationMs) {
             t.maxTickDurationMs = tickDurationMs;
         }
@@ -1061,6 +1115,14 @@ export class MatchManager {
                     sps: Number(summary.stepsPerSecond.toFixed(1)),
                     avgTickMs: Number(summary.avgTickDurationMs.toFixed(3)),
                     maxTickMs: Number(summary.maxTickDurationMs.toFixed(3)),
+                    tickP95Ms: Number(summary.tickDurationMs.p95.toFixed(3)),
+                    schedP95Ms: Number(
+                        summary.schedulingDelayMs.p95.toFixed(2)
+                    ),
+                    broadcastP95Ms: Number(
+                        summary.broadcastIntervalMs.p95.toFixed(2)
+                    ),
+                    emitP95Ms: Number(summary.emitDurationMs.p95.toFixed(3)),
                     maxDelayMs: Number(summary.maxSchedulingDelayMs.toFixed(2)),
                     catchUpSteps: summary.catchUpSteps,
                     droppedSteps: summary.droppedSteps,

@@ -6,6 +6,10 @@ import { Vector2 } from "../../../shared/game/math/Vector2.ts";
 import { Field } from "../../../shared/game/objects/Field.ts";
 import { Player } from "../../../shared/game/objects/Player.ts";
 import { CollisionSystem } from "../../../shared/game/physics/CollisionSystem.ts";
+import {
+    WindowedStats,
+    type PercentileSummary,
+} from "../../../shared/metrics/WindowedStats.ts";
 import type { PlayerInput } from "../../../shared/protocol.ts";
 
 export interface LocalPlayerPredictorOptions {
@@ -43,6 +47,17 @@ export interface PredictedStepEntry {
     readonly stepIndexInSeq: number;
     readonly input: Readonly<PlayerInput>;
     readonly timestampMs: number;
+}
+
+export interface LocalPlayerPredictorMetrics {
+    visualOffsetMagnitude: PercentileSummary & { current: number };
+    hardSnapCount: number;
+    largeOffsetSnapCount: number;
+    historyTruncationCount: number;
+    truncationResyncCount: number;
+    reconciliationCount: number;
+    reconciliationsPerSecond: number;
+    pendingInputCount: number;
 }
 
 const DEFAULT_FIXED_DT = 1 / 60;
@@ -179,6 +194,18 @@ export class LocalPlayerPredictor {
     private visualOffsetX = 0;
     private visualOffsetY = 0;
 
+    // Performance & reconciliation instrumentation (read-only metrics).
+    private readonly visualOffsetMagnitudeStats = new WindowedStats(200);
+    private hardSnapCount = 0;
+    private largeOffsetSnapCount = 0;
+    private historyTruncationCount = 0;
+    private truncationResyncCount = 0;
+    private reconciliationCount = 0;
+    private reconWindowStartMs: number | null = null;
+    private reconWindowCount = 0;
+    private lastReconciliationsPerSecond = 0;
+    private lastReconClockMs: number | null = null;
+
     // Pre-allocated output structures so composing display snapshots allocates zero garbage.
     private readonly playerPool: SimulationSnapshot["players"][number][] = [];
     private readonly outputPlayers: SimulationSnapshot["players"][number][] = [];
@@ -305,6 +332,37 @@ export class LocalPlayerPredictor {
         return this.lastReconciledTick;
     }
 
+    public getMetrics(nowMs?: number): LocalPlayerPredictorMetrics {
+        let reconciliationsPerSecond = this.lastReconciliationsPerSecond;
+        const refNow = nowMs ?? this.lastReconClockMs;
+        if (
+            reconciliationsPerSecond === 0 &&
+            this.reconWindowStartMs !== null &&
+            refNow !== null &&
+            this.reconWindowCount > 0
+        ) {
+            const elapsedMs = refNow - this.reconWindowStartMs;
+            if (elapsedMs > 0) {
+                reconciliationsPerSecond =
+                    (this.reconWindowCount * 1000) / elapsedMs;
+            }
+        }
+
+        return {
+            visualOffsetMagnitude: {
+                ...this.visualOffsetMagnitudeStats.getSummary(),
+                current: Math.hypot(this.visualOffsetX, this.visualOffsetY),
+            },
+            hardSnapCount: this.hardSnapCount,
+            largeOffsetSnapCount: this.largeOffsetSnapCount,
+            historyTruncationCount: this.historyTruncationCount,
+            truncationResyncCount: this.truncationResyncCount,
+            reconciliationCount: this.reconciliationCount,
+            reconciliationsPerSecond,
+            pendingInputCount: this.inputHistory.length,
+        };
+    }
+
     public reset(): void {
         this.initialized = false;
         this.playerId = null;
@@ -322,6 +380,16 @@ export class LocalPlayerPredictor {
         this.accumulatorSec = 0;
         this.visualOffsetX = 0;
         this.visualOffsetY = 0;
+        this.visualOffsetMagnitudeStats.reset();
+        this.hardSnapCount = 0;
+        this.largeOffsetSnapCount = 0;
+        this.historyTruncationCount = 0;
+        this.truncationResyncCount = 0;
+        this.reconciliationCount = 0;
+        this.reconWindowStartMs = null;
+        this.reconWindowCount = 0;
+        this.lastReconciliationsPerSecond = 0;
+        this.lastReconClockMs = null;
         this.inputHistory.length = 0;
         this.player.physicsPosition = new Vector2();
         this.player.velocity = new Vector2();
@@ -336,7 +404,8 @@ export class LocalPlayerPredictor {
      */
     public syncFromAuthoritativeSnapshot(
         snapshot: SimulationSnapshot,
-        localPlayerId: string | null
+        localPlayerId: string | null,
+        nowMs?: number
     ): void {
         if (!localPlayerId) {
             return;
@@ -416,6 +485,9 @@ export class LocalPlayerPredictor {
 
         // Hard snap: initial sync, identity/team change, or phase transition / non-PLAYING.
         if (isHardSnap) {
+            if (this.initialized) {
+                this.hardSnapCount += 1;
+            }
             this.player.physicsPosition = new Vector2(
                 authPlayer.x,
                 authPlayer.y
@@ -510,6 +582,7 @@ export class LocalPlayerPredictor {
         //    use an explicit resynchronization policy: discard the unbridgeable history
         //    and smoothly (or hard) correct from authoritative state.
         if (hasTruncationGap) {
+            this.truncationResyncCount += 1;
             this.inputHistory.length = 0;
             this.lastTruncatedSeq = 0;
             this.lastTruncatedStepIndexInSeq = 0;
@@ -580,11 +653,40 @@ export class LocalPlayerPredictor {
         const newOffsetX = prevRender.x - this.player.physicsPosition.x;
         const newOffsetY = prevRender.y - this.player.physicsPosition.y;
         const offsetDistSq = newOffsetX * newOffsetX + newOffsetY * newOffsetY;
+        const offsetDist = Math.sqrt(offsetDistSq);
 
-        if (
-            offsetDistSq > this.maxVisualOffsetSq ||
-            offsetDistSq <= this.visualOffsetEpsilonSq
-        ) {
+        this.reconciliationCount += 1;
+        this.visualOffsetMagnitudeStats.record(offsetDist);
+        const clockMs =
+            typeof nowMs === "number" && Number.isFinite(nowMs)
+                ? nowMs
+                : typeof snapshot.serverTimeMs === "number" &&
+                    Number.isFinite(snapshot.serverTimeMs)
+                  ? snapshot.serverTimeMs
+                  : null;
+        if (clockMs !== null) {
+            this.lastReconClockMs = clockMs;
+            if (this.reconWindowStartMs === null) {
+                this.reconWindowStartMs = clockMs;
+                this.reconWindowCount = 1;
+            } else {
+                this.reconWindowCount += 1;
+                const windowElapsedMs = clockMs - this.reconWindowStartMs;
+                if (windowElapsedMs >= 1_000) {
+                    this.lastReconciliationsPerSecond =
+                        (this.reconWindowCount * 1000) / windowElapsedMs;
+                    this.reconWindowStartMs = clockMs;
+                    this.reconWindowCount = 0;
+                }
+            }
+        }
+
+        if (offsetDistSq > this.maxVisualOffsetSq) {
+            this.hardSnapCount += 1;
+            this.largeOffsetSnapCount += 1;
+            this.visualOffsetX = 0;
+            this.visualOffsetY = 0;
+        } else if (offsetDistSq <= this.visualOffsetEpsilonSq) {
             this.visualOffsetX = 0;
             this.visualOffsetY = 0;
         } else {
@@ -783,6 +885,7 @@ export class LocalPlayerPredictor {
         if (this.inputHistory.length > this.maxHistoryEntries) {
             const overflow = this.inputHistory.length - this.maxHistoryEntries;
             const lastDropped = this.inputHistory[overflow - 1];
+            this.historyTruncationCount += overflow;
             this.markTruncated(lastDropped.seq, lastDropped.stepIndexInSeq);
             this.inputHistory.splice(0, overflow);
         }
@@ -803,6 +906,7 @@ export class LocalPlayerPredictor {
         }
         if (expiredCount > 0) {
             const lastDropped = this.inputHistory[expiredCount - 1];
+            this.historyTruncationCount += expiredCount;
             this.markTruncated(lastDropped.seq, lastDropped.stepIndexInSeq);
             this.inputHistory.splice(0, expiredCount);
         }

@@ -11,8 +11,15 @@ import type {
 import type { SimulationSnapshot } from "../../shared/game/game/SimulationSnapshot.ts";
 
 import type { SocketClient } from "./network/SocketClient";
+import {
+    ClientPerfMonitor,
+    type ClientNetworkMetricsSnapshot,
+} from "./network/ClientPerfMonitor";
 import { InputAckTracker } from "./network/InputAckTracker";
-import { LocalPlayerPredictor } from "./network/LocalPlayerPredictor";
+import {
+    LocalPlayerPredictor,
+    type LocalPlayerPredictorMetrics,
+} from "./network/LocalPlayerPredictor";
 import { SnapshotInterpolator } from "./network/SnapshotInterpolator";
 import { Input } from "./input/Input";
 import { InputTransmitter } from "./input/InputTransmitter";
@@ -33,6 +40,36 @@ export interface GameClientCallbacks {
     }) => void;
 }
 
+export interface GameClientPerfMetrics {
+    renderer: "webgl2" | "pixi";
+    network: ClientNetworkMetricsSnapshot;
+    predictor: LocalPlayerPredictorMetrics;
+    interpolator: {
+        bufferedCount: number;
+        lastAcceptedTick: number;
+        extrapolationFrames: number;
+        freezeFrames: number;
+    };
+}
+
+const PING_INTERVAL_MS = 2_000;
+const DEBUG_LOG_INTERVAL_MS = 10_000;
+
+function isClientDebugPerfOptIn(): boolean {
+    if (typeof window === "undefined") {
+        return false;
+    }
+    try {
+        const params = new URLSearchParams(window.location.search);
+        if (params.get("debugPerf") === "1") {
+            return true;
+        }
+        return window.localStorage.getItem("tbg:debugPerf") === "1";
+    } catch {
+        return false;
+    }
+}
+
 export class GameClient {
     private readonly app: Application;
     private readonly socketClient: SocketClient;
@@ -40,11 +77,16 @@ export class GameClient {
     private readonly unsubscribers: (() => void)[] = [];
     private destroyed = false;
     private matchEndedNotified = false;
+    private pingTimer: number | null = null;
+    private pingInFlight = false;
+    private debugLogTimer: number | null = null;
+    private readonly debugHookAttached: boolean;
 
     readonly input: Input;
     readonly playerInputReader: PlayerInputReader;
     readonly inputTransmitter: InputTransmitter;
     readonly inputAckTracker = new InputAckTracker();
+    readonly perfMonitor = new ClientPerfMonitor();
     readonly localPlayerPredictor = new LocalPlayerPredictor();
     readonly snapshotInterpolator = new SnapshotInterpolator();
 
@@ -76,9 +118,13 @@ export class GameClient {
 
         // Set up bounded, sequenced input transmission and immediate blur/visibility flush
         // before registering SocketClient callbacks so listeners can safely reset them.
-        this.inputTransmitter = new InputTransmitter((input, seq, options) =>
-            this.socketClient.sendInput(input, seq, options)
-        );
+        this.inputTransmitter = new InputTransmitter((input, seq, options) => {
+            const sent = this.socketClient.sendInput(input, seq, options);
+            if (sent) {
+                this.perfMonitor.recordInputSent(seq, performance.now());
+            }
+            return sent;
+        });
         this.input = new Input({
             onClearKeys: () => {
                 if (
@@ -99,6 +145,7 @@ export class GameClient {
                 this.input.reset();
                 this.inputTransmitter.resetState();
                 this.inputAckTracker.reset();
+                this.perfMonitor.reset();
                 this.localPlayerPredictor.reset();
                 this.snapshotInterpolator.reset();
                 this.latestSnapshot = null;
@@ -117,18 +164,25 @@ export class GameClient {
                 }
 
                 if (message.type === "state") {
+                    const recvAtMs = performance.now();
                     this.latestSnapshot = message.snapshot;
                     this.inputAckTracker.updateFromSnapshot(
                         message.snapshot,
                         this.playerId
                     );
+                    this.perfMonitor.recordSnapshotReceived(
+                        message.snapshot,
+                        this.playerId,
+                        recvAtMs
+                    );
                     this.localPlayerPredictor.syncFromAuthoritativeSnapshot(
                         message.snapshot,
-                        this.playerId
+                        this.playerId,
+                        recvAtMs
                     );
                     this.snapshotInterpolator.push(
                         message.snapshot,
-                        performance.now()
+                        recvAtMs
                     );
                     this.callbacks.onSnapshot?.(message.snapshot);
                 }
@@ -138,6 +192,7 @@ export class GameClient {
                 this.matchStatus = data.status;
                 this.inputTransmitter.resetState();
                 this.inputAckTracker.reset();
+                this.perfMonitor.reset();
                 this.localPlayerPredictor.reset();
                 this.snapshotInterpolator.reset();
                 this.latestSnapshot = null;
@@ -151,6 +206,7 @@ export class GameClient {
                 this.matchStatus = data.status;
                 this.inputTransmitter.resetState();
                 this.inputAckTracker.reset();
+                this.perfMonitor.reset();
                 this.localPlayerPredictor.reset();
                 this.snapshotInterpolator.reset();
                 this.latestSnapshot = null;
@@ -200,6 +256,64 @@ export class GameClient {
             }
         });
         this.usePixi(!this.scene.ok);
+
+        const debugOptIn = isClientDebugPerfOptIn();
+        this.debugHookAttached = import.meta.env.DEV || debugOptIn;
+        if (this.debugHookAttached && typeof window !== "undefined") {
+            (
+                window as unknown as {
+                    __tbgDebugMetrics?: () => GameClientPerfMetrics;
+                }
+            ).__tbgDebugMetrics = () => this.getPerfMetrics();
+        }
+
+        // Lightweight epoch-independent RTT ping loop (0.5 Hz while active in a match).
+        if (this.debugHookAttached && typeof window !== "undefined") {
+            this.pingTimer = window.setInterval(() => {
+                void this.samplePing();
+            }, PING_INTERVAL_MS);
+            void this.samplePing();
+
+            if (debugOptIn) {
+                this.debugLogTimer = window.setInterval(() => {
+                    if (!this.destroyed && this.matchStatus === "PLAYING") {
+                        console.debug(
+                            "[ClientPerfMetrics]",
+                            this.getPerfMetrics()
+                        );
+                    }
+                }, DEBUG_LOG_INTERVAL_MS);
+            }
+        }
+    }
+
+    private async samplePing(): Promise<void> {
+        if (
+            this.destroyed ||
+            this.pingInFlight ||
+            !this.socketClient.isConnected() ||
+            this.matchStatus !== "PLAYING"
+        ) {
+            return;
+        }
+        this.pingInFlight = true;
+        try {
+            const rttMs = await this.socketClient.measurePing();
+            if (!this.destroyed && rttMs !== null) {
+                this.perfMonitor.recordRtt(rttMs);
+            }
+        } finally {
+            this.pingInFlight = false;
+        }
+    }
+
+    public getPerfMetrics(): GameClientPerfMetrics {
+        return {
+            renderer: this.fallback ? "pixi" : "webgl2",
+            network: this.perfMonitor.getSnapshot(),
+            predictor: this.localPlayerPredictor.getMetrics(performance.now()),
+            interpolator: this.snapshotInterpolator.getMetrics(),
+        };
     }
 
     /** Swaps the drawing. The app's ticker always runs, because it drives update(). */
@@ -224,10 +338,25 @@ export class GameClient {
     public destroy(): void {
         if (this.destroyed) return;
         this.destroyed = true;
+        if (this.pingTimer !== null) {
+            window.clearInterval(this.pingTimer);
+            this.pingTimer = null;
+        }
+        if (this.debugLogTimer !== null) {
+            window.clearInterval(this.debugLogTimer);
+            this.debugLogTimer = null;
+        }
+        if (this.debugHookAttached && typeof window !== "undefined") {
+            const win = window as unknown as {
+                __tbgDebugMetrics?: () => GameClientPerfMetrics;
+            };
+            delete win.__tbgDebugMetrics;
+        }
         this.matchStatus = "WAITING";
         this.latestSnapshot = null;
         this.displaySnapshot = null;
         this.inputAckTracker.reset();
+        this.perfMonitor.reset();
         this.localPlayerPredictor.reset();
         this.snapshotInterpolator.reset();
 
