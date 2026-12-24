@@ -125,6 +125,8 @@ const HALF_HEIGHT = 4.5;
 const EYE: Vec3 = [0, 0.5, 6.2];
 /** How many areas of words the wall can dim behind. The shader has the same number. */
 const MAX_WORDS = 8;
+/** How briskly the ball moves to its place on a new page. At 6.5 it takes about a second. */
+const STIFFNESS = 6.5;
 const IDLE_AFTER_MS = 60_000;
 
 // The Game of Life grid. Both sizes are powers of two, so the texture can repeat.
@@ -171,7 +173,18 @@ export interface BallPlace {
 
 export type Words = [number, number, number, number];
 
+/** Where the ball is now, on its way to where the page wants it. */
+export interface BallSpot {
+    x: number;
+    y: number;
+    r: number;
+    /** True once it is there, or as good as. */
+    settled: boolean;
+}
+
 export interface BallSceneOptions {
+    /** Called with every picture drawn, so things around the ball can move with it. */
+    onMove?: (spot: BallSpot) => void;
     colour?: BallColour;
     /** Called when WebGL is lost or comes back while the page is open. */
     onAvailable?: (ok: boolean) => void;
@@ -422,6 +435,7 @@ export class BallScene {
 
     private readonly canvas: HTMLCanvasElement;
     private readonly onAvailable: ((ok: boolean) => void) | undefined;
+    private readonly onMove: ((spot: BallSpot) => void) | undefined;
     private readonly motion = window.matchMedia("(prefers-reduced-motion: reduce)");
     private readonly screen: BallScreen = {
         view: "closed",
@@ -440,6 +454,8 @@ export class BallScene {
         width: 1280, height: 720, x: 640, y: 360, r: 150, words: padWords([], 640, 360), dim: 0,
     };
     private place: BallPlace = { ...this.goal };
+    /** How fast the ball is moving and growing, in pixels a second. */
+    private speed = { x: 0, y: 0, r: 0 };
     private pixelRatio = 1;
     /** Lowered when the graphics card can't keep up. */
     private quality = 1;
@@ -490,6 +506,7 @@ export class BallScene {
     constructor(canvas: HTMLCanvasElement, options: BallSceneOptions = {}) {
         this.canvas = canvas;
         this.onAvailable = options.onAvailable;
+        this.onMove = options.onMove;
         this.seam = BALL_COLOURS[options.colour ?? DEFAULT_COLOUR].seam;
 
         const data = this.buildBall();
@@ -523,16 +540,21 @@ export class BallScene {
         this.wake();
     }
 
-    /** Moves the ball to where the page wants it: at once with `snap` or when the size changes, otherwise gently. */
+    /** Moves the ball to where the page wants it: at once with `snap`, otherwise gently. */
     public layout(next: BallPlace, pixelRatio: number, snap = false): void {
         if (next.width < 1 || next.height < 1) return;
         this.goal = { ...next, words: padWords(next.words, next.x, next.y) };
         this.pixelRatio = Math.min(1.5, Math.max(1, pixelRatio));
-        // Resizing wipes the canvas, so draw again at once.
-        if (this.fitCanvas() || snap) {
+        const resized = this.fitCanvas();
+        if (snap) {
             this.place = { ...this.goal };
-            if (!this.paused) this.paint();
+            this.speed = { x: 0, y: 0, r: 0 };
+        } else {
+            // Pages can be taller than each other. That changes the canvas, not where the ball is.
+            this.place = { ...this.place, width: next.width, height: next.height };
         }
+        // Resizing wipes the canvas, so draw again at once.
+        if ((resized || snap) && !this.paused) this.paint();
         this.wake();
     }
 
@@ -588,6 +610,11 @@ export class BallScene {
         this.graphics?.gl.getExtension("WEBGL_lose_context")?.loseContext();
         this.graphics = null;
         this.ok = false;
+    }
+
+    /** True when the picture is drawn once and doesn't move: without WebGL, or with reduced motion. */
+    public get still(): boolean {
+        return !this.ok || this.motion.matches;
     }
 
     /** Counts as activity: draws again if the scene had gone quiet. */
@@ -774,19 +801,32 @@ export class BallScene {
         return true;
     }
 
-    /** Eases the ball and the dimmed areas towards where the page wants them. */
-    private follow(amount: number): void {
-        const { place, goal } = this;
+    /** Moves the ball and the dimmed areas towards where the page wants them. */
+    private follow(dt: number): void {
+        const { place, goal, speed } = this;
+        // A spring that never overshoots, so the ball sets off as gently as it arrives.
+        const fade = Math.exp(-dt * STIFFNESS);
+        for (const k of ["x", "y", "r"] as const) {
+            const from = place[k] - goal[k];
+            const pull = (speed[k] + STIFFNESS * from) * dt;
+            place[k] = goal[k] + (from + pull) * fade;
+            speed[k] = (speed[k] - STIFFNESS * pull) * fade;
+        }
+        if (this.away() < 0.05) {
+            Object.assign(place, { x: goal.x, y: goal.y, r: goal.r });
+            this.speed = { x: 0, y: 0, r: 0 };
+        }
+
+        const amount = 1 - Math.exp(-dt * 3.6);
         const move = (from: number, to: number) => from + (to - from) * amount;
-        this.place = {
-            width: move(place.width, goal.width),
-            height: move(place.height, goal.height),
-            x: move(place.x, goal.x),
-            y: move(place.y, goal.y),
-            r: move(place.r, goal.r),
-            words: place.words.map((w, i) => w.map((v, k) => move(v, goal.words[i][k])) as Words),
-            dim: move(place.dim, goal.dim),
-        };
+        place.words = place.words.map((w, i) => w.map((v, k) => move(v, goal.words[i][k])) as Words);
+        place.dim = move(place.dim, goal.dim);
+    }
+
+    /** How far the ball still has to go, in pixels. */
+    private away(): number {
+        const { place, goal } = this;
+        return Math.hypot(place.x - goal.x, place.y - goal.y, place.r - goal.r);
     }
 
     /** Half the page's width in wall units. */
@@ -973,7 +1013,7 @@ export class BallScene {
         const ease = (k: number) => 1 - Math.exp(-dt * k);
         const plan = this.plan();
         const view = this.screen.view;
-        this.follow(ease(3.6));
+        this.follow(dt);
 
         const near = ease(3.2);
         this.ptr = [
@@ -1065,6 +1105,8 @@ export class BallScene {
     }
 
     private paint(): void {
+        const spot = this.place;
+        this.onMove?.({ x: spot.x, y: spot.y, r: spot.r, settled: this.away() < 3 });
         if (!this.graphics) return;
         const { gl, room, skin, dust } = this.graphics;
         const { width, height } = this.canvas;
