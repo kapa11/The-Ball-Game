@@ -203,7 +203,7 @@ export class AuthUI {
             beside(
                 "left",
                 `
-                <h1 class="tbg-page-title--big">The Ball Game</h1>
+                <h1 class="tbg-page-title--big tbg-page-neon" data-text="The Ball Game">The Ball Game</h1>
                 ${this.getEmailMarkup("right")}
                 ${pageField({
                     id: "tbg-password",
@@ -250,8 +250,8 @@ export class AuthUI {
         const words = email
             ? `
                 <h1>Check your email</h1>
-                <p class="tbg-page-note">We sent a link to ${email}. Open it to finish creating your account.</p>
-                <p class="tbg-page-note">It works for 24 hours. If you can’t see it, look in your spam folder.${this.signedUp ? " If you’ve signed up with this email before, sign in instead." : ""}</p>
+                <p class="tbg-page-note">Open the link we sent to ${email}.</p>
+                <p class="tbg-page-note">No email? Check spam${this.signedUp ? ", or sign in if you have an account" : ""}.</p>
                 <input type="hidden" name="email" value="${email}" />
             `
             : `
@@ -273,7 +273,7 @@ export class AuthUI {
                 "right",
                 `
                 <h1>Check your email</h1>
-                <p class="tbg-page-note">If ${escapeHtml(this.pendingEmail)} has an account, a link to set a new password is on its way. It works for 1 hour.</p>
+                <p class="tbg-page-note">If ${escapeHtml(this.pendingEmail)} has an account, we’ve sent it a link.</p>
                 <button type="button" class="tbg-page-main" id="tbg-back-signin">Back to sign in</button>
                 <div class="tbg-page-links">
                     <button type="button" class="tbg-page-quiet" id="tbg-request-new-reset">Use a different email</button>
@@ -286,7 +286,7 @@ export class AuthUI {
                 "right",
                 `
                 <h1>Forgot password</h1>
-                <p class="tbg-page-note">Enter your email and we’ll send you a link to set a new one.</p>
+                <p class="tbg-page-note">We’ll email you a link to set a new one.</p>
                 ${this.getEmailMarkup("left")}
                 ${this.getBannersMarkup()}
                 ${this.getSubmitMarkup()}
@@ -302,7 +302,7 @@ export class AuthUI {
                 "right",
                 `
                 <h1>This link has expired</h1>
-                <p class="tbg-page-note">Links to set a new password work once, for 1 hour.</p>
+                <p class="tbg-page-note">Links work once, for an hour.</p>
                 <button type="button" class="tbg-page-main" id="tbg-request-new-reset">Send a new link</button>
                 ${this.getBackMarkup()}
                 `

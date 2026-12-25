@@ -1,6 +1,7 @@
 import "@fontsource/chakra-petch/400.css";
 import "@fontsource/chakra-petch/500.css";
 import "@fontsource/chakra-petch/700.css";
+import "@fontsource/orbitron/400.css";
 import "./style.css";
 import { Application } from "pixi.js";
 import { Field } from "../../shared/game/objects/Field.ts";
@@ -32,6 +33,7 @@ import { SocketClient } from "./network/SocketClient";
 import type { HistoryPlace } from "./matches/MatchHistoryPanel";
 import { TEAM_NAMES, type RoomSessionState } from "./rooms/roomTypes";
 import { background } from "./scene/background";
+import { watchKeyboard } from "./ui/focus";
 import { frame } from "./ui/page";
 
 const appContainer = document.getElementById("app") ?? document.body;
@@ -532,9 +534,10 @@ function clearUrlAuthParams(): void {
     }
 }
 
-/** Has the font ready before the first page, so its words don't change width. A slow one isn't waited for. */
+/** Has the fonts ready before the first page, so its words don't change width. A slow one isn't waited for. */
 function loadFont(): Promise<unknown> {
     const files = [400, 500, 700].map((weight) => document.fonts.load(`${weight} 1em "Chakra Petch"`));
+    files.push(document.fonts.load('400 1em "Orbitron"'));
     return Promise.race([
         Promise.allSettled(files),
         new Promise((resolve) => setTimeout(resolve, 1000)),
@@ -636,4 +639,5 @@ async function bootstrap(): Promise<void> {
     showAuthScreen();
 }
 
+watchKeyboard();
 void bootstrap();

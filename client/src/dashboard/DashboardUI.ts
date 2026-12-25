@@ -4,7 +4,7 @@ import { MatchHistoryPanel, type HistoryPlace } from "../matches/MatchHistoryPan
 import { RoomActionsPanel } from "../rooms/RoomActionsPanel";
 import type { CreateRoomInput, JoinRoomInput } from "../rooms/roomTypes";
 import { background } from "../scene/background";
-import { bindPointing, escapeHtml, markChosen, showFocus } from "../ui/list";
+import { bindPointing, escapeHtml, markChosen } from "../ui/list";
 import { frame } from "../ui/page";
 
 type DashboardView = "home" | "create" | "join" | "history";
@@ -100,7 +100,6 @@ export class DashboardUI {
             if (this.view !== "home") this.goBack();
             return;
         }
-        if (event.key === "Tab") showFocus(true);
         if (this.view !== "home" && this.view !== "history") return;
         if (!["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
         if (this.view === "home") {
@@ -109,7 +108,6 @@ export class DashboardUI {
             if (event.key === "ArrowLeft" || event.key === "ArrowRight") return;
             this.matchHistoryPanel.move(event.key === "ArrowDown" ? 1 : -1);
         }
-        showFocus(true);
         event.preventDefault();
     };
 
@@ -142,7 +140,6 @@ export class DashboardUI {
         if (!root) return;
         this.matchHistoryPanel.unbind();
         this.view = view;
-        showFocus(false);
         root.className = `tbg-page tbg-page--${view}`;
 
         if (view === "home") {
