@@ -9,6 +9,8 @@ export interface SimulationSnapshot {
         y: number;
         vx: number;
         vy: number;
+        lastProcessedInputSeq?: number;
+        lastProcessedInputTicks?: number;
     }[];
 
     ball: {
@@ -27,6 +29,7 @@ export interface SimulationSnapshot {
     durationSeconds: number;
     remainingSeconds: number;
     goalLimit: number;
+    tick: number;
     serverTimeMs?: number;
     phase: GameState;
 }

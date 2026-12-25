@@ -170,7 +170,7 @@ export class Game {
         this.matchState.state = GameState.PLAYING;
     }
     
-    public getSnapshot(serverTimeMs?: number): SimulationSnapshot {
+    public getSnapshot(serverTimeMs?: number, tick = 0): SimulationSnapshot {
         const remainingSeconds = Math.max(
             0,
             this.matchDuration - this.matchState.matchTime
@@ -202,18 +202,19 @@ export class Game {
             durationSeconds: this.matchDuration,
             remainingSeconds,
             goalLimit: this.goalLimit,
+            tick,
             ...(serverTimeMs !== undefined ? { serverTimeMs } : {}),
             phase: this.matchState.state,
         };
     }
 
-    update(
+    step(
         dt: number,
         inputs: PlayerInputs,
         authoritativeElapsedSeconds?: number
-    ): SimulationSnapshot {
+    ): void {
         if (this.matchState.state === GameState.FINISHED) {
-            return this.getSnapshot();
+            return;
         }
 
         if (authoritativeElapsedSeconds !== undefined) {
@@ -295,7 +296,14 @@ export class Game {
                 this.resetAfterGoal();
             }
         }
+    }
 
+    update(
+        dt: number,
+        inputs: PlayerInputs,
+        authoritativeElapsedSeconds?: number
+    ): SimulationSnapshot {
+        this.step(dt, inputs, authoritativeElapsedSeconds);
         return this.getSnapshot();
     }
 } 

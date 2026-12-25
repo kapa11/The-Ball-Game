@@ -6,6 +6,8 @@ import type {
     MatchJoinedPayload,
     MatchSettings,
     MatchSummaryPayload,
+    NetPingPayload,
+    NetPongPayload,
     PlayerInput,
     RoomActionAck,
     RoomMatchStartingPayload,
@@ -174,6 +176,43 @@ export class SocketClient {
             ...input,
         });
         return true;
+    }
+
+    /**
+     * Measures round-trip time using strictly browser-local monotonic timestamps
+     * (`performance.now() - echoedClientSentAtMs`), independent of server clock epoch.
+     */
+    public measurePing(timeoutMs = 5_000): Promise<number | null> {
+        const socket = this.socket;
+        if (!socket?.connected) {
+            return Promise.resolve(null);
+        }
+
+        const clientSentAtMs = performance.now();
+        const payload: NetPingPayload = { clientSentAtMs };
+
+        return new Promise<number | null>((resolve) => {
+            let settled = false;
+            const timer = window.setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                resolve(null);
+            }, timeoutMs);
+
+            socket.emit("net:ping", payload, (res: NetPongPayload) => {
+                if (settled) return;
+                settled = true;
+                window.clearTimeout(timer);
+                if (
+                    typeof res?.clientSentAtMs !== "number" ||
+                    !Number.isFinite(res.clientSentAtMs)
+                ) {
+                    resolve(null);
+                    return;
+                }
+                resolve(Math.max(0, performance.now() - res.clientSentAtMs));
+            });
+        });
     }
 
     public onRoomState(listener: (room: RoomStatePayload) => void): () => void {

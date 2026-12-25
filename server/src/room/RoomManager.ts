@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
 import type { Team } from "../../../shared/game/game/PlayerData.ts";
 import {
     DEFAULT_GOAL_LIMIT,
@@ -15,6 +15,36 @@ import {
 } from "../../../shared/protocol.ts";
 import type { AuthenticatedPlayerIdentity } from "../match/MatchManager.ts";
 
+export interface MembershipOwnership {
+    readonly playerId: string;
+    readonly roomId: string;
+    readonly ownerSocketId: string | null;
+    readonly ownershipToken: number;
+}
+
+export interface MembershipOwnershipFilter {
+    roomId?: string;
+    ownerSocketId?: string | null;
+    ownershipToken?: number;
+}
+
+export interface RoomPasswordHasher {
+    hash(password: string, salt: Buffer): Promise<Buffer>;
+    verify(
+        password: string,
+        salt: Buffer,
+        expectedHash: Buffer
+    ): Promise<boolean>;
+}
+
+export interface RoomTimerScheduler {
+    setTimeout(
+        callback: () => void,
+        delayMs: number
+    ): ReturnType<typeof setTimeout>;
+    clearTimeout(timer: ReturnType<typeof setTimeout>): void;
+}
+
 export interface RoomMember {
     playerId: string;
     userId: string;
@@ -23,6 +53,8 @@ export interface RoomMember {
     team: Team;
     isReady: boolean;
     connected: boolean;
+    ownerSocketId: string | null;
+    ownershipToken: number;
     disconnectTimer: ReturnType<typeof setTimeout> | null;
 }
 
@@ -50,6 +82,8 @@ export interface RoomManagerOptions {
     minPlayersToStart?: number;
     reconnectGraceMs?: number;
     hooks?: RoomLifecycleHooks;
+    passwordHasher?: RoomPasswordHasher;
+    scheduler?: RoomTimerScheduler;
 }
 
 export interface PreparedMatchStart {
@@ -67,12 +101,24 @@ const MAX_PASSWORD_LENGTH = 32;
 const DEFAULT_MIN_PLAYERS_TO_START = 2;
 const DEFAULT_RECONNECT_GRACE_MS = 30_000;
 
-function hashPassword(password: string, salt: Buffer): Buffer {
-    return scryptSync(password, salt, 32);
+function hashPassword(password: string, salt: Buffer): Promise<Buffer> {
+    return new Promise((resolve, reject) => {
+        scrypt(password, salt, 32, (err, derivedKey) => {
+            if (err) {
+                reject(err);
+                return;
+            }
+            resolve(derivedKey);
+        });
+    });
 }
 
-function verifyPassword(password: string, salt: Buffer, expectedHash: Buffer): boolean {
-    const candidate = hashPassword(password, salt);
+async function verifyPassword(
+    password: string,
+    salt: Buffer,
+    expectedHash: Buffer
+): Promise<boolean> {
+    const candidate = await hashPassword(password, salt);
     if (candidate.length !== expectedHash.length) {
         return false;
     }
@@ -83,15 +129,46 @@ function normalizeRoomName(rawName: string): string {
     return rawName.trim().toLowerCase();
 }
 
+export interface RoomCommitOptions {
+    ownerSocketId?: string;
+    shouldCommit?: () => boolean;
+    onCommitted?: (
+        ownership: MembershipOwnership,
+        meta: { reconnectedExistingMember: boolean }
+    ) => void;
+}
+
+export interface ReconnectPlayerOptions {
+    ownerSocketId?: string;
+}
+
+export interface ReconnectPlayerResult {
+    room: RoomStatePayload;
+    ownership: MembershipOwnership;
+}
+
+const DEFAULT_PASSWORD_HASHER: RoomPasswordHasher = {
+    hash: hashPassword,
+    verify: verifyPassword,
+};
+
+const DEFAULT_TIMER_SCHEDULER: RoomTimerScheduler = {
+    setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+    clearTimeout: (timer) => clearTimeout(timer),
+};
+
 export class RoomManager {
     private readonly rooms = new Map<string, PrivateRoom>();
     private readonly roomNameToId = new Map<string, string>();
     private readonly playerToRoomId = new Map<string, string>();
     private readonly matchIdToRoomId = new Map<string, string>();
+    private nextOwnershipToken = 0;
 
     private readonly minPlayersToStart: number;
     private readonly reconnectGraceMs: number;
     private readonly hooks: RoomLifecycleHooks;
+    private readonly passwordHasher: RoomPasswordHasher;
+    private readonly scheduler: RoomTimerScheduler;
 
     constructor(options: RoomManagerOptions = {}) {
         this.minPlayersToStart =
@@ -99,16 +176,19 @@ export class RoomManager {
         this.reconnectGraceMs =
             options.reconnectGraceMs ?? DEFAULT_RECONNECT_GRACE_MS;
         this.hooks = options.hooks ?? {};
+        this.passwordHasher = options.passwordHasher ?? DEFAULT_PASSWORD_HASHER;
+        this.scheduler = options.scheduler ?? DEFAULT_TIMER_SCHEDULER;
     }
 
-    public createRoom(
+    public async createRoom(
         host: AuthenticatedPlayerIdentity,
         input: {
             roomName: string;
             password: string;
             maxPlayers: number;
-        }
-    ): RoomStatePayload {
+        },
+        options?: RoomCommitOptions
+    ): Promise<RoomStatePayload> {
         if (this.playerToRoomId.has(host.playerId)) {
             throw new Error("You are already in an active room");
         }
@@ -124,8 +204,27 @@ export class RoomManager {
 
         const roomId = randomUUID();
         const passwordSalt = randomBytes(16);
-        const passwordHash = hashPassword(password, passwordSalt);
+        const passwordHash = await this.passwordHasher.hash(
+            password,
+            passwordSalt
+        );
 
+        // Abort before mutating state or notifying anyone if the caller became stale while hashing.
+        if (options?.shouldCommit && !options.shouldCommit()) {
+            throw new Error("Stale connection");
+        }
+
+        // Re-check invariants after async scrypt so concurrent requests cannot race.
+        if (this.playerToRoomId.has(host.playerId)) {
+            throw new Error("You are already in an active room");
+        }
+
+        if (this.roomNameToId.has(normalizedName)) {
+            throw new Error("A room with that name already exists");
+        }
+
+        const ownershipToken = this.allocateOwnershipToken();
+        const ownerSocketId = options?.ownerSocketId ?? null;
         const hostMember: RoomMember = {
             playerId: host.playerId,
             userId: host.userId,
@@ -134,6 +233,8 @@ export class RoomManager {
             team: "RED",
             isReady: false,
             connected: true,
+            ownerSocketId,
+            ownershipToken,
             disconnectTimer: null,
         };
 
@@ -159,18 +260,27 @@ export class RoomManager {
         this.roomNameToId.set(normalizedName, roomId);
         this.playerToRoomId.set(host.playerId, roomId);
 
+        const ownership: MembershipOwnership = {
+            playerId: host.playerId,
+            roomId,
+            ownerSocketId,
+            ownershipToken,
+        };
+        options?.onCommitted?.(ownership, { reconnectedExistingMember: false });
+
         const state = this.toPayload(room);
         this.hooks.onRoomUpdated?.(state);
         return state;
     }
 
-    public joinRoom(
+    public async joinRoom(
         player: AuthenticatedPlayerIdentity,
         input: {
             roomName: string;
             password: string;
-        }
-    ): RoomStatePayload {
+        },
+        options?: RoomCommitOptions
+    ): Promise<RoomStatePayload> {
         const roomName =
             typeof input.roomName === "string" ? input.roomName.trim() : "";
         const password =
@@ -200,21 +310,56 @@ export class RoomManager {
             throw new Error("You are already in another room");
         }
 
-        if (!verifyPassword(password, room.passwordSalt, room.passwordHash)) {
+        const isValidPassword = await this.passwordHasher.verify(
+            password,
+            room.passwordSalt,
+            room.passwordHash
+        );
+
+        // Abort before mutating membership or firing onRoomUpdated if the caller became stale while verifying.
+        if (options?.shouldCommit && !options.shouldCommit()) {
+            throw new Error("Stale connection");
+        }
+
+        if (!isValidPassword) {
             throw new Error("Incorrect room password");
         }
 
+        // Re-check room existence and player membership after async scrypt.
+        if (this.rooms.get(roomId) !== room) {
+            throw new Error("Room not found");
+        }
+
+        const currentPlayerRoomId = this.playerToRoomId.get(player.playerId);
+        if (currentPlayerRoomId && currentPlayerRoomId !== roomId) {
+            throw new Error("You are already in another room");
+        }
+
+        const ownerSocketId = options?.ownerSocketId ?? null;
         const existingMember = room.members.get(player.playerId);
         if (existingMember) {
             if (existingMember.connected) {
                 throw new Error("You are already in this room");
             }
 
-            // Reconnect existing member within grace window
+            // Reconnect existing member within grace window and transfer ownership.
             this.clearDisconnectTimer(existingMember);
+            const ownershipToken = this.allocateOwnershipToken();
             existingMember.connected = true;
             existingMember.username = player.username;
             existingMember.displayName = player.displayName;
+            existingMember.ownerSocketId = ownerSocketId;
+            existingMember.ownershipToken = ownershipToken;
+
+            const ownership: MembershipOwnership = {
+                playerId: player.playerId,
+                roomId,
+                ownerSocketId,
+                ownershipToken,
+            };
+            options?.onCommitted?.(ownership, {
+                reconnectedExistingMember: true,
+            });
 
             const state = this.toPayload(room);
             this.hooks.onRoomUpdated?.(state);
@@ -230,6 +375,7 @@ export class RoomManager {
         }
 
         const team = this.assignBalancedTeam(room);
+        const ownershipToken = this.allocateOwnershipToken();
         const member: RoomMember = {
             playerId: player.playerId,
             userId: player.userId,
@@ -238,11 +384,21 @@ export class RoomManager {
             team,
             isReady: false,
             connected: true,
+            ownerSocketId,
+            ownershipToken,
             disconnectTimer: null,
         };
 
         room.members.set(player.playerId, member);
         this.playerToRoomId.set(player.playerId, roomId);
+
+        const ownership: MembershipOwnership = {
+            playerId: player.playerId,
+            roomId,
+            ownerSocketId,
+            ownershipToken,
+        };
+        options?.onCommitted?.(ownership, { reconnectedExistingMember: false });
 
         const state = this.toPayload(room);
         this.hooks.onRoomUpdated?.(state);
@@ -340,7 +496,10 @@ export class RoomManager {
         return state;
     }
 
-    public leaveRoom(playerId: string): {
+    public leaveRoom(
+        playerId: string,
+        expectedOwner?: MembershipOwnershipFilter
+    ): {
         roomId: string;
         remainingRoom: RoomStatePayload | null;
     } | null {
@@ -350,13 +509,18 @@ export class RoomManager {
         }
 
         const room = this.rooms.get(roomId);
-        this.playerToRoomId.delete(playerId);
-
         if (!room) {
+            this.playerToRoomId.delete(playerId);
             return null;
         }
 
         const member = room.members.get(playerId);
+        if (expectedOwner && !this.matchesOwnership(roomId, member, expectedOwner)) {
+            return null;
+        }
+
+        this.playerToRoomId.delete(playerId);
+
         if (member) {
             this.clearDisconnectTimer(member);
             room.members.delete(playerId);
@@ -376,7 +540,10 @@ export class RoomManager {
         return { roomId, remainingRoom: state };
     }
 
-    public handlePlayerDisconnect(playerId: string): RoomStatePayload | null {
+    public handlePlayerDisconnect(
+        playerId: string,
+        expectedOwner?: MembershipOwnershipFilter
+    ): RoomStatePayload | null {
         const roomId = this.playerToRoomId.get(playerId);
         if (!roomId) {
             return null;
@@ -394,11 +561,22 @@ export class RoomManager {
             return null;
         }
 
+        if (expectedOwner && !this.matchesOwnership(roomId, member, expectedOwner)) {
+            return null;
+        }
+
+        // Idempotent disconnect: a member already in the disconnected grace
+        // state must not restart its timer or emit duplicate updates.
+        if (!member.connected) {
+            return null;
+        }
+
         member.connected = false;
         this.clearDisconnectTimer(member);
 
-        member.disconnectTimer = setTimeout(() => {
-            this.expireDisconnectedMember(roomId, playerId);
+        const scheduledToken = member.ownershipToken;
+        member.disconnectTimer = this.scheduler.setTimeout(() => {
+            this.expireDisconnectedMember(roomId, playerId, scheduledToken);
         }, this.reconnectGraceMs);
 
         const state = this.toPayload(room);
@@ -406,9 +584,10 @@ export class RoomManager {
         return state;
     }
 
-    public handlePlayerReconnect(
-        player: AuthenticatedPlayerIdentity
-    ): RoomStatePayload | null {
+    public reconnectPlayer(
+        player: AuthenticatedPlayerIdentity,
+        options?: ReconnectPlayerOptions
+    ): ReconnectPlayerResult | null {
         const roomId = this.playerToRoomId.get(player.playerId);
         if (!roomId) {
             return null;
@@ -427,13 +606,78 @@ export class RoomManager {
         }
 
         this.clearDisconnectTimer(member);
+        const ownerSocketId = options?.ownerSocketId ?? null;
+        const ownershipToken = this.allocateOwnershipToken();
+
         member.connected = true;
         member.username = player.username;
         member.displayName = player.displayName;
+        member.ownerSocketId = ownerSocketId;
+        member.ownershipToken = ownershipToken;
+
+        const ownership: MembershipOwnership = {
+            playerId: player.playerId,
+            roomId,
+            ownerSocketId,
+            ownershipToken,
+        };
 
         const state = this.toPayload(room);
         this.hooks.onRoomUpdated?.(state);
-        return state;
+        return { room: state, ownership };
+    }
+
+    public handlePlayerReconnect(
+        player: AuthenticatedPlayerIdentity,
+        options?: ReconnectPlayerOptions
+    ): RoomStatePayload | null {
+        return this.reconnectPlayer(player, options)?.room ?? null;
+    }
+
+    public getMemberOwnership(playerId: string): MembershipOwnership | null {
+        const roomId = this.playerToRoomId.get(playerId);
+        if (!roomId) {
+            return null;
+        }
+
+        const room = this.rooms.get(roomId);
+        if (!room) {
+            return null;
+        }
+
+        const member = room.members.get(playerId);
+        if (!member) {
+            return null;
+        }
+
+        return {
+            playerId: member.playerId,
+            roomId,
+            ownerSocketId: member.ownerSocketId,
+            ownershipToken: member.ownershipToken,
+        };
+    }
+
+    public isOwnedBy(ownership: MembershipOwnership): boolean {
+        const roomId = this.playerToRoomId.get(ownership.playerId);
+        if (roomId !== ownership.roomId) {
+            return false;
+        }
+
+        const room = this.rooms.get(ownership.roomId);
+        if (!room) {
+            return false;
+        }
+
+        const member = room.members.get(ownership.playerId);
+        if (!member) {
+            return false;
+        }
+
+        return (
+            member.ownerSocketId === ownership.ownerSocketId &&
+            member.ownershipToken === ownership.ownershipToken
+        );
     }
 
     public prepareMatchStart(requesterPlayerId: string): PreparedMatchStart {
@@ -559,14 +803,22 @@ export class RoomManager {
         this.matchIdToRoomId.clear();
     }
 
-    private expireDisconnectedMember(roomId: string, playerId: string): void {
+    private expireDisconnectedMember(
+        roomId: string,
+        playerId: string,
+        expectedOwnershipToken: number
+    ): void {
         const room = this.rooms.get(roomId);
         if (!room) {
             return;
         }
 
         const member = room.members.get(playerId);
-        if (!member || member.connected) {
+        if (
+            !member ||
+            member.connected ||
+            member.ownershipToken !== expectedOwnershipToken
+        ) {
             return;
         }
 
@@ -588,6 +840,32 @@ export class RoomManager {
 
         const state = this.toPayload(room);
         this.hooks.onRoomUpdated?.(state);
+    }
+
+    private allocateOwnershipToken(): number {
+        this.nextOwnershipToken += 1;
+        return this.nextOwnershipToken;
+    }
+
+    private matchesOwnership(
+        actualRoomId: string,
+        member: RoomMember | undefined,
+        expected: MembershipOwnershipFilter
+    ): boolean {
+        if (expected.roomId !== undefined && actualRoomId !== expected.roomId) {
+            return false;
+        }
+        if (expected.ownerSocketId !== undefined) {
+            if (!member || member.ownerSocketId !== expected.ownerSocketId) {
+                return false;
+            }
+        }
+        if (expected.ownershipToken !== undefined) {
+            if (!member || member.ownershipToken !== expected.ownershipToken) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private deleteRoom(room: PrivateRoom): void {
@@ -624,7 +902,7 @@ export class RoomManager {
 
     private clearDisconnectTimer(member: RoomMember): void {
         if (member.disconnectTimer !== null) {
-            clearTimeout(member.disconnectTimer);
+            this.scheduler.clearTimeout(member.disconnectTimer);
             member.disconnectTimer = null;
         }
     }

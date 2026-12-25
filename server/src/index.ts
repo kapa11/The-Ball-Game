@@ -1,15 +1,17 @@
 import "dotenv/config";
+import { timingSafeEqual } from "node:crypto";
 import { Server } from "socket.io";
 import { eq } from "drizzle-orm";
 import type {
     ClientMessage,
     MatchAbandonedPayload,
     MatchJoinedPayload,
+    NetPongPayload,
     RoomActionAck,
     RoomMatchStartingPayload,
     SimpleActionAck,
 } from "../../shared/protocol.ts";
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage } from "node:http";
 import { ALLOWED_ORIGIN, handleCors, sendJson } from "./api/http.ts";
 import { createMatchesRequestHandler } from "./api/matches.ts";
 import { handleProfileRequest } from "./api/profile.ts";
@@ -32,7 +34,13 @@ import {
     isTransientNetworkOrDnsError,
     withTransientDbRetry,
 } from "./net/dnsResilience.ts";
+import { ServerPerfMonitor } from "./metrics/ServerPerfMonitor.ts";
 import { RoomManager } from "./room/RoomManager.ts";
+import {
+    roomChannel,
+    RoomSocketCoordinator,
+    safeAck,
+} from "./room/RoomSocketCoordinator.ts";
 
 interface SocketData {
     player?: AuthenticatedPlayerIdentity;
@@ -42,6 +50,46 @@ const handleMatchesRequest = createMatchesRequestHandler({
     store: new DrizzleMatchReadStore(),
     validateToken: validateSession,
 });
+
+const DEBUG_METRICS_ENABLED = process.env.TBG_DEBUG_METRICS === "1";
+const PERF_MONITOR_ENABLED =
+    DEBUG_METRICS_ENABLED ||
+    process.env.TBG_PERF_METRICS === "1" ||
+    process.env.TBG_TIMING_TELEMETRY === "1";
+
+function isLoopbackAddress(address: string | undefined): boolean {
+    if (!address) return false;
+    return (
+        address === "127.0.0.1" ||
+        address === "::1" ||
+        address === "::ffff:127.0.0.1"
+    );
+}
+
+function isAuthorizedDebugMetricsRequest(req: IncomingMessage): boolean {
+    if (!DEBUG_METRICS_ENABLED) {
+        return false;
+    }
+
+    const configuredToken = process.env.TBG_DEBUG_METRICS_TOKEN?.trim();
+    if (configuredToken) {
+        const headerValue = req.headers["x-debug-metrics-token"];
+        const provided =
+            typeof headerValue === "string" ? headerValue.trim() : "";
+        if (!provided) return false;
+        const expectedBuf = Buffer.from(configuredToken, "utf8");
+        const providedBuf = Buffer.from(provided, "utf8");
+        if (expectedBuf.length !== providedBuf.length) return false;
+        return timingSafeEqual(expectedBuf, providedBuf);
+    }
+
+    // Without an explicit debug token, allow loopback inspection only (and never behind a forwarded public proxy).
+    const forwardedFor = req.headers["x-forwarded-for"];
+    if (forwardedFor) {
+        return false;
+    }
+    return isLoopbackAddress(req.socket.remoteAddress);
+}
 
 const httpServer = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
@@ -59,6 +107,23 @@ const httpServer = createServer((req, res) => {
 
     if (pathname === "/api/matches" || pathname.startsWith("/api/matches/")) {
         void handleMatchesRequest(req, res);
+        return;
+    }
+
+    if (pathname === "/api/debug/metrics") {
+        if (!DEBUG_METRICS_ENABLED) {
+            sendJson(res, 404, { error: "Not found" });
+            return;
+        }
+        if (req.method !== "GET") {
+            sendJson(res, 405, { error: "Method not allowed" });
+            return;
+        }
+        if (!isAuthorizedDebugMetricsRequest(req)) {
+            sendJson(res, 403, { error: "Forbidden" });
+            return;
+        }
+        sendJson(res, 200, serverPerfMonitor.getSnapshot());
         return;
     }
 
@@ -211,13 +276,9 @@ httpServer.listen(PORT, () => {
 });
 
 const TICK_RATE = 60;
-const BROADCAST_INTERVAL = 50;
-
-const activeSocketsByPlayerId = new Map<string, string>();
-
-function roomChannel(roomId: string): string {
-    return `room:${roomId}`;
-}
+const BROADCAST_RATE_HZ = 30;
+const BROADCAST_INTERVAL_MS = 1000 / BROADCAST_RATE_HZ;
+const BROADCAST_EVERY_N_TICKS = TICK_RATE / BROADCAST_RATE_HZ;
 
 const roomManager = new RoomManager({
     hooks: {
@@ -231,6 +292,8 @@ const roomManager = new RoomManager({
     },
 });
 
+const roomSocketCoordinator = new RoomSocketCoordinator(roomManager);
+
 const matchPersistence = new MatchPersistenceService({
     store: new DrizzleMatchPersistenceStore(),
     onArchivePersisted: (matchId) => {
@@ -241,7 +304,8 @@ matchPersistence.startBackgroundRetry();
 
 const matchManager = new MatchManager({
     tickRate: TICK_RATE,
-    broadcastIntervalMs: BROADCAST_INTERVAL,
+    broadcastIntervalMs: BROADCAST_INTERVAL_MS,
+    broadcastEveryNTicks: BROADCAST_EVERY_N_TICKS,
     hooks: {
         onMatchCreated: (summary) => {
             console.log(`Match created: ${summary.matchId} (${summary.status})`);
@@ -318,10 +382,11 @@ const matchManager = new MatchManager({
     },
 });
 
-function safeAck<T>(ack: unknown, response: T): void {
-    if (typeof ack === "function") {
-        (ack as (res: T) => void)(response);
-    }
+const serverPerfMonitor = new ServerPerfMonitor({
+    getMatchesTelemetry: () => matchManager.getAllMatchTimingTelemetry(),
+});
+if (PERF_MONITOR_ENABLED) {
+    serverPerfMonitor.start();
 }
 
 io.on("connection", async (socket) => {
@@ -340,130 +405,42 @@ io.on("connection", async (socket) => {
         username: authenticatedPlayer.username,
     });
 
-    const previousSocketId = activeSocketsByPlayerId.get(playerId);
-    activeSocketsByPlayerId.set(playerId, socket.id);
-
-    if (previousSocketId && previousSocketId !== socket.id) {
-        io.sockets.sockets.get(previousSocketId)?.disconnect(true);
-    }
-
+    // Register socket listeners synchronously before handleConnection() yields
+    // on any async adapter join so disconnects/events during reconnect are never missed.
     socket.on("room:create", async (payload: unknown, ack?: unknown) => {
-        if (activeSocketsByPlayerId.get(playerId) !== socket.id) {
-            safeAck<RoomActionAck>(ack, { ok: false, error: "Stale connection" });
-            return;
-        }
-
-        if (typeof payload !== "object" || payload === null) {
-            safeAck<RoomActionAck>(ack, { ok: false, error: "Invalid room payload" });
-            return;
-        }
-
-        const data = payload as Record<string, unknown>;
-
-        try {
-            const room = roomManager.createRoom(authenticatedPlayer, {
-                roomName: typeof data.roomName === "string" ? data.roomName : "",
-                password: typeof data.password === "string" ? data.password : "",
-                maxPlayers:
-                    typeof data.maxPlayers === "number" ? data.maxPlayers : Number(data.maxPlayers),
-            });
-
-            await socket.join(roomChannel(room.roomId));
-
-            if (!socket.connected || activeSocketsByPlayerId.get(playerId) !== socket.id) {
-                return;
-            }
-
-            console.log(
-                `Room created: "${room.name}" (${room.roomId}) by ${authenticatedPlayer.username}`
-            );
-
-            safeAck<RoomActionAck>(ack, { ok: true, room });
-        } catch (error) {
-            safeAck<RoomActionAck>(ack, {
-                ok: false,
-                error:
-                    error instanceof Error ? error.message : "Unable to create room",
-            });
-        }
+        await roomSocketCoordinator.handleCreateRoom(
+            socket,
+            authenticatedPlayer,
+            payload,
+            ack
+        );
     });
 
     socket.on("room:join", async (payload: unknown, ack?: unknown) => {
-        if (activeSocketsByPlayerId.get(playerId) !== socket.id) {
-            safeAck<RoomActionAck>(ack, { ok: false, error: "Stale connection" });
-            return;
-        }
-
-        if (typeof payload !== "object" || payload === null) {
-            safeAck<RoomActionAck>(ack, { ok: false, error: "Invalid join payload" });
-            return;
-        }
-
-        const data = payload as Record<string, unknown>;
-
-        try {
-            const room = roomManager.joinRoom(authenticatedPlayer, {
-                roomName: typeof data.roomName === "string" ? data.roomName : "",
-                password: typeof data.password === "string" ? data.password : "",
-            });
-
-            await socket.join(roomChannel(room.roomId));
-
-            if (!socket.connected || activeSocketsByPlayerId.get(playerId) !== socket.id) {
-                return;
-            }
-
-            console.log(
-                `Player ${authenticatedPlayer.username} joined room "${room.name}" (${room.roomId})`
-            );
-
-            safeAck<RoomActionAck>(ack, { ok: true, room });
-        } catch (error) {
-            safeAck<RoomActionAck>(ack, {
-                ok: false,
-                error:
-                    error instanceof Error ? error.message : "Unable to join room",
-            });
-        }
+        await roomSocketCoordinator.handleJoinRoom(
+            socket,
+            authenticatedPlayer,
+            payload,
+            ack
+        );
     });
 
     socket.on("room:leave", async (ack?: unknown) => {
-        if (activeSocketsByPlayerId.get(playerId) !== socket.id) {
-            safeAck<SimpleActionAck>(ack, { ok: false, error: "Stale connection" });
-            return;
-        }
-
-        const currentRoom = roomManager.getPlayerRoom(playerId);
-        const activeMatchId = matchManager.getPlayerMatchId(playerId);
-
-        // Leave Socket.IO rooms BEFORE broadcasting departure updates so only
-        // remaining participants receive the updated room/match state.
-        if (currentRoom) {
-            await socket.leave(roomChannel(currentRoom.roomId));
-        }
-
-        if (activeMatchId) {
-            await socket.leave(activeMatchId);
-        }
-
-        if (activeSocketsByPlayerId.get(playerId) !== socket.id) {
-            safeAck<SimpleActionAck>(ack, { ok: false, error: "Stale connection" });
-            return;
-        }
-
-        if (currentRoom) {
-            roomManager.leaveRoom(playerId);
-        }
-
-        if (activeMatchId) {
-            matchManager.removePlayer(playerId);
-        }
-
-        safeAck<SimpleActionAck>(ack, { ok: true });
+        await roomSocketCoordinator.handleLeaveRoom(
+            socket,
+            authenticatedPlayer,
+            ack,
+            {
+                getActiveMatchId: (id) => matchManager.getPlayerMatchId(id),
+                onLeaveMatch: (id) => {
+                    matchManager.removePlayer(id);
+                },
+            }
+        );
     });
 
     socket.on("room:ready", (payload: unknown, ack?: unknown) => {
-        if (activeSocketsByPlayerId.get(playerId) !== socket.id) {
+        if (!roomSocketCoordinator.isActiveSocket(socket, playerId)) {
             safeAck<RoomActionAck>(ack, { ok: false, error: "Stale connection" });
             return;
         }
@@ -488,7 +465,7 @@ io.on("connection", async (socket) => {
     });
 
     socket.on("room:switchTeam", (payload: unknown, ack?: unknown) => {
-        if (activeSocketsByPlayerId.get(playerId) !== socket.id) {
+        if (!roomSocketCoordinator.isActiveSocket(socket, playerId)) {
             safeAck<RoomActionAck>(ack, { ok: false, error: "Stale connection" });
             return;
         }
@@ -518,7 +495,7 @@ io.on("connection", async (socket) => {
     });
 
     socket.on("room:updateSettings", (payload: unknown, ack?: unknown) => {
-        if (activeSocketsByPlayerId.get(playerId) !== socket.id) {
+        if (!roomSocketCoordinator.isActiveSocket(socket, playerId)) {
             safeAck<RoomActionAck>(ack, { ok: false, error: "Stale connection" });
             return;
         }
@@ -543,7 +520,7 @@ io.on("connection", async (socket) => {
     });
 
     socket.on("room:startMatch", async (ack?: unknown) => {
-        if (activeSocketsByPlayerId.get(playerId) !== socket.id) {
+        if (!roomSocketCoordinator.isActiveSocket(socket, playerId)) {
             safeAck<SimpleActionAck>(ack, { ok: false, error: "Stale connection" });
             return;
         }
@@ -571,15 +548,25 @@ io.on("connection", async (socket) => {
             // Ensure every connected room participant joins the Socket.IO match room
             // before broadcasting room:matchStarting and matchStarted.
             for (const participant of prepared.participants) {
-                const memberSocketId = activeSocketsByPlayerId.get(
+                const memberSocket = roomSocketCoordinator.getActiveSocket(
                     participant.playerId
                 );
-                if (!memberSocketId) continue;
-
-                const memberSocket = io.sockets.sockets.get(memberSocketId);
-                if (!memberSocket) continue;
+                if (!memberSocket || !memberSocket.connected) continue;
 
                 await memberSocket.join(createdMatch.matchId);
+
+                if (
+                    !roomSocketCoordinator.isActiveSocket(
+                        memberSocket,
+                        participant.playerId
+                    )
+                ) {
+                    await roomSocketCoordinator.safeLeaveChannel(
+                        memberSocket,
+                        createdMatch.matchId
+                    );
+                    continue;
+                }
 
                 const matchSummary = matchManager.getMatchSummary(
                     createdMatch.matchId
@@ -625,8 +612,26 @@ io.on("connection", async (socket) => {
         }
     });
 
+    socket.on("net:ping", (payload: unknown, ack?: unknown) => {
+        if (!roomSocketCoordinator.isActiveSocket(socket, playerId)) {
+            return;
+        }
+        if (typeof payload !== "object" || payload === null) {
+            return;
+        }
+        const clientSentAtMs = (payload as { clientSentAtMs?: unknown })
+            .clientSentAtMs;
+        if (
+            typeof clientSentAtMs !== "number" ||
+            !Number.isFinite(clientSentAtMs)
+        ) {
+            return;
+        }
+        safeAck<NetPongPayload>(ack, { clientSentAtMs });
+    });
+
     socket.on("message", (message: ClientMessage) => {
-        if (activeSocketsByPlayerId.get(playerId) !== socket.id) {
+        if (!roomSocketCoordinator.isActiveSocket(socket, playerId)) {
             return;
         }
 
@@ -658,31 +663,17 @@ io.on("connection", async (socket) => {
         console.log(`Socket disconnected: ${socket.id} (playerId: ${playerId})`);
         console.log(`Reason: ${reason}`);
 
-        if (activeSocketsByPlayerId.get(playerId) !== socket.id) {
-            return;
-        }
-
-        activeSocketsByPlayerId.delete(playerId);
-        roomManager.handlePlayerDisconnect(playerId);
-        matchManager.removePlayer(playerId);
+        roomSocketCoordinator.handleDisconnect(socket, playerId, (id) => {
+            matchManager.removePlayer(id);
+        });
     });
 
-    // Always greet the authenticated client with their stable database player ID.
-    socket.emit("message", {
-        type: "welcome",
-        playerId,
-    });
-
-    // Restore room / active match membership if reconnecting within the grace window.
-    const restoredRoom = roomManager.handlePlayerReconnect(authenticatedPlayer);
-    if (restoredRoom) {
-        await socket.join(roomChannel(restoredRoom.roomId));
-
-        if (!socket.connected || activeSocketsByPlayerId.get(playerId) !== socket.id) {
-            return;
-        }
-
-        socket.emit("room:state", restoredRoom);
+    const restored = await roomSocketCoordinator.handleConnection(
+        socket,
+        authenticatedPlayer
+    );
+    if (restored) {
+        const { room: restoredRoom, ownership } = restored;
 
         if (restoredRoom.status === "IN_MATCH" && restoredRoom.matchId) {
             try {
@@ -693,7 +684,11 @@ io.on("connection", async (socket) => {
 
                 await socket.join(match.matchId);
 
-                if (!socket.connected || activeSocketsByPlayerId.get(playerId) !== socket.id) {
+                if (!roomSocketCoordinator.isCurrentOwner(socket, ownership)) {
+                    await roomSocketCoordinator.safeLeaveChannel(
+                        socket,
+                        match.matchId
+                    );
                     return;
                 }
 
@@ -737,6 +732,7 @@ function handleShutdown(signal: string): void {
     shuttingDown = true;
 
     console.log(`Received ${signal}; shutting down server cleanly...`);
+    serverPerfMonitor.stop();
     matchPersistence.stopBackgroundRetry();
     matchManager.shutdown();
     roomManager.shutdown();

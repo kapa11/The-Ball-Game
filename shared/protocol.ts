@@ -18,6 +18,8 @@ export type NetworkPlayer = {
     y: number;
     vx: number;
     vy: number;
+    lastProcessedInputSeq?: number;
+    lastProcessedInputTicks?: number;
 };
 
 export type MatchPhase =
@@ -57,6 +59,7 @@ export type GameSnapshot = {
     durationSeconds: number;
     remainingSeconds: number;
     goalLimit: number;
+    tick: number;
     serverTimeMs?: number;
     phase: MatchPhase;
 };
@@ -159,6 +162,14 @@ export type RoomActionAck<T = RoomStatePayload> =
 export type SimpleActionAck =
     | { ok: true }
     | { ok: false; error: string };
+
+export type NetPingPayload = {
+    clientSentAtMs: number;
+};
+
+export type NetPongPayload = {
+    clientSentAtMs: number;
+};
 
 export type MatchHistoryParticipant = {
     playerId: string;
