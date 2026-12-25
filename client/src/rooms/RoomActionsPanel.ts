@@ -13,7 +13,7 @@ const DEFAULT_MAX_PLAYERS: MaxPlayersOption = 4;
 
 /** Our words for what the server says when it can't open a room. */
 const FORM_ERRORS: Record<string, string> = {
-    "A room with that name already exists": "A room with that name already exists. Try another name.",
+    "A room with that name already exists": "That name is taken. Try another.",
     "Room not found": "Wrong room name or password.",
     "Incorrect room password": "Wrong room name or password.",
     "Room is full": "That room is full.",

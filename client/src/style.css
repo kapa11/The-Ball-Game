@@ -141,12 +141,6 @@ body {
   cursor: default;
 }
 
-.tbg-game-hud button:focus-visible {
-  outline: 1px solid var(--soft);
-  outline-offset: 2px;
-  border-radius: 2px;
-}
-
 .tbg-hud-error {
   position: absolute;
   top: 100%;
@@ -673,6 +667,67 @@ canvas {
   font-size: 3rem;
 }
 
+/*
+  The game's name, in wide capitals like the Tron films' and lit like a neon tube. The films'
+  colours pass through it slowly, about two at a time, and the copy behind it is the glow.
+*/
+.tbg-page-neon {
+  position: relative;
+  width: fit-content;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+  text-transform: uppercase;
+}
+
+/* Its letters are wider than other titles', so they are smaller, on a line of the same height. */
+.tbg-page h1.tbg-page-neon {
+  font: 400 2.4rem/3.45rem Orbitron, "Chakra Petch", sans-serif;
+  font-size-adjust: none;
+}
+
+/* Keeps the glow in front of the wall. */
+:has(> .tbg-page-neon) {
+  isolation: isolate;
+}
+
+.tbg-page-neon,
+.tbg-page-neon::before {
+  color: transparent;
+  background: linear-gradient(
+      90deg,
+      #78dcee,
+      #e6fbff 12%,
+      #ffc98f 24%,
+      #ff8f45 34%,
+      #ffc98f 44%,
+      #e6fbff 56%,
+      #78dcee 68%,
+      #4a94f5 84%,
+      #78dcee
+    )
+    0 0 / 400% 100%;
+  background-clip: text;
+  animation: tbg-neon 24s linear infinite;
+}
+
+.tbg-page-neon::before {
+  content: attr(data-text) / "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  filter: blur(0.35em);
+}
+
+@keyframes tbg-neon {
+  /* One whole pattern, which is four times as wide as the words. */
+  from {
+    background-position: 0 0;
+  }
+  to {
+    background-position: 133.333% 0;
+  }
+}
+
 .tbg-page h1.tbg-page-note {
   font-size: 1.15rem;
   line-height: 1.35;
@@ -736,10 +791,31 @@ canvas {
   color: var(--off);
 }
 
-.tbg-page button:focus-visible {
-  outline: 1px solid var(--soft);
-  outline-offset: 6px;
-  border-radius: 2px;
+/*
+  Where the keyboard is: the words light up, with a soft glow behind them and no box. Only for
+  players who are using the keyboard (ui/focus.ts). Items in a list don't need it, because the
+  chosen one is already brighter and has the ball's line. The clear outline shows only in
+  high contrast modes, which take the glow away.
+*/
+:is(.tbg-page, .tbg-game-hud) :is(button, .tbg-page-other):focus-visible {
+  outline: 2px solid transparent;
+  outline-offset: 2px;
+}
+
+html[data-keys] :is(.tbg-page button:not(.tbg-page-item), .tbg-game-hud button):focus-visible {
+  --lit: var(--accent);
+  color: var(--lit);
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--lit) 14%, transparent), transparent);
+  text-shadow: 0 0 0.6em color-mix(in srgb, var(--lit) 55%, transparent);
+}
+
+html[data-keys] .tbg-page button[aria-pressed="true"]:focus-visible {
+  --lit: var(--pick);
+}
+
+/* It can't be pressed yet, so it is lit less. */
+html[data-keys] .tbg-page button[aria-disabled="true"]:focus-visible {
+  --lit: color-mix(in srgb, var(--accent) 70%, var(--off));
 }
 
 /* Something to go to. The one the ball is turned to is brighter. */
@@ -792,10 +868,6 @@ canvas {
 
 .tbg-page :is([role="alert"]:not([data-calm]), [data-wrong]) {
   color: var(--wrong);
-}
-
-html:not([data-keys]) .tbg-page-item:focus-visible {
-  outline: 0;
 }
 
 .tbg-page--home {
@@ -1093,10 +1165,9 @@ html:not([data-keys]) .tbg-page-item:focus-visible {
   font-size: 1.2rem;
 }
 
-.tbg-page input.tbg-page-other:focus-visible {
-  outline: 1px solid var(--soft);
-  outline-offset: 6px;
-  border-radius: 2px;
+.tbg-page input.tbg-page-other:focus {
+  border-color: var(--pick);
+  box-shadow: 0 0.6rem 0.6rem -0.6rem var(--pick);
 }
 
 .tbg-page [hidden] {
@@ -1110,14 +1181,10 @@ html:not([data-keys]) .tbg-page-item:focus-visible {
   white-space: nowrap;
 }
 
-/* Room for the keyboard outline, clear of the words below. */
+/* Room for the keyboard's glow. */
 .tbg-page-go button.tbg-page-main {
   margin-inline: -0.6rem;
   padding-inline: 0.6rem;
-}
-
-.tbg-page-go button.tbg-page-main:focus-visible {
-  outline-offset: -4px;
 }
 
 .tbg-page-why {
@@ -1212,6 +1279,11 @@ html:not([data-keys]) .tbg-page-item:focus-visible {
 
   .tbg-page h1.tbg-page-title--big {
     font-size: 2.4rem;
+  }
+
+  .tbg-page h1.tbg-page-neon {
+    font-size: 2rem;
+    line-height: 2.75rem;
   }
 
   .tbg-page-half {
@@ -1483,7 +1555,13 @@ html:not([data-keys]) .tbg-page-item:focus-visible {
 
   .tbg-page h1,
   .tbg-page h1.tbg-page-title--big {
-    font-size: 2.1rem;
+    /* On the narrowest phones, small enough to stay on one line and off the ball. */
+    font-size: min(2.1rem, 10vw);
+  }
+
+  .tbg-page h1.tbg-page-neon {
+    font-size: min(1.75rem, 7.4vw);
+    line-height: 2.4rem;
   }
 
   .tbg-page-field {
@@ -1517,6 +1595,8 @@ html:not([data-keys]) .tbg-page-item:focus-visible {
 
 @media (prefers-reduced-motion: reduce) {
   .tbg-page,
+  .tbg-page-neon,
+  .tbg-page-neon::before,
   .tbg-lines {
     animation: none;
   }

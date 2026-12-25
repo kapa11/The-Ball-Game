@@ -24,8 +24,3 @@ export function bindPointing(items: HTMLElement[]): void {
         });
     }
 }
-
-/** Pages that change by themselves put the focus somewhere. Only show where for players who use the keyboard. */
-export function showFocus(on: boolean): void {
-    document.documentElement.toggleAttribute("data-keys", on);
-}
