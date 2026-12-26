@@ -17,6 +17,10 @@ import {
 } from "./network/ClientPerfMonitor";
 import { InputAckTracker } from "./network/InputAckTracker";
 import {
+    LocalBallShadow,
+    type LocalBallShadowMetrics,
+} from "./network/LocalBallShadow";
+import {
     LocalPlayerPredictor,
     type LocalPlayerPredictorMetrics,
 } from "./network/LocalPlayerPredictor";
@@ -47,6 +51,7 @@ export interface GameClientPerfMetrics {
     renderer: "webgl2" | "pixi";
     network: ClientNetworkMetricsSnapshot;
     predictor: LocalPlayerPredictorMetrics;
+    ballShadow: LocalBallShadowMetrics;
     interpolator: SnapshotInterpolatorMetrics;
 }
 
@@ -86,6 +91,7 @@ export class GameClient {
     readonly inputAckTracker = new InputAckTracker();
     readonly perfMonitor = new ClientPerfMonitor();
     readonly localPlayerPredictor = new LocalPlayerPredictor();
+    readonly localBallShadow = new LocalBallShadow();
     readonly snapshotInterpolator = new SnapshotInterpolator();
 
     /** What happens in the match, for the crowd and for sound later on. */
@@ -145,6 +151,7 @@ export class GameClient {
                 this.inputAckTracker.reset();
                 this.perfMonitor.reset();
                 this.localPlayerPredictor.reset();
+                this.localBallShadow.reset();
                 this.snapshotInterpolator.reset();
                 this.latestSnapshot = null;
                 this.displaySnapshot = null;
@@ -178,6 +185,10 @@ export class GameClient {
                         this.playerId,
                         recvAtMs
                     );
+                    this.localBallShadow.syncFromAuthoritativeSnapshot(
+                        message.snapshot,
+                        recvAtMs
+                    );
                     this.snapshotInterpolator.push(
                         message.snapshot,
                         recvAtMs
@@ -192,6 +203,7 @@ export class GameClient {
                 this.inputAckTracker.reset();
                 this.perfMonitor.reset();
                 this.localPlayerPredictor.reset();
+                this.localBallShadow.reset();
                 this.snapshotInterpolator.reset();
                 this.latestSnapshot = null;
                 this.displaySnapshot = null;
@@ -206,6 +218,7 @@ export class GameClient {
                 this.inputAckTracker.reset();
                 this.perfMonitor.reset();
                 this.localPlayerPredictor.reset();
+                this.localBallShadow.reset();
                 this.snapshotInterpolator.reset();
                 this.latestSnapshot = null;
                 this.displaySnapshot = null;
@@ -310,6 +323,7 @@ export class GameClient {
             renderer: this.fallback ? "pixi" : "webgl2",
             network: this.perfMonitor.getSnapshot(),
             predictor: this.localPlayerPredictor.getMetrics(performance.now()),
+            ballShadow: this.localBallShadow.getMetrics(),
             interpolator: this.snapshotInterpolator.getMetrics(),
         };
     }
@@ -356,6 +370,7 @@ export class GameClient {
         this.inputAckTracker.reset();
         this.perfMonitor.reset();
         this.localPlayerPredictor.reset();
+        this.localBallShadow.reset();
         this.snapshotInterpolator.reset();
 
         for (const unsubscribe of this.unsubscribers) {
@@ -395,9 +410,9 @@ export class GameClient {
 
         // Read keyboard input and send only on state change or 100 ms heartbeat while active.
         const playerInput: PlayerInput = this.playerInputReader.read();
+        const nowMs = performance.now();
 
         if (this.socketClient.isConnected() && this.matchStatus === "PLAYING") {
-            const nowMs = performance.now();
             this.inputTransmitter.sendIfNeeded(playerInput, nowMs);
             this.localPlayerPredictor.update(
                 dt,
@@ -405,14 +420,20 @@ export class GameClient {
                 this.inputTransmitter.getLastSeq(),
                 nowMs
             );
+            this.localBallShadow.update(
+                dt,
+                nowMs,
+                this.localPlayerPredictor.getRenderedPosition()
+            );
         }
 
-        // Sample interpolated remote players + ball, then overlay predicted local player.
-        const interpolatedSnapshot = this.snapshotInterpolator.sample(
-            performance.now()
-        );
-        const renderSnapshot =
+        // Sample interpolated remote players, overlay predicted local player,
+        // and overlay the visual local ball shadow built from fresh authoritative snapshots.
+        const interpolatedSnapshot = this.snapshotInterpolator.sample(nowMs);
+        const playerComposed =
             this.localPlayerPredictor.composeSnapshot(interpolatedSnapshot);
+        const renderSnapshot =
+            this.localBallShadow.composeSnapshot(playerComposed);
         this.displaySnapshot = renderSnapshot;
 
         // Notices goals and kick-offs, before they are drawn.
