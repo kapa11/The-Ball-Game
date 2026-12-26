@@ -9,6 +9,7 @@ export type PlayerInput = {
 export type ClientMessage = {
     type: "input";
     seq?: number;
+    controlEpoch?: number;
 } & PlayerInput;
 
 export type NetworkPlayer = {
@@ -30,6 +31,7 @@ export type MatchPhase =
 
 export const DEFAULT_MATCH_DURATION_SECONDS = 300;
 export const DEFAULT_GOAL_LIMIT = 5;
+export const DEFAULT_FILL_WITH_BOTS = false;
 export const MIN_MATCH_DURATION_SECONDS = 60;
 export const MAX_MATCH_DURATION_SECONDS = 1800;
 export const MIN_GOAL_LIMIT = 1;
@@ -38,6 +40,7 @@ export const MAX_GOAL_LIMIT = 20;
 export type MatchSettings = {
     durationSeconds: number;
     goalLimit: number;
+    fillWithBots: boolean;
 };
 
 export type GameSnapshot = {
@@ -76,6 +79,7 @@ export type MatchParticipantPayload = {
     displayName: string;
     team: "RED" | "BLUE";
     connected: boolean;
+    isBot?: boolean;
 };
 
 export type MatchSummaryPayload = {
@@ -95,6 +99,8 @@ export type MatchJoinedPayload = {
     status: MatchStatus;
     team: "RED" | "BLUE";
     players: MatchParticipantPayload[];
+    controlledEntityId?: string;
+    controlEpoch?: number;
 };
 
 export type MatchAbandonedPayload = MatchSummaryPayload & {
@@ -127,8 +133,9 @@ export type RoomStatePayload = {
 };
 
 export type UpdateRoomSettingsRequest = {
-    durationSeconds: number;
-    goalLimit: number;
+    durationSeconds?: number;
+    goalLimit?: number;
+    fillWithBots?: boolean;
 };
 
 export type CreateRoomRequest = {
@@ -162,6 +169,30 @@ export type RoomActionAck<T = RoomStatePayload> =
 export type SimpleActionAck =
     | { ok: true }
     | { ok: false; error: string };
+
+export type SwitchControlErrorCode =
+    | "STALE_CONNECTION"
+    | "NOT_IN_MATCH"
+    | "MATCH_NOT_PLAYING"
+    | "SWITCH_IN_PROGRESS"
+    | "SWITCH_COOLDOWN"
+    | "NO_ELIGIBLE_BOT"
+    | "BOT_RESERVED";
+
+export type SwitchControlAck =
+    | {
+          ok: true;
+          controlledEntityId: string;
+          previousEntityId: string;
+          controlEpoch: number;
+          controlledDisplayName: string;
+          isBotEntity: boolean;
+      }
+    | {
+          ok: false;
+          code: SwitchControlErrorCode;
+          error: string;
+      };
 
 export type NetPingPayload = {
     clientSentAtMs: number;

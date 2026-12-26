@@ -398,6 +398,27 @@ export class LocalPlayerPredictor {
     }
 
     /**
+     * Resets prediction, input history, visual offset, and tick reconciliation
+     * state for a mid-match controller switch and immediately seeds the
+     * predictor from `latestSnapshot` for `newEntityId` (even if
+     * `latestSnapshot.tick` was already reconciled for the previous entity).
+     */
+    public switchEntity(
+        newEntityId: string,
+        latestSnapshot: SimulationSnapshot | null,
+        nowMs?: number
+    ): void {
+        this.reset();
+        if (latestSnapshot) {
+            this.syncFromAuthoritativeSnapshot(
+                latestSnapshot,
+                newEntityId,
+                nowMs
+            );
+        }
+    }
+
+    /**
      * Reconciles local predicted state against an incoming authoritative server
      * snapshot using `(lastProcessedInputSeq, lastProcessedInputTicks)`.
      * Never mutates `snapshot`.

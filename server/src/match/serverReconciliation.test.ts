@@ -1210,7 +1210,14 @@ describe("M8.5 C-lite Reconciliation — Two-Dimensional (seq, ticks) Acknowledg
         );
 
         // Fresh seq=1 after reconnect starts cleanly at (1, 1)
-        mm.updatePlayerInput(p1.playerId, { ...NEUTRAL, left: true }, 1);
+        const reconnectedEpoch =
+            mm.getHumanControlState(p1.playerId)!.controlEpoch;
+        mm.updatePlayerInput(
+            p1.playerId,
+            { ...NEUTRAL, left: true },
+            1,
+            reconnectedEpoch
+        );
         monoMs += 17;
         const afterReconn = mm.tickMatch(match.matchId, 1 / 60)!;
         assert.equal(

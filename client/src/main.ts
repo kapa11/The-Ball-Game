@@ -115,7 +115,19 @@ async function startGame(
 
     const hud = document.createElement("div");
     hud.className = "tbg-game-hud";
+    const myRoomPlayer = room.players.find(
+        (p) => p.playerId === user.playerId
+    );
+    const teamCapacity = room.maxPlayers / 2;
+    const myTeamHumanCount = myRoomPlayer
+        ? room.players.filter((p) => p.team === myRoomPlayer.team).length
+        : teamCapacity;
+    const showBotSwitchHint =
+        room.settings.fillWithBots === true &&
+        myRoomPlayer !== undefined &&
+        myTeamHumanCount < teamCapacity;
     hud.innerHTML = `
+        <span class="tbg-hud-control" id="tbg-game-control-label" ${showBotSwitchHint ? "" : "hidden"}>${showBotSwitchHint ? "You · [Q] Switch" : ""}</span>
         <button type="button" id="tbg-game-leave-btn">Leave match</button>
         <button type="button" id="tbg-signout-btn">Sign out</button>
         <span class="tbg-hud-error" id="tbg-game-hud-error" role="alert" hidden></span>
@@ -124,14 +136,28 @@ async function startGame(
     topBar.append(roomLabel, scoreboard, hud);
     document.body.appendChild(topBar);
 
+    const controlLabelEl = hud.querySelector<HTMLElement>("#tbg-game-control-label");
     const hudErrorEl = hud.querySelector<HTMLElement>("#tbg-game-hud-error");
     const leaveBtn = hud.querySelector<HTMLButtonElement>("#tbg-game-leave-btn");
     const signOutBtn = hud.querySelector<HTMLButtonElement>("#tbg-signout-btn");
+    let hudNoticeTimer: number | null = null;
 
-    const showHudError = (message: string) => {
+    const showHudError = (message: string, autoHideMs?: number) => {
         if (!hudErrorEl) return;
+        if (hudNoticeTimer !== null) {
+            window.clearTimeout(hudNoticeTimer);
+            hudNoticeTimer = null;
+        }
         hudErrorEl.textContent = message;
         hudErrorEl.hidden = false;
+        if (autoHideMs !== undefined) {
+            hudNoticeTimer = window.setTimeout(() => {
+                hudNoticeTimer = null;
+                if (!tornDown && hudErrorEl) {
+                    hudErrorEl.hidden = true;
+                }
+            }, autoHideMs);
+        }
     };
 
     const onTick = (ticker: { deltaMS: number }) => {
@@ -141,6 +167,10 @@ async function startGame(
     const teardownGame = () => {
         if (tornDown) return;
         tornDown = true;
+        if (hudNoticeTimer !== null) {
+            window.clearTimeout(hudNoticeTimer);
+            hudNoticeTimer = null;
+        }
         stopEnding?.();
 
         if (app) {
@@ -236,6 +266,26 @@ async function startGame(
     gameViewport.appendChild(app.canvas);
 
     gameClient = new GameClient(app, gameViewport, socketClient, matchId, {
+        onControlChanged: (info) => {
+            if (tornDown || !controlLabelEl) return;
+            if (!showBotSwitchHint && !info.isBotEntity) {
+                controlLabelEl.hidden = true;
+                return;
+            }
+            const who = info.isBotEntity ? info.controlledDisplayName : "You";
+            controlLabelEl.textContent = `${who} · [Q] Switch`;
+            controlLabelEl.hidden = false;
+            if (hudErrorEl) {
+                hudErrorEl.hidden = true;
+            }
+        },
+        onSwitchRejected: (info) => {
+            if (tornDown) return;
+            if (info.code === "SWITCH_COOLDOWN" || info.code === "SWITCH_IN_PROGRESS") {
+                return;
+            }
+            showHudError(info.error, 2_000);
+        },
         onSnapshot: (snapshot) => {
             if (tornDown) return;
             ballHigh = snapshot.ball.y < Field.WORLD_MARGIN_Y + Field.PITCH_HEIGHT / 2;

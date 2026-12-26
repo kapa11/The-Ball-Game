@@ -3,7 +3,6 @@ import { timingSafeEqual } from "node:crypto";
 import { Server } from "socket.io";
 import { eq } from "drizzle-orm";
 import type {
-    ClientMessage,
     MatchAbandonedPayload,
     MatchJoinedPayload,
     NetPongPayload,
@@ -28,6 +27,7 @@ import {
     MatchManager,
     type AuthenticatedPlayerIdentity,
 } from "./match/MatchManager.ts";
+import { registerMatchSocketHandlers } from "./match/matchSocketHandlers.ts";
 import { DrizzleMatchPersistenceStore } from "./db/matchRepository.ts";
 import { MatchPersistenceService } from "./match/MatchPersistenceService.ts";
 import {
@@ -319,7 +319,7 @@ const matchManager = new MatchManager({
                 playerId: participant.playerId,
                 team: participant.team,
             });
-            if (summary.status === "PLAYING") {
+            if (!participant.isBot && summary.status === "PLAYING") {
                 void matchPersistence.recordParticipantRejoined(
                     matchId,
                     participant
@@ -334,7 +334,7 @@ const matchManager = new MatchManager({
                 matchId,
                 playerId: participant.playerId,
             });
-            if (summary.status === "PLAYING") {
+            if (!participant.isBot && summary.status === "PLAYING") {
                 void matchPersistence.recordParticipantLeft(
                     matchId,
                     participant.playerId,
@@ -502,7 +502,11 @@ io.on("connection", async (socket) => {
 
         const settingsInput =
             typeof payload === "object" && payload !== null
-                ? (payload as { durationSeconds?: unknown; goalLimit?: unknown })
+                ? (payload as {
+                      durationSeconds?: unknown;
+                      goalLimit?: unknown;
+                      fillWithBots?: unknown;
+                  })
                 : {};
 
         try {
@@ -540,6 +544,13 @@ io.on("connection", async (socket) => {
                 );
             }
 
+            if (prepared.settings.fillWithBots) {
+                matchManager.fillRemainingSlotsWithBots(
+                    createdMatch.matchId,
+                    prepared.maxPlayers
+                );
+            }
+
             const updatedRoom = roomManager.markMatchStarted(
                 prepared.roomId,
                 createdMatch.matchId
@@ -572,11 +583,18 @@ io.on("connection", async (socket) => {
                     createdMatch.matchId
                 );
                 if (matchSummary) {
+                    const controlState = matchManager.getHumanControlState(
+                        participant.playerId
+                    );
                     const joinedPayload: MatchJoinedPayload = {
                         matchId: createdMatch.matchId,
                         status: matchSummary.status,
                         team: participant.team,
                         players: matchSummary.players,
+                        controlledEntityId:
+                            controlState?.controlledEntityId ??
+                            participant.playerId,
+                        controlEpoch: controlState?.controlEpoch ?? 0,
                     };
                     memberSocket.emit("matchJoined", joinedPayload);
                 }
@@ -630,33 +648,10 @@ io.on("connection", async (socket) => {
         safeAck<NetPongPayload>(ack, { clientSentAtMs });
     });
 
-    socket.on("message", (message: ClientMessage) => {
-        if (!roomSocketCoordinator.isActiveSocket(socket, playerId)) {
-            return;
-        }
-
-        if (
-            typeof message !== "object" ||
-            message === null ||
-            message.type !== "input"
-        ) {
-            return;
-        }
-
-        const seq =
-            typeof message.seq === "number" ? message.seq : undefined;
-
-        matchManager.updatePlayerInput(
-            playerId,
-            {
-                up: message.up === true,
-                down: message.down === true,
-                left: message.left === true,
-                right: message.right === true,
-                kick: message.kick === true,
-            },
-            seq
-        );
+    registerMatchSocketHandlers(socket, {
+        playerId,
+        roomSocketCoordinator,
+        matchManager,
     });
 
     socket.on("disconnect", (reason) => {
@@ -692,11 +687,15 @@ io.on("connection", async (socket) => {
                     return;
                 }
 
+                const controlState = matchManager.getHumanControlState(playerId);
                 const joinedPayload: MatchJoinedPayload = {
                     matchId: match.matchId,
                     status: match.status,
                     team: participant.team,
                     players: match.players,
+                    controlledEntityId:
+                        controlState?.controlledEntityId ?? playerId,
+                    controlEpoch: controlState?.controlEpoch ?? 0,
                 };
                 socket.emit("matchJoined", joinedPayload);
 

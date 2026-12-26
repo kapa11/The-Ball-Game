@@ -70,18 +70,76 @@ export class Game {
         };
     }
 
+    private getTeamSpawnX(team: Team): number {
+        return team === "RED"
+            ? Field.WORLD_MARGIN_X + 100
+            : Field.WORLD_MARGIN_X + Field.PITCH_WIDTH - 100;
+    }
+
+    private getTeamFormationYOffsets(teamCount: number): number[] {
+        if (teamCount <= 1) {
+            return [0];
+        }
+        if (teamCount === 2) {
+            return [-70, 70];
+        }
+        if (teamCount === 3) {
+            return [-100, 0, 100];
+        }
+        const maxSpan = Math.min(200, (teamCount - 1) * 55);
+        const offsets: number[] = [];
+        for (let i = 0; i < teamCount; i++) {
+            offsets.push(-maxSpan + (2 * maxSpan * i) / (teamCount - 1));
+        }
+        return offsets;
+    }
+
+    private positionTeamForKickoff(team: Team): void {
+        const teamPlayers: PlayerData[] = [];
+        for (const playerData of this.players.values()) {
+            if (playerData.team === team) {
+                teamPlayers.push(playerData);
+            }
+        }
+        if (teamPlayers.length === 0) {
+            return;
+        }
+
+        const spawnX = this.getTeamSpawnX(team);
+        const centerY = Field.WORLD_MARGIN_Y + Field.PITCH_HEIGHT / 2;
+        const offsets = this.getTeamFormationYOffsets(teamPlayers.length);
+
+        for (let i = 0; i < teamPlayers.length; i++) {
+            const player = teamPlayers[i].body;
+            player.physicsPosition = new Vector2(spawnX, centerY + offsets[i]);
+            player.velocity = new Vector2();
+            player.acceleration = new Vector2();
+        }
+    }
+
     addPlayer(id: string, team: Team): void {
         const player = new Player();
 
-        const spawnX =
-            team === "RED"
-                ? Field.WORLD_MARGIN_X + 100
-                : Field.WORLD_MARGIN_X + Field.PITCH_WIDTH - 100;
+        const spawnX = this.getTeamSpawnX(team);
+        const centerY = Field.WORLD_MARGIN_Y + Field.PITCH_HEIGHT / 2;
 
-        const spawnY =
-            Field.WORLD_MARGIN_Y + Field.PITCH_HEIGHT / 2;
+        // Place the newly added player without moving active teammates (important
+        // for mid-match reconnects), while ensuring multiple players on the same
+        // team do not stack on identical coordinates. Kickoff and post-goal resets
+        // apply the exact symmetric team formation via positionTeamForKickoff().
+        let existingTeamCount = 0;
+        for (const existing of this.players.values()) {
+            if (existing.team === team) {
+                existingTeamCount++;
+            }
+        }
+        const initialOffsets = [0, -70, 70, -140, 140];
+        const yOffset =
+            initialOffsets[existingTeamCount] ??
+            ((existingTeamCount % 2 === 0 ? 1 : -1) *
+                Math.min(200, existingTeamCount * 40));
 
-        player.physicsPosition = new Vector2(spawnX, spawnY);
+        player.physicsPosition = new Vector2(spawnX, centerY + yOffset);
 
         this.players.set(id, {
             id,
@@ -148,22 +206,9 @@ export class Game {
         this.ball.physicsPosition = new Vector2(Field.WORLD_MARGIN_X + Field.PITCH_WIDTH / 2, Field.WORLD_MARGIN_Y + Field.PITCH_HEIGHT / 2);
         this.ball.velocity = new Vector2();
 
-        // Reset players
-        for (const playerData of this.players.values()) {
-            const player = playerData.body;
-
-            const spawnX =
-                playerData.team === "RED"
-                    ? Field.WORLD_MARGIN_X + 100
-                    : Field.WORLD_MARGIN_X + Field.PITCH_WIDTH - 100;
-
-            const spawnY =
-                Field.WORLD_MARGIN_Y + Field.PITCH_HEIGHT / 2;
-
-            player.physicsPosition = new Vector2(spawnX, spawnY);
-            player.velocity = new Vector2();
-            player.acceleration = new Vector2();
-        }
+        // Reset players in deterministic per-team formations (1v1 stays centered).
+        this.positionTeamForKickoff("RED");
+        this.positionTeamForKickoff("BLUE");
 
         // Reset state
         this.matchState.goalPauseTime = 0;

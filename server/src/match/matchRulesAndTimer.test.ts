@@ -57,6 +57,7 @@ describe("Room Lobby Match Settings (Host-Only & Synchronized)", () => {
         assert.deepEqual(created.settings, {
             durationSeconds: DEFAULT_MATCH_DURATION_SECONDS,
             goalLimit: DEFAULT_GOAL_LIMIT,
+            fillWithBots: false,
         });
 
         await rm.joinRoom(guest, { roomName: "Champions Pitch", password: "secret" });
@@ -68,6 +69,7 @@ describe("Room Lobby Match Settings (Host-Only & Synchronized)", () => {
         assert.deepEqual(updated.settings, {
             durationSeconds: 180,
             goalLimit: 3,
+            fillWithBots: false,
         });
 
         // Broadcast was emitted with the updated settings for all room members
@@ -75,6 +77,7 @@ describe("Room Lobby Match Settings (Host-Only & Synchronized)", () => {
         assert.deepEqual(latestBroadcast.settings, {
             durationSeconds: 180,
             goalLimit: 3,
+            fillWithBots: false,
         });
 
         // Reconnecting player receives the current room settings
@@ -84,6 +87,7 @@ describe("Room Lobby Match Settings (Host-Only & Synchronized)", () => {
         assert.deepEqual(restored.settings, {
             durationSeconds: 180,
             goalLimit: 3,
+            fillWithBots: false,
         });
 
         rm.shutdown();
@@ -155,6 +159,7 @@ describe("Room Lobby Match Settings (Host-Only & Synchronized)", () => {
         assert.deepEqual(prepared.settings, {
             durationSeconds: 240,
             goalLimit: 7,
+            fillWithBots: false,
         });
 
         rm.markMatchStarted(prepared.roomId, "match-uuid-1");

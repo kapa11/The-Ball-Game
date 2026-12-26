@@ -219,11 +219,16 @@ export class RoomLobbyUI {
 
     /** What the match is waiting for, or nothing when the host can start it. */
     private getWaitingFor(): string {
-        const { players, status } = this.state;
+        const { players, status, settings } = this.state;
+        const fillWithBots = settings.fillWithBots === true;
         if (status !== "LOBBY") return "The match is starting...";
-        if (players.length < 2) return "You need at least 2 players to start.";
-        if (TEAMS.some((team) => this.getTeam(team).length === 0)) {
-            return "Both teams need at least one player.";
+        if (fillWithBots) {
+            if (players.length < 1) return "You need at least 1 player to start.";
+        } else {
+            if (players.length < 2) return "You need at least 2 players to start.";
+            if (TEAMS.some((team) => this.getTeam(team).length === 0)) {
+                return "Both teams need at least one player.";
+            }
         }
         const away = players.filter((p) => !p.connected).map((p) => p.displayName);
         if (away.length > 0) return `Waiting for ${listNames(away)} to reconnect.`;
@@ -298,6 +303,17 @@ export class RoomLobbyUI {
             right: team("BLUE"),
             lowLeft: rule("length"),
             low: `
+                <div class="tbg-page-bots" role="group" aria-label="Bot filling">
+                    <button
+                        type="button"
+                        class="tbg-page-pick tbg-page-bots-toggle"
+                        id="tbg-fill-bots-toggle"
+                        aria-pressed="false"
+                    >
+                        Fill remaining slots with Bots: <strong id="tbg-fill-bots-state">Off</strong>
+                    </button>
+                    <span class="tbg-page-rule tbg-page-bots-display" id="tbg-fill-bots-display" hidden></span>
+                </div>
                 <div class="tbg-page-go">
                     <button type="button" class="tbg-page-main" id="tbg-toggle-ready-btn" data-bold="Ready up"></button>
                     <button type="button" class="tbg-page-main" id="tbg-start-match-btn">Start match</button>
@@ -342,6 +358,21 @@ export class RoomLobbyUI {
         for (const name of RULE_NAMES) this.updateRule(name);
 
         const ready = this.find("#tbg-toggle-ready-btn");
+        const fillWithBots = this.state.settings.fillWithBots === true;
+        const canEditBots = isHost && this.state.status === "LOBBY";
+        const botsToggle = this.find("#tbg-fill-bots-toggle");
+        const botsState = this.find("#tbg-fill-bots-state");
+        const botsDisplay = this.find("#tbg-fill-bots-display");
+        if (botsToggle && botsState && botsDisplay) {
+            if (!canEditBots && botsToggle === document.activeElement) {
+                ready?.focus({ preventScroll: true });
+            }
+            botsToggle.hidden = !canEditBots;
+            botsToggle.setAttribute("aria-pressed", String(fillWithBots));
+            botsState.textContent = fillWithBots ? "On" : "Off";
+            botsDisplay.hidden = canEditBots;
+            botsDisplay.textContent = `Fill remaining slots with Bots: ${fillWithBots ? "On" : "Off"}`;
+        }
         if (ready) {
             const isReady = me?.isReady === true;
             ready.textContent = isReady ? "Ready" : "Ready up";
@@ -392,9 +423,14 @@ export class RoomLobbyUI {
     private getSeatsMarkup(team: RoomTeam): string {
         const players = this.getTeam(team);
         const side = team === "RED" ? "left" : "right";
+        const fillWithBots = this.state.settings.fillWithBots === true;
         return Array.from({ length: this.teamSize }, (_, i) => {
             const player = players[i];
-            if (!player) return `<li class="tbg-page-open" data-line="${side}">Open</li>`;
+            if (!player) {
+                return fillWithBots
+                    ? `<li class="tbg-page-open tbg-page-bot-slot" data-line="${side}">Bot (joins on start)</li>`
+                    : `<li class="tbg-page-open" data-line="${side}">Open</li>`;
+            }
             const ready = player.isReady && player.connected;
             const tags = [
                 player.playerId === this.myId && "you",
@@ -442,6 +478,10 @@ export class RoomLobbyUI {
                 () => this.socketClient.switchTeam(team),
                 "You couldn’t switch teams. Please try again."
             );
+        });
+        on("#tbg-fill-bots-toggle", () => {
+            const next = this.state.settings.fillWithBots !== true;
+            void this.sendFillWithBots(next);
         });
         on("#tbg-toggle-ready-btn", () => {
             const next = !this.me?.isReady;
@@ -513,6 +553,30 @@ export class RoomLobbyUI {
                 }
             },
             `The ${rule.label.toLowerCase()} couldn’t be changed. Please try again.`,
+            true
+        );
+    }
+
+    private sendFillWithBots(value: boolean): Promise<void> {
+        const before = this.state.settings.fillWithBots;
+        const change = (to: boolean) => {
+            this.state = {
+                ...this.state,
+                settings: { ...this.state.settings, fillWithBots: to },
+            };
+            this.update();
+        };
+        change(value);
+        return this.send(
+            async () => {
+                try {
+                    return await this.socketClient.updateRoomSettings(this.state.settings);
+                } catch (err) {
+                    change(before);
+                    throw err;
+                }
+            },
+            "Bot filling couldn’t be changed. Please try again.",
             true
         );
     }

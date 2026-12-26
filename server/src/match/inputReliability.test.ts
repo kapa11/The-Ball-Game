@@ -389,13 +389,15 @@ describe("Server MatchManager Stale-Input Timeout & Input Sequencing", () => {
         // Disconnect playerA -> cleans up inputs, lastInputAtMs, and lastInputSeq
         mm.removePlayer(playerA.playerId);
 
-        // Reconnect playerA -> fresh client starting at seq 1 must be accepted
+        // Reconnect playerA -> fresh client starting at seq 1 with new controlEpoch must be accepted
         mm.addPlayer(match.matchId, playerA, "RED");
+        const reconnectedEpoch = mm.getHumanControlState(playerA.playerId)!.controlEpoch;
         assert.equal(
             mm.updatePlayerInput(
                 playerA.playerId,
                 { ...createNeutralPlayerInput(), down: true },
-                1
+                1,
+                reconnectedEpoch
             ),
             true
         );
@@ -440,12 +442,14 @@ describe("Server MatchManager Stale-Input Timeout & Input Sequencing", () => {
         )!;
         assert.equal(aBefore.vx, 0, "old right:true movement must be cleared on takeover");
 
-        // New client restarts at seq 1 with kick:true -> must be accepted and treated as a fresh rising edge
+        // New client restarts at seq 1 with kick:true under the new controlEpoch -> must be accepted
+        const takeoverEpoch = mm.getHumanControlState(playerA.playerId)!.controlEpoch;
         assert.equal(
             mm.updatePlayerInput(
                 playerA.playerId,
                 { ...createNeutralPlayerInput(), left: true, kick: true },
-                1
+                1,
+                takeoverEpoch
             ),
             true
         );

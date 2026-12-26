@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
 import type { Team } from "../../../shared/game/game/PlayerData.ts";
 import {
+    DEFAULT_FILL_WITH_BOTS,
     DEFAULT_GOAL_LIMIT,
     DEFAULT_MATCH_DURATION_SECONDS,
     MAX_GOAL_LIMIT,
@@ -89,6 +90,7 @@ export interface RoomManagerOptions {
 export interface PreparedMatchStart {
     roomId: string;
     roomName: string;
+    maxPlayers: MaxPlayersOption;
     settings: MatchSettings;
     participants: readonly (AuthenticatedPlayerIdentity & { team: Team })[];
 }
@@ -251,6 +253,7 @@ export class RoomManager {
             settings: {
                 durationSeconds: DEFAULT_MATCH_DURATION_SECONDS,
                 goalLimit: DEFAULT_GOAL_LIMIT,
+                fillWithBots: DEFAULT_FILL_WITH_BOTS,
             },
             members: new Map([[host.playerId, hostMember]]),
             createdAt: new Date(),
@@ -462,6 +465,7 @@ export class RoomManager {
         input: {
             durationSeconds?: unknown;
             goalLimit?: unknown;
+            fillWithBots?: unknown;
         }
     ): RoomStatePayload {
         const room = this.requirePlayerRoom(requesterPlayerId);
@@ -486,9 +490,15 @@ export class RoomManager {
                 ? this.validateGoalLimit(input.goalLimit)
                 : room.settings.goalLimit;
 
+        const nextFillWithBots =
+            input.fillWithBots !== undefined
+                ? this.validateFillWithBots(input.fillWithBots)
+                : room.settings.fillWithBots;
+
         room.settings = {
             durationSeconds: nextDuration,
             goalLimit: nextGoalLimit,
+            fillWithBots: nextFillWithBots,
         };
 
         const state = this.toPayload(room);
@@ -692,8 +702,15 @@ export class RoomManager {
         }
 
         const members = Array.from(room.members.values());
+        const fillWithBots = room.settings.fillWithBots === true;
 
-        if (members.length < this.minPlayersToStart) {
+        if (fillWithBots) {
+            if (members.length < 1) {
+                throw new Error(
+                    "At least 1 player is required to start the match"
+                );
+            }
+        } else if (members.length < this.minPlayersToStart) {
             throw new Error(
                 `At least ${this.minPlayersToStart} players are required to start the match`
             );
@@ -711,7 +728,7 @@ export class RoomManager {
         const redCount = this.countTeamMembers(room, "RED");
         const blueCount = this.countTeamMembers(room, "BLUE");
 
-        if (redCount < 1 || blueCount < 1) {
+        if (!fillWithBots && (redCount < 1 || blueCount < 1)) {
             throw new Error("Both RED and BLUE teams must have at least one player");
         }
 
@@ -722,6 +739,7 @@ export class RoomManager {
         return {
             roomId: room.roomId,
             roomName: room.name,
+            maxPlayers: room.maxPlayers,
             settings: { ...room.settings },
             participants: members.map((m) => ({
                 playerId: m.playerId,
@@ -1009,6 +1027,13 @@ export class RoomManager {
             );
         }
         return rawGoalLimit;
+    }
+
+    private validateFillWithBots(rawValue: unknown): boolean {
+        if (typeof rawValue !== "boolean") {
+            throw new Error("fillWithBots must be a boolean");
+        }
+        return rawValue;
     }
 
     private toPayload(room: PrivateRoom): RoomStatePayload {

@@ -1,7 +1,8 @@
 import type { MatchSummaryPayload } from "../../../shared/protocol.ts";
-import type {
-    MatchArchiveRecord,
-    MatchParticipant,
+import {
+    isBotPlayerId,
+    type MatchArchiveRecord,
+    type MatchParticipant,
 } from "./MatchManager.ts";
 import type {
     MatchPersistenceStore,
@@ -185,13 +186,19 @@ export class MatchPersistenceService {
             ? new Date(summary.startedAt)
             : new Date();
 
+        // Runtime bot entities have no database user/player rows and must never
+        // be written to match_players.
+        const humanParticipants = summary.players.filter(
+            (p) => !p.isBot && !isBotPlayerId(p.playerId)
+        );
+
         const input: MatchStartWriteInput = {
             matchId: summary.matchId,
             createdAt,
             startedAt,
             redScore: summary.redScore,
             blueScore: summary.blueScore,
-            participants: summary.players.map((p) => ({
+            participants: humanParticipants.map((p) => ({
                 playerId: p.playerId,
                 team: p.team,
                 joinedAt: startedAt,
@@ -217,6 +224,10 @@ export class MatchPersistenceService {
         playerId: string,
         leftAt: Date
     ): Promise<boolean> {
+        if (isBotPlayerId(playerId)) {
+            return Promise.resolve(true);
+        }
+
         const leftAtClone = new Date(leftAt.getTime());
         return this.enqueue(
             matchId,
@@ -236,6 +247,10 @@ export class MatchPersistenceService {
         matchId: string,
         participant: MatchParticipant
     ): Promise<boolean> {
+        if (participant.isBot || isBotPlayerId(participant.playerId)) {
+            return Promise.resolve(true);
+        }
+
         const rejoinInput = {
             playerId: participant.playerId,
             team: participant.team,
@@ -263,6 +278,14 @@ export class MatchPersistenceService {
             return Promise.resolve(true);
         }
 
+        // Explicitly strip runtime bot participants before reaching the DB layer.
+        const persistableArchive: MatchArchiveRecord = {
+            ...archive,
+            participants: archive.participants.filter(
+                (p) => !p.isBot && !isBotPlayerId(p.playerId)
+            ),
+        };
+
         const wasPreviouslyFailed = this.failedFinalizations.has(matchId);
 
         return this.enqueue(
@@ -273,7 +296,7 @@ export class MatchPersistenceService {
                     return;
                 }
 
-                await this.store.writeMatchFinalized(archive);
+                await this.store.writeMatchFinalized(persistableArchive);
                 this.finalizedMatchIds.add(matchId);
 
                 const priorFailure = this.failedFinalizations.get(matchId);

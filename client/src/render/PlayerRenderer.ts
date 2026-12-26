@@ -4,20 +4,33 @@ import type { SimulationSnapshot } from "../../../shared/game/game/SimulationSna
 import { TEAM_COLOURS } from "./teamColours";
 
 export class PlayerRenderer extends Graphics {
+    private readonly team: SimulationSnapshot["players"][number]["team"];
+    private highlighted = false;
 
     constructor(team: SimulationSnapshot["players"][number]["team"]) {
         super();
+        this.team = team;
+        this.redraw();
+    }
 
-        this
+    private redraw(): void {
+        this.clear()
             .circle(0, 0, Player.PLAYER_RADIUS)
-            .fill({ color: TEAM_COLOURS[team] })
+            .fill({ color: TEAM_COLOURS[this.team] })
             .stroke({
-                color: 0x1a1a1a,
-                width: 3
+                color: this.highlighted ? 0xffffff : 0x1a1a1a,
+                width: this.highlighted ? 3.5 : 3,
             });
     }
 
-    sync(player: SimulationSnapshot["players"][number]) {
+    sync(
+        player: SimulationSnapshot["players"][number],
+        isControlled = false
+    ) {
+        if (this.highlighted !== isControlled) {
+            this.highlighted = isControlled;
+            this.redraw();
+        }
         this.position.set(player.x, player.y);
     }
 }

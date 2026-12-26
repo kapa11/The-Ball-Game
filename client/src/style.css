@@ -141,6 +141,12 @@ body {
   cursor: default;
 }
 
+.tbg-hud-control {
+  color: var(--soft);
+  font-size: 0.9rem;
+  white-space: nowrap;
+}
+
 .tbg-hud-error {
   position: absolute;
   top: 100%;
@@ -1089,6 +1095,27 @@ html[data-keys] .tbg-page button[aria-disabled="true"]:focus-visible {
 
 .tbg-page-seats .tbg-page-open {
   color: var(--dim);
+}
+
+.tbg-page-seats .tbg-page-bot-slot {
+  color: var(--soft);
+  font-style: italic;
+}
+
+.tbg-page-bots {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 0.35rem;
+}
+
+.tbg-page-bots-toggle {
+  font-size: 1rem;
+  white-space: nowrap;
+}
+
+.tbg-page-bots-display {
+  font-size: 1rem;
+  line-height: 2rem;
 }
 
 .tbg-page-seats small:last-child {

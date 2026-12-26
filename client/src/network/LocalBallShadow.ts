@@ -295,6 +295,15 @@ export class LocalBallShadow {
         return this.shadowBlendAlpha;
     }
 
+    /**
+     * Re-initializes proximity blend tracking immediately after the human
+     * switches control to another entity so shadowBlendAlpha aligns with the
+     * newly controlled entity's distance to the ball without a 250 ms ramp lag.
+     */
+    public notifyLocalPlayerSwitched(): void {
+        this.blendAlphaInitialized = false;
+    }
+
     public getSimulatedState(): RenderedBallState | null {
         if (!this.initialized) {
             return null;

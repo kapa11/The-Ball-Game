@@ -47,7 +47,11 @@ export class PixiMatch {
         );
     }
 
-    update(dt: number, snapshot: SimulationSnapshot | null): void {
+    update(
+        dt: number,
+        snapshot: SimulationSnapshot | null,
+        controlledEntityId: string | null = null
+    ): void {
         // Reconcile rendered sprites against the latest authoritative server snapshot.
         if (snapshot !== null) {
             const activePlayerIds = new Set<string>();
@@ -63,7 +67,7 @@ export class PixiMatch {
                     this.entitiesLayer.addChild(renderer);
                 }
 
-                renderer.sync(player);
+                renderer.sync(player, player.id === controlledEntityId);
             }
 
             for (const [playerId, renderer] of this.playerRenderers) {

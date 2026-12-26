@@ -100,6 +100,17 @@ export class ClientPerfMonitor {
     }
 
     /**
+     * Resets input-sequence acknowledgement tracking after a mid-match
+     * controller switch (when outbound sequence numbers restart from 1)
+     * while preserving RTT, snapshot interval, and snapshot jitter history.
+     */
+    public resetInputAckTracking(): void {
+        this.sentAtMsBySeq.clear();
+        this.lastMeasuredAckSeq = 0;
+        this.latestAckDelayMs = null;
+    }
+
+    /**
      * Records a measured RTT sample computed strictly from client monotonic timestamps
      * (`clientNowMs - echoedClientSentAtMs`).
      */

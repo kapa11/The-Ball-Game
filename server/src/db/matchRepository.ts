@@ -1,7 +1,10 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Team } from "../../../shared/game/game/PlayerData.ts";
-import type { MatchArchiveRecord } from "../match/MatchManager.ts";
-import { db } from "./client.ts";
+import {
+    isBotPlayerId,
+    type MatchArchiveRecord,
+} from "../match/MatchManager.ts";
+import type { db as DefaultDb } from "./client.ts";
 import { matches, matchPlayers } from "./schema.ts";
 
 export interface MatchStartWriteInput {
@@ -45,8 +48,23 @@ export interface MatchPersistenceStore {
 }
 
 export class DrizzleMatchPersistenceStore implements MatchPersistenceStore {
+    private dbClient: typeof DefaultDb | null;
+
+    constructor(dbClient?: typeof DefaultDb) {
+        this.dbClient = dbClient ?? null;
+    }
+
+    private async getDb(): Promise<typeof DefaultDb> {
+        if (!this.dbClient) {
+            const clientModule = await import("./client.ts");
+            this.dbClient = clientModule.db;
+        }
+        return this.dbClient;
+    }
+
     public async writeMatchStart(input: MatchStartWriteInput): Promise<void> {
-        await db.transaction(async (tx) => {
+        const dbClient = await this.getDb();
+        await dbClient.transaction(async (tx) => {
             await tx
                 .insert(matches)
                 .values({
@@ -60,11 +78,14 @@ export class DrizzleMatchPersistenceStore implements MatchPersistenceStore {
                 })
                 .onConflictDoNothing({ target: matches.id });
 
-            if (input.participants.length > 0) {
+            const humanParticipants = input.participants.filter(
+                (p) => !isBotPlayerId(p.playerId)
+            );
+            if (humanParticipants.length > 0) {
                 await tx
                     .insert(matchPlayers)
                     .values(
-                        input.participants.map((p) => ({
+                        humanParticipants.map((p) => ({
                             matchId: input.matchId,
                             playerId: p.playerId,
                             team: p.team,
@@ -84,7 +105,11 @@ export class DrizzleMatchPersistenceStore implements MatchPersistenceStore {
         playerId: string,
         leftAt: Date
     ): Promise<void> {
-        await db
+        if (isBotPlayerId(playerId)) {
+            return;
+        }
+        const dbClient = await this.getDb();
+        await dbClient
             .update(matchPlayers)
             .set({ leftAt })
             .where(
@@ -99,7 +124,11 @@ export class DrizzleMatchPersistenceStore implements MatchPersistenceStore {
         matchId: string,
         participant: ParticipantRejoinWriteInput
     ): Promise<void> {
-        await db
+        if (isBotPlayerId(participant.playerId)) {
+            return;
+        }
+        const dbClient = await this.getDb();
+        await dbClient
             .insert(matchPlayers)
             .values({
                 matchId,
@@ -130,7 +159,8 @@ export class DrizzleMatchPersistenceStore implements MatchPersistenceStore {
         const redScore = Math.max(0, archive.redScore);
         const blueScore = Math.max(0, archive.blueScore);
 
-        return db.transaction(async (tx) => {
+        const dbClient = await this.getDb();
+        return dbClient.transaction(async (tx) => {
             // Upsert handles both normal start->finish and recovery when initial start write failed.
             // setWhere guarantees an already-finalized match is never overwritten.
             const updatedRows = await tx
@@ -161,11 +191,14 @@ export class DrizzleMatchPersistenceStore implements MatchPersistenceStore {
                 return { applied: false, alreadyFinalized: true };
             }
 
-            if (archive.participants.length > 0) {
+            const humanParticipants = archive.participants.filter(
+                (p) => !p.isBot && !isBotPlayerId(p.playerId)
+            );
+            if (humanParticipants.length > 0) {
                 await tx
                     .insert(matchPlayers)
                     .values(
-                        archive.participants.map((p) => ({
+                        humanParticipants.map((p) => ({
                             matchId: archive.matchId,
                             playerId: p.playerId,
                             team: p.team,

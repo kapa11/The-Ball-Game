@@ -8,13 +8,50 @@ import {
     WindowedStats,
     type PercentileSummary,
 } from "../../../shared/metrics/WindowedStats.ts";
-import type {
-    MatchParticipantPayload,
-    MatchSettings,
-    MatchStatus,
-    MatchSummaryPayload,
-    PlayerInput,
+import {
+    DEFAULT_FILL_WITH_BOTS,
+    type MatchParticipantPayload,
+    type MatchSettings,
+    type MatchStatus,
+    type MatchSummaryPayload,
+    type MaxPlayersOption,
+    type PlayerInput,
+    type SwitchControlAck,
 } from "../../../shared/protocol.ts";
+import {
+    BotManager,
+    type BotConfig,
+    type BotInspectionState,
+} from "../bot/BotManager.ts";
+
+export type EntityController =
+    | { readonly type: "HUMAN"; readonly humanPlayerId: string }
+    | { readonly type: "BOT"; readonly controllerId: string };
+
+export interface HumanControlSnapshot {
+    readonly humanPlayerId: string;
+    readonly controlledEntityId: string | null;
+    readonly controlEpoch: number;
+}
+
+export interface MatchControlSnapshot {
+    readonly entityControllers: ReadonlyMap<string, EntityController>;
+    readonly humanControlledEntity: ReadonlyMap<string, string>;
+    readonly aiControlledEntityIds: ReadonlySet<string>;
+    readonly humanSwitchReservations: ReadonlySet<string>;
+    readonly entitySwitchReservations: ReadonlyMap<string, string>;
+}
+
+export const BOT_ID_PREFIX = "bot:";
+
+export function isBotPlayerId(playerId: string): boolean {
+    return playerId.startsWith(BOT_ID_PREFIX);
+}
+
+export function createBotPlayerId(team: Team, slotNumber: number): string {
+    const teamSlug = team === "RED" ? "red" : "blue";
+    return `${BOT_ID_PREFIX}${teamSlug}:${slotNumber}`;
+}
 
 export interface AuthenticatedPlayerIdentity {
     playerId: string;
@@ -31,6 +68,7 @@ export interface MatchParticipant {
     joinedAt: Date;
     leftAt: Date | null;
     connected: boolean;
+    isBot?: boolean;
 }
 
 /**
@@ -55,6 +93,7 @@ export interface MatchArchiveRecord {
         joinedAt: Date;
         leftAt: Date | null;
         connected: boolean;
+        isBot?: boolean;
     }[];
 }
 
@@ -106,6 +145,22 @@ interface ActiveMatch {
     lastProcessedInputSeq: Map<string, number>;
     lastProcessedInputTicks: Map<string, number>;
     participants: Map<string, MatchParticipant>;
+    /** Entities originally spawned as runtime bots (used for persistence/counting only). */
+    botIds: Set<string>;
+    /** Explicit authoritative controller ownership per simulation entity. */
+    entityControllers: Map<string, EntityController>;
+    /** Currently controlled entity ID per connected human participant. */
+    humanControlledEntity: Map<string, string>;
+    /** Monotonic control epoch per human (rejects stale pre-switch inputs). */
+    humanControlEpoch: Map<string, number>;
+    /** Authoritative set of entities currently controlled by AI (passed to BotManager). */
+    aiControlledEntityIds: Set<string>;
+    /** Per-human switching reservation preventing overlapping switch operations. */
+    humanSwitchReservations: Set<string>;
+    /** Per-entity switching reservation (entityId -> reserving humanPlayerId). */
+    entitySwitchReservations: Map<string, string>;
+    /** Monotonic timestamp of each human's last successful switch (anti-spam). */
+    lastSwitchAtMsByHuman: Map<string, number>;
     createdAt: Date;
     startedAt: Date | null;
     endedAt: Date | null;
@@ -167,6 +222,9 @@ export interface MatchManagerOptions {
     monotonicNow?: () => number;
     enableTelemetryLogging?: boolean;
     telemetryLogIntervalMs?: number;
+    switchCooldownMs?: number;
+    botConfig?: Partial<BotConfig>;
+    botManager?: BotManager;
     hooks?: MatchLifecycleHooks;
 }
 
@@ -178,6 +236,7 @@ const DEFAULT_BROADCAST_INTERVAL_MS = 1000 / DEFAULT_BROADCAST_RATE_HZ;
 const DEFAULT_STALE_INPUT_TIMEOUT_MS = 750;
 const DEFAULT_MAX_CATCH_UP_STEPS = 5;
 const DEFAULT_TELEMETRY_LOG_INTERVAL_MS = 10_000;
+const DEFAULT_SWITCH_COOLDOWN_MS = 150;
 const TELEMETRY_SPS_WINDOW_MS = 1_000;
 const TELEMETRY_TICK_WINDOW_CAPACITY = 600;
 const TELEMETRY_BROADCAST_WINDOW_CAPACITY = 300;
@@ -240,6 +299,8 @@ export class MatchManager {
     private readonly useElapsedClock: boolean;
     private readonly enableTelemetryLogging: boolean;
     private readonly telemetryLogIntervalMs: number;
+    private readonly switchCooldownMs: number;
+    private readonly botManager: BotManager;
     private readonly hooks: MatchLifecycleHooks;
 
     constructor(options: MatchManagerOptions = {}) {
@@ -299,6 +360,14 @@ export class MatchManager {
                 process.env.TBG_PERF_METRICS === "1");
         this.telemetryLogIntervalMs =
             options.telemetryLogIntervalMs ?? DEFAULT_TELEMETRY_LOG_INTERVAL_MS;
+        this.switchCooldownMs =
+            options.switchCooldownMs !== undefined &&
+            Number.isFinite(options.switchCooldownMs) &&
+            options.switchCooldownMs >= 0
+                ? options.switchCooldownMs
+                : DEFAULT_SWITCH_COOLDOWN_MS;
+        this.botManager =
+            options.botManager ?? new BotManager(options.botConfig);
         this.hooks = options.hooks ?? {};
     }
 
@@ -308,6 +377,7 @@ export class MatchManager {
             durationSeconds:
                 settings?.durationSeconds ?? this.matchDurationSeconds,
             goalLimit: settings?.goalLimit ?? this.goalLimit,
+            fillWithBots: settings?.fillWithBots ?? DEFAULT_FILL_WITH_BOTS,
         });
 
         const monoNow = this.monotonicNow();
@@ -327,6 +397,14 @@ export class MatchManager {
             lastProcessedInputSeq: new Map<string, number>(),
             lastProcessedInputTicks: new Map<string, number>(),
             participants: new Map<string, MatchParticipant>(),
+            botIds: new Set<string>(),
+            entityControllers: new Map<string, EntityController>(),
+            humanControlledEntity: new Map<string, string>(),
+            humanControlEpoch: new Map<string, number>(),
+            aiControlledEntityIds: new Set<string>(),
+            humanSwitchReservations: new Set<string>(),
+            entitySwitchReservations: new Map<string, string>(),
+            lastSwitchAtMsByHuman: new Map<string, number>(),
             createdAt: new Date(this.wallClockNow()),
             startedAt: null,
             endedAt: null,
@@ -481,13 +559,70 @@ export class MatchManager {
         return this.activeMatches.size;
     }
 
+    public getConnectedHumanCount(matchId: string): number {
+        const match = this.activeMatches.get(matchId);
+        return match ? this.countConnectedHumans(match) : 0;
+    }
+
+    public getBotCount(matchId: string): number {
+        const match = this.activeMatches.get(matchId);
+        return match ? match.botIds.size : 0;
+    }
+
+    public getEntityCount(matchId: string): number {
+        const match = this.activeMatches.get(matchId);
+        return match ? match.game.players.size : 0;
+    }
+
+    public getMatchBotStates(matchId: string): BotInspectionState[] {
+        return this.botManager.getMatchBotStates(matchId);
+    }
+
+    public getHumanControlState(
+        humanPlayerId: string
+    ): HumanControlSnapshot | null {
+        const matchId = this.playerToMatchId.get(humanPlayerId);
+        if (!matchId) {
+            return null;
+        }
+        const match = this.activeMatches.get(matchId);
+        if (!match) {
+            return null;
+        }
+        return {
+            humanPlayerId,
+            controlledEntityId:
+                match.humanControlledEntity.get(humanPlayerId) ?? null,
+            controlEpoch: match.humanControlEpoch.get(humanPlayerId) ?? 0,
+        };
+    }
+
+    public getMatchControlSnapshot(
+        matchId: string
+    ): MatchControlSnapshot | null {
+        const match = this.activeMatches.get(matchId);
+        if (!match) {
+            return null;
+        }
+        return {
+            entityControllers: new Map(match.entityControllers),
+            humanControlledEntity: new Map(match.humanControlledEntity),
+            aiControlledEntityIds: new Set(match.aiControlledEntityIds),
+            humanSwitchReservations: new Set(match.humanSwitchReservations),
+            entitySwitchReservations: new Map(match.entitySwitchReservations),
+        };
+    }
+
     public canStartMatch(matchId: string): boolean {
         const match = this.activeMatches.get(matchId);
         if (!match || match.status !== "WAITING") {
             return false;
         }
 
-        return this.getConnectedPlayerCount(match) >= this.minPlayersToStart;
+        return (
+            this.countConnectedHumans(match) >= 1 &&
+            this.countActiveEntities(match) >= this.minPlayersToStart
+        );
     }
 
     public addPlayer(
@@ -495,6 +630,12 @@ export class MatchManager {
         player: AuthenticatedPlayerIdentity,
         assignedTeam?: Team
     ): { match: MatchSummaryPayload; participant: MatchParticipant } {
+        if (isBotPlayerId(player.playerId)) {
+            throw new Error(
+                "Human player ID cannot use the reserved bot namespace"
+            );
+        }
+
         const existingMatchId = this.playerToMatchId.get(player.playerId);
         if (existingMatchId && existingMatchId !== matchId) {
             throw new Error(
@@ -516,24 +657,86 @@ export class MatchManager {
         const existingParticipant = match.participants.get(player.playerId);
         if (existingParticipant) {
             const wasDisconnected = !existingParticipant.connected;
+
+            // Determine authoritative entity assignment BEFORE mutating participant
+            // connection state so a reconnecting human is never marked connected
+            // without a valid controlled entity, and never steals another human's entity.
+            let assignedEntityId: string | null = null;
+            let needsSpawnOriginal = false;
+
+            if (!wasDisconnected) {
+                const current = match.humanControlledEntity.get(player.playerId);
+                if (
+                    current &&
+                    match.game.players.has(current) &&
+                    match.entityControllers.get(current)?.type === "HUMAN" &&
+                    (
+                        match.entityControllers.get(current) as {
+                            type: "HUMAN";
+                            humanPlayerId: string;
+                        }
+                    ).humanPlayerId === player.playerId
+                ) {
+                    assignedEntityId = current;
+                }
+            }
+
+            if (!assignedEntityId) {
+                if (!match.game.players.has(player.playerId)) {
+                    needsSpawnOriginal = true;
+                    assignedEntityId = player.playerId;
+                } else {
+                    const origCtrl = match.entityControllers.get(
+                        player.playerId
+                    );
+                    if (
+                        !origCtrl ||
+                        origCtrl.type === "BOT" ||
+                        origCtrl.humanPlayerId === player.playerId
+                    ) {
+                        assignedEntityId = player.playerId;
+                    } else {
+                        // Original entity is currently controlled by another human teammate;
+                        // claim an eligible AI-controlled teammate without stealing from another human.
+                        const fallback = this.selectClosestEligibleAiTeammate(
+                            match,
+                            existingParticipant.team,
+                            null
+                        );
+                        if (fallback.targetEntityId) {
+                            assignedEntityId = fallback.targetEntityId;
+                        }
+                    }
+                }
+            }
+
+            if (!assignedEntityId) {
+                throw new Error(
+                    "No available entity on team to assign reconnecting player"
+                );
+            }
+
             existingParticipant.connected = true;
             existingParticipant.leftAt = null;
             existingParticipant.username = player.username;
             existingParticipant.displayName = player.displayName;
 
-            if (!match.game.players.has(player.playerId)) {
+            this.releaseHumanSwitchReservations(match, player.playerId);
+
+            if (needsSpawnOriginal) {
                 match.game.addPlayer(player.playerId, existingParticipant.team);
             }
+            this.assignEntityToHuman(match, assignedEntityId, player.playerId);
 
-            // Reset per-player input tracking so a reconnecting or takeover client
+            match.humanControlEpoch.set(
+                player.playerId,
+                (match.humanControlEpoch.get(player.playerId) ?? 0) + 1
+            );
+
+            // Reset per-entity input tracking so a reconnecting or takeover client
             // starting from seq = 1 is never rejected and stale kick/movement state
             // from the previous socket cannot carry over.
-            match.lastInputSeq.delete(player.playerId);
-            match.lastProcessedInputSeq.set(player.playerId, 0);
-            match.lastProcessedInputTicks.set(player.playerId, 0);
-            match.lastInputAtMs.delete(player.playerId);
-            match.lastRawKickState.delete(player.playerId);
-            match.inputs.set(player.playerId, createNeutralInput());
+            this.resetEntityInputTracking(match, assignedEntityId);
 
             this.playerToMatchId.set(player.playerId, matchId);
 
@@ -569,13 +772,14 @@ export class MatchManager {
             joinedAt: new Date(this.wallClockNow()),
             leftAt: null,
             connected: true,
+            isBot: false,
         };
 
         match.participants.set(player.playerId, participant);
         match.game.addPlayer(player.playerId, team);
-        match.inputs.set(player.playerId, createNeutralInput());
-        match.lastProcessedInputSeq.set(player.playerId, 0);
-        match.lastProcessedInputTicks.set(player.playerId, 0);
+        this.assignEntityToHuman(match, player.playerId, player.playerId);
+        match.humanControlEpoch.set(player.playerId, 0);
+        this.resetEntityInputTracking(match, player.playerId);
         this.playerToMatchId.set(player.playerId, matchId);
 
         const summary = this.toSummary(match);
@@ -584,7 +788,142 @@ export class MatchManager {
         return { match: summary, participant: { ...participant } };
     }
 
+    /**
+     * Registers a runtime-only bot entity into a WAITING match.
+     * Bots never enter playerToMatchId, authentication, or database persistence.
+     */
+    public addBot(
+        matchId: string,
+        team: Team,
+        options?: {
+            botId?: string;
+            displayName?: string;
+        }
+    ): { match: MatchSummaryPayload; participant: MatchParticipant } {
+        if (team !== "RED" && team !== "BLUE") {
+            throw new Error("Invalid bot team");
+        }
+
+        const match = this.activeMatches.get(matchId);
+        if (!match) {
+            throw new Error(`Match not found: ${matchId}`);
+        }
+
+        if (match.status !== "WAITING") {
+            throw new Error(
+                `Cannot add bot to match in status ${match.status}`
+            );
+        }
+
+        const validTeam = this.validateAssignedTeam(match, team);
+        if (!validTeam) {
+            throw new Error(`${team} team is full`);
+        }
+
+        let botId: string;
+        let slotNumber = 1;
+        if (options?.botId !== undefined) {
+            if (!isBotPlayerId(options.botId)) {
+                throw new Error(
+                    `Bot ID must start with "${BOT_ID_PREFIX}"`
+                );
+            }
+            if (
+                match.participants.has(options.botId) ||
+                match.game.players.has(options.botId)
+            ) {
+                throw new Error(`Duplicate bot ID: ${options.botId}`);
+            }
+            botId = options.botId;
+        } else {
+            while (
+                match.participants.has(createBotPlayerId(team, slotNumber)) ||
+                match.game.players.has(createBotPlayerId(team, slotNumber))
+            ) {
+                slotNumber += 1;
+            }
+            botId = createBotPlayerId(team, slotNumber);
+        }
+
+        const teamLabel = team === "RED" ? "Red" : "Blue";
+        const displayName =
+            options?.displayName ?? `Bot ${teamLabel} ${slotNumber}`;
+        const username = `bot_${team.toLowerCase()}_${slotNumber}`;
+
+        const participant: MatchParticipant = {
+            playerId: botId,
+            username,
+            displayName,
+            team,
+            joinedAt: new Date(this.wallClockNow()),
+            leftAt: null,
+            connected: true,
+            isBot: true,
+        };
+
+        match.participants.set(botId, participant);
+        match.botIds.add(botId);
+        match.game.addPlayer(botId, team);
+        this.assignEntityToAi(match, botId);
+        this.resetEntityInputTracking(match, botId);
+
+        const summary = this.toSummary(match);
+        return { match: summary, participant: { ...participant } };
+    }
+
+    /**
+     * Fills remaining open team slots in a WAITING match up to `maxPlayers`
+     * with deterministic runtime-only bot entities.
+     */
+    public fillRemainingSlotsWithBots(
+        matchId: string,
+        maxPlayers: MaxPlayersOption
+    ): MatchParticipant[] {
+        const match = this.activeMatches.get(matchId);
+        if (!match) {
+            throw new Error(`Match not found: ${matchId}`);
+        }
+
+        if (match.status !== "WAITING") {
+            throw new Error(
+                `Cannot fill bots in match with status ${match.status}`
+            );
+        }
+
+        const maxPerTeam = maxPlayers / 2;
+        let redCount = 0;
+        let blueCount = 0;
+        for (const participant of match.participants.values()) {
+            if (!participant.connected) {
+                continue;
+            }
+            if (participant.team === "RED") {
+                redCount += 1;
+            } else {
+                blueCount += 1;
+            }
+        }
+
+        if (redCount > maxPerTeam || blueCount > maxPerTeam) {
+            throw new Error("Team capacity exceeded");
+        }
+
+        const added: MatchParticipant[] = [];
+        for (let i = 0; i < maxPerTeam - redCount; i++) {
+            added.push(this.addBot(matchId, "RED").participant);
+        }
+        for (let i = 0; i < maxPerTeam - blueCount; i++) {
+            added.push(this.addBot(matchId, "BLUE").participant);
+        }
+
+        return added;
+    }
+
     public removePlayer(playerId: string): MatchSummaryPayload | null {
+        if (isBotPlayerId(playerId)) {
+            return null;
+        }
+
         const matchId = this.playerToMatchId.get(playerId);
         if (!matchId) {
             return null;
@@ -598,18 +937,50 @@ export class MatchManager {
         }
 
         const participant = match.participants.get(playerId);
+        if (participant?.isBot) {
+            return null;
+        }
         if (participant) {
             participant.connected = false;
             participant.leftAt = new Date(this.wallClockNow());
         }
 
-        match.game.removePlayer(playerId);
-        match.inputs.delete(playerId);
-        match.lastRawKickState.delete(playerId);
-        match.lastInputAtMs.delete(playerId);
-        match.lastInputSeq.delete(playerId);
-        match.lastProcessedInputSeq.delete(playerId);
-        match.lastProcessedInputTicks.delete(playerId);
+        // Release all switching reservations & invalidate control epoch for this human.
+        this.releaseHumanSwitchReservations(match, playerId);
+        match.humanControlEpoch.set(
+            playerId,
+            (match.humanControlEpoch.get(playerId) ?? 0) + 1
+        );
+        match.lastSwitchAtMsByHuman.delete(playerId);
+
+        // If this human was controlling a different entity:
+        // - If that entity belonged to another already-departed human, remove it cleanly
+        //   now that no connected human controls it.
+        // - Otherwise (bot or connected human's entity), return it to AI control cleanly.
+        const controlledEntityId = match.humanControlledEntity.get(playerId);
+        match.humanControlledEntity.delete(playerId);
+        if (
+            controlledEntityId &&
+            controlledEntityId !== playerId &&
+            match.game.players.has(controlledEntityId)
+        ) {
+            if (this.isDepartedHumanOriginalEntity(match, controlledEntityId)) {
+                this.removeEntityFromMatch(match, controlledEntityId);
+            } else {
+                this.assignEntityToAi(match, controlledEntityId);
+                this.resetEntityInputTracking(match, controlledEntityId);
+            }
+        }
+
+        // Follow the existing disconnect lifecycle policy for the human's original entity,
+        // unless another connected human teammate is actively controlling it.
+        const origController = match.entityControllers.get(playerId);
+        const controlledByAnotherHuman =
+            origController?.type === "HUMAN" &&
+            origController.humanPlayerId !== playerId;
+        if (!controlledByAnotherHuman) {
+            this.removeEntityFromMatch(match, playerId);
+        }
 
         const summaryAfterLeave = this.toSummary(match);
         if (participant) {
@@ -620,9 +991,11 @@ export class MatchManager {
             );
         }
 
+        // Match abandonment depends strictly on connected human participants,
+        // never on runtime bot entities.
         if (
             (match.status === "PLAYING" || match.status === "WAITING") &&
-            this.getConnectedPlayerCount(match) === 0
+            this.countConnectedHumans(match) === 0
         ) {
             const reason =
                 match.status === "PLAYING"
@@ -646,8 +1019,15 @@ export class MatchManager {
             );
         }
 
-        const connectedCount = this.getConnectedPlayerCount(match);
-        if (connectedCount < this.minPlayersToStart) {
+        const connectedHumanCount = this.countConnectedHumans(match);
+        if (connectedHumanCount < 1) {
+            throw new Error(
+                "At least 1 human player is required to start a match"
+            );
+        }
+
+        const activeEntityCount = this.countActiveEntities(match);
+        if (activeEntityCount < this.minPlayersToStart) {
             throw new Error(
                 `At least ${this.minPlayersToStart} players are required to start a match`
             );
@@ -673,12 +1053,29 @@ export class MatchManager {
         match.lastInputSeq.clear();
         match.lastProcessedInputSeq.clear();
         match.lastProcessedInputTicks.clear();
+        match.entityControllers.clear();
+        match.humanControlledEntity.clear();
+        match.humanControlEpoch.clear();
+        match.aiControlledEntityIds.clear();
+        match.humanSwitchReservations.clear();
+        match.entitySwitchReservations.clear();
+        match.lastSwitchAtMsByHuman.clear();
+
         for (const participant of match.participants.values()) {
-            if (participant.connected) {
-                match.inputs.set(participant.playerId, createNeutralInput());
-                match.lastProcessedInputSeq.set(participant.playerId, 0);
-                match.lastProcessedInputTicks.set(participant.playerId, 0);
+            if (!participant.connected || !match.game.players.has(participant.playerId)) {
+                continue;
             }
+            if (participant.isBot) {
+                this.assignEntityToAi(match, participant.playerId);
+            } else {
+                this.assignEntityToHuman(
+                    match,
+                    participant.playerId,
+                    participant.playerId
+                );
+                match.humanControlEpoch.set(participant.playerId, 0);
+            }
+            this.resetEntityInputTracking(match, participant.playerId);
         }
 
         const summary = this.toSummary(match);
@@ -691,11 +1088,62 @@ export class MatchManager {
         return summary;
     }
 
+    /**
+     * Atomically switches control for `humanPlayerId` from their currently
+     * controlled entity to the closest eligible AI-controlled teammate entity
+     * on the same team, using per-human and per-bot reservations.
+     *
+     * Entities themselves are never recreated, teleported, or modified in team
+     * or physics state — only controller ownership changes.
+     */
+    public switchPlayerControl(humanPlayerId: string): SwitchControlAck {
+        const prepared = this.beginSwitchTransaction(humanPlayerId);
+        if (!prepared.ok) {
+            return prepared.ack;
+        }
+        try {
+            return this.commitSwitchTransaction(prepared);
+        } finally {
+            this.endSwitchTransaction(prepared);
+        }
+    }
+
+    /**
+     * Async-capable variant of `switchPlayerControl` sharing the exact same
+     * reservation, revalidation, atomic swap, and `finally` release guarantees.
+     * Allows deterministic concurrency testing of overlapping reservations
+     * without adding any `await` overhead to the synchronous fast path.
+     */
+    public async switchPlayerControlAsync(
+        humanPlayerId: string,
+        hooks?: {
+            onTargetReserved?: (targetEntityId: string) => Promise<void> | void;
+        }
+    ): Promise<SwitchControlAck> {
+        const prepared = this.beginSwitchTransaction(humanPlayerId);
+        if (!prepared.ok) {
+            return prepared.ack;
+        }
+        try {
+            if (hooks?.onTargetReserved) {
+                await hooks.onTargetReserved(prepared.targetEntityId);
+            }
+            return this.commitSwitchTransaction(prepared);
+        } finally {
+            this.endSwitchTransaction(prepared);
+        }
+    }
+
     public updatePlayerInput(
         playerId: string,
         input: PlayerInput,
-        seq?: number
+        seq?: number,
+        controlEpoch?: number
     ): boolean {
+        if (isBotPlayerId(playerId)) {
+            return false;
+        }
+
         const matchId = this.playerToMatchId.get(playerId);
         if (!matchId) {
             return false;
@@ -707,7 +1155,32 @@ export class MatchManager {
         }
 
         const participant = match.participants.get(playerId);
-        if (!participant || !participant.connected) {
+        if (!participant || participant.isBot || !participant.connected) {
+            return false;
+        }
+
+        const currentEpoch = match.humanControlEpoch.get(playerId) ?? 0;
+        if (currentEpoch > 0) {
+            // Once a human's control epoch has advanced (via switching or reconnect/takeover),
+            // controlEpoch is mandatory and must match exactly to prevent stale-input bypasses.
+            if (controlEpoch === undefined || controlEpoch !== currentEpoch) {
+                return false;
+            }
+        } else if (controlEpoch !== undefined && controlEpoch !== currentEpoch) {
+            return false;
+        }
+
+        const controlledEntityId = match.humanControlledEntity.get(playerId);
+        if (!controlledEntityId) {
+            return false;
+        }
+
+        const controller = match.entityControllers.get(controlledEntityId);
+        if (
+            !controller ||
+            controller.type !== "HUMAN" ||
+            controller.humanPlayerId !== playerId
+        ) {
             return false;
         }
 
@@ -720,24 +1193,25 @@ export class MatchManager {
                 return false;
             }
 
-            const prevSeq = match.lastInputSeq.get(playerId);
+            const prevSeq = match.lastInputSeq.get(controlledEntityId);
             if (prevSeq !== undefined && seq <= prevSeq) {
                 return false;
             }
 
-            match.lastInputSeq.set(playerId, seq);
+            match.lastInputSeq.set(controlledEntityId, seq);
         }
 
-        match.lastInputAtMs.set(playerId, this.monotonicNow());
+        match.lastInputAtMs.set(controlledEntityId, this.monotonicNow());
 
-        const previousInput = match.inputs.get(playerId);
+        const previousInput = match.inputs.get(controlledEntityId);
         const rawKick = input.kick === true;
-        const prevRawKick = match.lastRawKickState.get(playerId) === true;
+        const prevRawKick =
+            match.lastRawKickState.get(controlledEntityId) === true;
         const isKickRisingEdge = rawKick && !prevRawKick;
 
-        match.lastRawKickState.set(playerId, rawKick);
+        match.lastRawKickState.set(controlledEntityId, rawKick);
 
-        match.inputs.set(playerId, {
+        match.inputs.set(controlledEntityId, {
             up: input.up === true,
             down: input.down === true,
             left: input.left === true,
@@ -786,11 +1260,14 @@ export class MatchManager {
             stepServerTimeMsOverride ?? tickStartMs
         );
 
-        // Neutralize directional inputs independently for any player whose
-        // last valid input packet is older than staleInputTimeoutMs.
+        // Neutralize directional inputs independently for any currently
+        // human-controlled entity whose last valid input packet is stale.
         const stalePlayers = new Set<string>();
-        for (const [playerId, playerInput] of match.inputs) {
-            const lastAt = match.lastInputAtMs.get(playerId);
+        for (const [entityId, playerInput] of match.inputs) {
+            if (match.aiControlledEntityIds.has(entityId)) {
+                continue;
+            }
+            const lastAt = match.lastInputAtMs.get(entityId);
             if (
                 lastAt !== undefined &&
                 tickStartMs - lastAt >= this.staleInputTimeoutMs
@@ -800,21 +1277,37 @@ export class MatchManager {
                 playerInput.left = false;
                 playerInput.right = false;
                 playerInput.kick = false;
-                stalePlayers.add(playerId);
+                stalePlayers.add(entityId);
             }
         }
 
-        // Capture the latest received input sequence per non-stale player that
-        // is about to be consumed by this authoritative simulation step.
+        // Capture the latest received input sequence per non-stale human-controlled
+        // entity that is about to be consumed by this authoritative simulation step.
         const consumedSeqByPlayer = new Map<string, number>();
-        for (const playerId of match.inputs.keys()) {
-            if (stalePlayers.has(playerId)) {
+        for (const entityId of match.inputs.keys()) {
+            if (
+                match.aiControlledEntityIds.has(entityId) ||
+                stalePlayers.has(entityId)
+            ) {
                 continue;
             }
-            const receivedSeq = match.lastInputSeq.get(playerId);
+            const receivedSeq = match.lastInputSeq.get(entityId);
             if (receivedSeq !== undefined) {
-                consumedSeqByPlayer.set(playerId, receivedSeq);
+                consumedSeqByPlayer.set(entityId, receivedSeq);
             }
+        }
+
+        // Compute geometric AI inputs strictly for currently AI-controlled entities
+        // immediately before scanning kicks and invoking Game.step().
+        if (match.aiControlledEntityIds.size > 0) {
+            this.botManager.updateMatchBots(
+                match.id,
+                match.game,
+                match.aiControlledEntityIds,
+                match.inputs,
+                match.tick,
+                dt
+            );
         }
 
         let hadKick = false;
@@ -1094,7 +1587,399 @@ export class MatchManager {
         match.lastInputSeq.clear();
         match.lastProcessedInputSeq.clear();
         match.lastProcessedInputTicks.clear();
+        match.botIds.clear();
+        match.entityControllers.clear();
+        match.humanControlledEntity.clear();
+        match.humanControlEpoch.clear();
+        match.aiControlledEntityIds.clear();
+        match.humanSwitchReservations.clear();
+        match.entitySwitchReservations.clear();
+        match.lastSwitchAtMsByHuman.clear();
+        this.botManager.cleanupMatch(matchId);
         this.activeMatches.delete(matchId);
+    }
+
+    private assignEntityToHuman(
+        match: ActiveMatch,
+        entityId: string,
+        humanPlayerId: string
+    ): void {
+        match.entityControllers.set(entityId, {
+            type: "HUMAN",
+            humanPlayerId,
+        });
+        match.aiControlledEntityIds.delete(entityId);
+        match.humanControlledEntity.set(humanPlayerId, entityId);
+    }
+
+    private assignEntityToAi(match: ActiveMatch, entityId: string): void {
+        match.entityControllers.set(entityId, {
+            type: "BOT",
+            controllerId: `ai:${entityId}`,
+        });
+        match.aiControlledEntityIds.add(entityId);
+    }
+
+    private isDepartedHumanOriginalEntity(
+        match: ActiveMatch,
+        entityId: string
+    ): boolean {
+        if (match.botIds.has(entityId) || isBotPlayerId(entityId)) {
+            return false;
+        }
+        const owner = match.participants.get(entityId);
+        return owner !== undefined && !owner.isBot && !owner.connected;
+    }
+
+    private removeEntityFromMatch(match: ActiveMatch, entityId: string): void {
+        match.game.removePlayer(entityId);
+        match.entityControllers.delete(entityId);
+        match.aiControlledEntityIds.delete(entityId);
+        match.entitySwitchReservations.delete(entityId);
+        match.inputs.delete(entityId);
+        match.lastRawKickState.delete(entityId);
+        match.lastInputAtMs.delete(entityId);
+        match.lastInputSeq.delete(entityId);
+        match.lastProcessedInputSeq.delete(entityId);
+        match.lastProcessedInputTicks.delete(entityId);
+    }
+
+    private resetEntityInputTracking(
+        match: ActiveMatch,
+        entityId: string
+    ): void {
+        match.lastInputSeq.delete(entityId);
+        match.lastInputAtMs.delete(entityId);
+        match.lastRawKickState.delete(entityId);
+        match.lastProcessedInputSeq.set(entityId, 0);
+        match.lastProcessedInputTicks.set(entityId, 0);
+        match.inputs.set(entityId, createNeutralInput());
+    }
+
+    private releaseHumanSwitchReservations(
+        match: ActiveMatch,
+        humanPlayerId: string
+    ): void {
+        match.humanSwitchReservations.delete(humanPlayerId);
+        for (const [entityId, holderId] of match.entitySwitchReservations) {
+            if (holderId === humanPlayerId) {
+                match.entitySwitchReservations.delete(entityId);
+            }
+        }
+    }
+
+    private selectClosestEligibleAiTeammate(
+        match: ActiveMatch,
+        team: Team,
+        excludeEntityId: string | null
+    ): { targetEntityId: string | null; blockedByReservation: boolean } {
+        const ballPos = match.game.ball.physicsPosition;
+        let bestId: string | null = null;
+        let bestDistSq = Infinity;
+        let blockedByReservation = false;
+
+        for (const entityId of match.aiControlledEntityIds) {
+            if (entityId === excludeEntityId) {
+                continue;
+            }
+            const entityData = match.game.players.get(entityId);
+            if (!entityData || entityData.team !== team) {
+                continue;
+            }
+            const ctrl = match.entityControllers.get(entityId);
+            if (!ctrl || ctrl.type !== "BOT") {
+                continue;
+            }
+            if (match.entitySwitchReservations.has(entityId)) {
+                blockedByReservation = true;
+                continue;
+            }
+
+            const distSq = entityData.body.physicsPosition
+                .sub(ballPos)
+                .lengthSq();
+            if (
+                distSq < bestDistSq - 1e-6 ||
+                (Math.abs(distSq - bestDistSq) <= 1e-6 &&
+                    bestId !== null &&
+                    entityId.localeCompare(bestId) < 0)
+            ) {
+                bestDistSq = distSq;
+                bestId = entityId;
+            }
+        }
+
+        return { targetEntityId: bestId, blockedByReservation };
+    }
+
+    private beginSwitchTransaction(humanPlayerId: string):
+        | {
+              ok: true;
+              match: ActiveMatch;
+              humanPlayerId: string;
+              team: Team;
+              currentEntityId: string;
+              targetEntityId: string;
+          }
+        | { ok: false; ack: SwitchControlAck } {
+        if (isBotPlayerId(humanPlayerId)) {
+            return {
+                ok: false,
+                ack: {
+                    ok: false,
+                    code: "NOT_IN_MATCH",
+                    error: "Only human players can switch control",
+                },
+            };
+        }
+
+        const matchId = this.playerToMatchId.get(humanPlayerId);
+        if (!matchId) {
+            return {
+                ok: false,
+                ack: {
+                    ok: false,
+                    code: "NOT_IN_MATCH",
+                    error: "You are not in an active match",
+                },
+            };
+        }
+
+        const match = this.activeMatches.get(matchId);
+        if (
+            !match ||
+            match.status !== "PLAYING" ||
+            match.game.matchState.state !== GameState.PLAYING
+        ) {
+            return {
+                ok: false,
+                ack: {
+                    ok: false,
+                    code: "MATCH_NOT_PLAYING",
+                    error: "Cannot switch players right now",
+                },
+            };
+        }
+
+        const participant = match.participants.get(humanPlayerId);
+        if (!participant || participant.isBot || !participant.connected) {
+            return {
+                ok: false,
+                ack: {
+                    ok: false,
+                    code: "NOT_IN_MATCH",
+                    error: "You are not connected to this match",
+                },
+            };
+        }
+
+        // Step 2: Acquire per-human switching reservation.
+        if (match.humanSwitchReservations.has(humanPlayerId)) {
+            return {
+                ok: false,
+                ack: {
+                    ok: false,
+                    code: "SWITCH_IN_PROGRESS",
+                    error: "A player switch is already in progress",
+                },
+            };
+        }
+        match.humanSwitchReservations.add(humanPlayerId);
+
+        let keepHumanReservation = false;
+        try {
+            const nowMs = this.monotonicNow();
+            const lastAt = match.lastSwitchAtMsByHuman.get(humanPlayerId);
+            if (
+                this.switchCooldownMs > 0 &&
+                lastAt !== undefined &&
+                nowMs - lastAt < this.switchCooldownMs
+            ) {
+                return {
+                    ok: false,
+                    ack: {
+                        ok: false,
+                        code: "SWITCH_COOLDOWN",
+                        error: "Please wait a moment before switching again",
+                    },
+                };
+            }
+
+            const currentEntityId =
+                match.humanControlledEntity.get(humanPlayerId);
+            if (!currentEntityId || !match.game.players.has(currentEntityId)) {
+                return {
+                    ok: false,
+                    ack: {
+                        ok: false,
+                        code: "NOT_IN_MATCH",
+                        error: "No active player entity to switch from",
+                    },
+                };
+            }
+
+            // Step 3: Identify closest eligible AI-controlled teammate bot.
+            const selection = this.selectClosestEligibleAiTeammate(
+                match,
+                participant.team,
+                currentEntityId
+            );
+            if (!selection.targetEntityId) {
+                return {
+                    ok: false,
+                    ack: selection.blockedByReservation
+                        ? {
+                              ok: false,
+                              code: "BOT_RESERVED",
+                              error: "Teammate bot is already being claimed",
+                          }
+                        : {
+                              ok: false,
+                              code: "NO_ELIGIBLE_BOT",
+                              error: "No AI teammate available to switch to",
+                          },
+                };
+            }
+
+            // Step 4: Acquire per-entity switching reservation (strict Human -> Entity order).
+            const targetEntityId = selection.targetEntityId;
+            if (match.entitySwitchReservations.has(targetEntityId)) {
+                return {
+                    ok: false,
+                    ack: {
+                        ok: false,
+                        code: "BOT_RESERVED",
+                        error: "Teammate bot is already being claimed",
+                    },
+                };
+            }
+            match.entitySwitchReservations.set(targetEntityId, humanPlayerId);
+            keepHumanReservation = true;
+
+            return {
+                ok: true,
+                match,
+                humanPlayerId,
+                team: participant.team,
+                currentEntityId,
+                targetEntityId,
+            };
+        } finally {
+            if (!keepHumanReservation) {
+                match.humanSwitchReservations.delete(humanPlayerId);
+            }
+        }
+    }
+
+    private commitSwitchTransaction(prepared: {
+        match: ActiveMatch;
+        humanPlayerId: string;
+        team: Team;
+        currentEntityId: string;
+        targetEntityId: string;
+    }): SwitchControlAck {
+        const { match, humanPlayerId, team, currentEntityId, targetEntityId } =
+            prepared;
+
+        // Step 5: Revalidate match phase, ownership, team, and reservations.
+        if (
+            this.activeMatches.get(match.id) !== match ||
+            match.status !== "PLAYING" ||
+            match.game.matchState.state !== GameState.PLAYING
+        ) {
+            return {
+                ok: false,
+                code: "MATCH_NOT_PLAYING",
+                error: "Cannot switch players right now",
+            };
+        }
+
+        const participant = match.participants.get(humanPlayerId);
+        if (!participant || participant.isBot || !participant.connected) {
+            return {
+                ok: false,
+                code: "NOT_IN_MATCH",
+                error: "You are not connected to this match",
+            };
+        }
+
+        const currentCtrl = match.entityControllers.get(currentEntityId);
+        const targetCtrl = match.entityControllers.get(targetEntityId);
+        const currentEntity = match.game.players.get(currentEntityId);
+        const targetEntity = match.game.players.get(targetEntityId);
+
+        if (
+            !currentEntity ||
+            !targetEntity ||
+            currentEntity.team !== team ||
+            targetEntity.team !== team ||
+            match.humanControlledEntity.get(humanPlayerId) !== currentEntityId ||
+            !currentCtrl ||
+            currentCtrl.type !== "HUMAN" ||
+            currentCtrl.humanPlayerId !== humanPlayerId
+        ) {
+            return {
+                ok: false,
+                code: "NOT_IN_MATCH",
+                error: "Current controller ownership is no longer valid",
+            };
+        }
+
+        if (
+            !targetCtrl ||
+            targetCtrl.type !== "BOT" ||
+            !match.aiControlledEntityIds.has(targetEntityId) ||
+            match.entitySwitchReservations.get(targetEntityId) !== humanPlayerId
+        ) {
+            return {
+                ok: false,
+                code: "BOT_RESERVED",
+                error: "Teammate bot is no longer available",
+            };
+        }
+
+        // Step 6 & 7: Atomically exchange controller assignments & update aiControlledEntityIds.
+        // If the released entity belonged to an already-departed human who is no longer
+        // connected, remove it cleanly rather than leaving a permanent AI ghost on pitch.
+        this.assignEntityToHuman(match, targetEntityId, humanPlayerId);
+        if (this.isDepartedHumanOriginalEntity(match, currentEntityId)) {
+            this.removeEntityFromMatch(match, currentEntityId);
+        } else {
+            this.assignEntityToAi(match, currentEntityId);
+            this.resetEntityInputTracking(match, currentEntityId);
+        }
+
+        const nextEpoch = (match.humanControlEpoch.get(humanPlayerId) ?? 0) + 1;
+        match.humanControlEpoch.set(humanPlayerId, nextEpoch);
+        match.lastSwitchAtMsByHuman.set(humanPlayerId, this.monotonicNow());
+
+        // Reset input/ack state on the newly controlled entity so no human inputs bleed across.
+        this.resetEntityInputTracking(match, targetEntityId);
+
+        const targetParticipant = match.participants.get(targetEntityId);
+        return {
+            ok: true,
+            controlledEntityId: targetEntityId,
+            previousEntityId: currentEntityId,
+            controlEpoch: nextEpoch,
+            controlledDisplayName:
+                targetParticipant?.displayName ?? targetEntityId,
+            isBotEntity: match.botIds.has(targetEntityId),
+        };
+    }
+
+    private endSwitchTransaction(prepared: {
+        match: ActiveMatch;
+        humanPlayerId: string;
+        targetEntityId: string;
+    }): void {
+        const { match, humanPlayerId, targetEntityId } = prepared;
+        if (
+            match.entitySwitchReservations.get(targetEntityId) === humanPlayerId
+        ) {
+            match.entitySwitchReservations.delete(targetEntityId);
+        }
+        match.humanSwitchReservations.delete(humanPlayerId);
     }
 
     private attachInputAcknowledgements(
@@ -1117,6 +2002,7 @@ export class MatchManager {
         for (const match of this.activeMatches.values()) {
             this.stopLoop(match);
         }
+        this.botManager.resetAll();
         this.activeMatches.clear();
         this.playerToMatchId.clear();
     }
@@ -1250,9 +2136,23 @@ export class MatchManager {
     }
 
     private getConnectedPlayerCount(match: ActiveMatch): number {
+        return this.countActiveEntities(match);
+    }
+
+    private countActiveEntities(match: ActiveMatch): number {
         let count = 0;
         for (const participant of match.participants.values()) {
             if (participant.connected) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private countConnectedHumans(match: ActiveMatch): number {
+        let count = 0;
+        for (const participant of match.participants.values()) {
+            if (!participant.isBot && participant.connected) {
                 count++;
             }
         }
@@ -1321,6 +2221,7 @@ export class MatchManager {
                 joinedAt: p.joinedAt,
                 leftAt: p.leftAt,
                 connected: p.connected,
+                ...(p.isBot ? { isBot: true } : {}),
             })),
         });
     }
@@ -1338,6 +2239,7 @@ export class MatchManager {
                     joinedAt: new Date(p.joinedAt.getTime()),
                     leftAt: p.leftAt ? new Date(p.leftAt.getTime()) : null,
                     connected: p.connected,
+                    ...(p.isBot ? { isBot: true } : {}),
                 })
             )
         );
@@ -1369,6 +2271,7 @@ export class MatchManager {
                 displayName: p.displayName,
                 team: p.team,
                 connected: p.connected,
+                ...(p.isBot ? { isBot: true } : {}),
             })
         );
 
@@ -1401,6 +2304,7 @@ export class MatchManager {
                 displayName: p.displayName,
                 team: p.team,
                 connected: p.connected,
+                ...(p.isBot ? { isBot: true } : {}),
             })),
         };
     }

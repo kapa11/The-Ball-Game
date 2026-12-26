@@ -7,6 +7,7 @@ import type {
     MatchSummaryPayload,
     PlayerInput,
     ServerMessage,
+    SwitchControlErrorCode,
 } from "../../shared/protocol.ts";
 import type { SimulationSnapshot } from "../../shared/game/game/SimulationSnapshot.ts";
 
@@ -15,6 +16,7 @@ import {
     ClientPerfMonitor,
     type ClientNetworkMetricsSnapshot,
 } from "./network/ClientPerfMonitor";
+import { ClientControlSwitcher } from "./network/ClientControlSwitcher";
 import { InputAckTracker } from "./network/InputAckTracker";
 import {
     LocalBallShadow,
@@ -38,6 +40,15 @@ import { StadiumEventBus } from "./render/stadium/StadiumEvents";
 
 export interface GameClientCallbacks {
     onSnapshot?: (snapshot: SimulationSnapshot) => void;
+    onControlChanged?: (info: {
+        controlledEntityId: string;
+        controlledDisplayName: string;
+        isBotEntity: boolean;
+    }) => void;
+    onSwitchRejected?: (info: {
+        code: SwitchControlErrorCode;
+        error: string;
+    }) => void;
     onMatchEnded?: (info: {
         matchId: string;
         status: "COMPLETED" | "ABANDONED";
@@ -93,6 +104,7 @@ export class GameClient {
     readonly localPlayerPredictor = new LocalPlayerPredictor();
     readonly localBallShadow = new LocalBallShadow();
     readonly snapshotInterpolator = new SnapshotInterpolator();
+    private readonly controlSwitcher: ClientControlSwitcher;
 
     /** What happens in the match, for the crowd and for sound later on. */
     readonly events = new StadiumEventBus();
@@ -103,6 +115,13 @@ export class GameClient {
     private latestSnapshot: SimulationSnapshot | null = null;
     private displaySnapshot: SimulationSnapshot | null = null;
     private playerId: string | null = null;
+    private readonly controlState: {
+        controlledEntityId: string | null;
+        controlEpoch: number;
+    } = {
+        controlledEntityId: null,
+        controlEpoch: 0,
+    };
     private matchId: string | null = null;
     private matchStatus: MatchStatus = "WAITING";
 
@@ -120,14 +139,47 @@ export class GameClient {
         this.matchId = initialMatchId ?? null;
         this.matchStatus = initialMatchId ? "PLAYING" : "WAITING";
 
+        // Hydrate authoritative controlledEntityId and controlEpoch if matchJoined
+        // arrived before GameClient finished mounting (e.g., match start or reconnect).
+        const cachedJoin = socketClient.getLastMatchJoined(initialMatchId);
+        this.controlState.controlledEntityId =
+            cachedJoin?.controlledEntityId ?? this.playerId;
+        this.controlState.controlEpoch = cachedJoin?.controlEpoch ?? 0;
+
         // Set up bounded, sequenced input transmission and immediate blur/visibility flush
         // before registering SocketClient callbacks so listeners can safely reset them.
         this.inputTransmitter = new InputTransmitter((input, seq, options) => {
-            const sent = this.socketClient.sendInput(input, seq, options);
+            const sent = this.socketClient.sendInput(input, seq, {
+                ...options,
+                controlEpoch: this.controlState.controlEpoch,
+            });
             if (sent) {
                 this.perfMonitor.recordInputSent(seq, performance.now());
             }
             return sent;
+        });
+        this.controlSwitcher = new ClientControlSwitcher({
+            isActive: () =>
+                !this.destroyed &&
+                this.socketClient.isConnected() &&
+                this.matchStatus === "PLAYING",
+            sendSwitchRequest: () => this.socketClient.switchPlayer(),
+            getLatestSnapshot: () => this.latestSnapshot,
+            inputTransmitter: this.inputTransmitter,
+            inputAckTracker: this.inputAckTracker,
+            perfMonitor: this.perfMonitor,
+            localPlayerPredictor: this.localPlayerPredictor,
+            localBallShadow: this.localBallShadow,
+            onControlApplied: (info) => {
+                this.callbacks.onControlChanged?.({
+                    controlledEntityId: info.controlledEntityId,
+                    controlledDisplayName: info.controlledDisplayName,
+                    isBotEntity: info.isBotEntity,
+                });
+            },
+            onSwitchRejected: (info) => {
+                this.callbacks.onSwitchRejected?.(info);
+            },
         });
         this.input = new Input({
             onClearKeys: () => {
@@ -146,6 +198,9 @@ export class GameClient {
         this.unsubscribers.push(
             this.socketClient.onDisconnect(() => {
                 this.matchStatus = "WAITING";
+                this.controlState.controlledEntityId = this.playerId;
+                this.controlState.controlEpoch = 0;
+                this.controlSwitcher.resetInFlight();
                 this.input.reset();
                 this.inputTransmitter.resetState();
                 this.inputAckTracker.reset();
@@ -159,10 +214,13 @@ export class GameClient {
             this.socketClient.onMessage((message: ServerMessage) => {
                 if (message.type === "welcome") {
                     this.playerId = message.playerId;
+                    if (!this.controlState.controlledEntityId) {
+                        this.controlState.controlledEntityId = message.playerId;
+                    }
                     if (this.latestSnapshot) {
                         this.localPlayerPredictor.syncFromAuthoritativeSnapshot(
                             this.latestSnapshot,
-                            this.playerId
+                            this.controlState.controlledEntityId
                         );
                     }
                     console.log("Assigned player ID:", this.playerId);
@@ -170,19 +228,21 @@ export class GameClient {
 
                 if (message.type === "state") {
                     const recvAtMs = performance.now();
+                    const activeEntityId =
+                        this.controlState.controlledEntityId ?? this.playerId;
                     this.latestSnapshot = message.snapshot;
                     this.inputAckTracker.updateFromSnapshot(
                         message.snapshot,
-                        this.playerId
+                        activeEntityId
                     );
                     this.perfMonitor.recordSnapshotReceived(
                         message.snapshot,
-                        this.playerId,
+                        activeEntityId,
                         recvAtMs
                     );
                     this.localPlayerPredictor.syncFromAuthoritativeSnapshot(
                         message.snapshot,
-                        this.playerId,
+                        activeEntityId,
                         recvAtMs
                     );
                     this.localBallShadow.syncFromAuthoritativeSnapshot(
@@ -199,6 +259,10 @@ export class GameClient {
             this.socketClient.onMatchJoined((data: MatchJoinedPayload) => {
                 this.matchId = data.matchId;
                 this.matchStatus = data.status;
+                this.controlState.controlledEntityId =
+                    data.controlledEntityId ?? this.playerId;
+                this.controlState.controlEpoch = data.controlEpoch ?? 0;
+                this.controlSwitcher.resetInFlight();
                 this.inputTransmitter.resetState();
                 this.inputAckTracker.reset();
                 this.perfMonitor.reset();
@@ -207,6 +271,22 @@ export class GameClient {
                 this.snapshotInterpolator.reset();
                 this.latestSnapshot = null;
                 this.displaySnapshot = null;
+                if (this.controlState.controlledEntityId) {
+                    const controlledParticipant = data.players.find(
+                        (p) =>
+                            p.playerId === this.controlState.controlledEntityId
+                    );
+                    this.callbacks.onControlChanged?.({
+                        controlledEntityId: this.controlState.controlledEntityId,
+                        controlledDisplayName:
+                            controlledParticipant?.displayName ??
+                            this.controlState.controlledEntityId,
+                        isBotEntity:
+                            controlledParticipant?.isBot === true ||
+                            this.controlState.controlledEntityId !==
+                                this.playerId,
+                    });
+                }
                 console.log(
                     `Joined match ${this.matchId} as ${data.team} (${data.status})`
                 );
@@ -214,6 +294,9 @@ export class GameClient {
             this.socketClient.onMatchStarted((data: MatchSummaryPayload) => {
                 this.matchId = data.matchId;
                 this.matchStatus = data.status;
+                this.controlState.controlledEntityId = this.playerId;
+                this.controlState.controlEpoch = 0;
+                this.controlSwitcher.resetInFlight();
                 this.inputTransmitter.resetState();
                 this.inputAckTracker.reset();
                 this.perfMonitor.reset();
@@ -267,6 +350,21 @@ export class GameClient {
             }
         });
         this.usePixi(!this.scene.ok);
+
+        if (cachedJoin && this.controlState.controlledEntityId) {
+            const controlledParticipant = cachedJoin.players.find(
+                (p) => p.playerId === this.controlState.controlledEntityId
+            );
+            this.callbacks.onControlChanged?.({
+                controlledEntityId: this.controlState.controlledEntityId,
+                controlledDisplayName:
+                    controlledParticipant?.displayName ??
+                    this.controlState.controlledEntityId,
+                isBotEntity:
+                    controlledParticipant?.isBot === true ||
+                    this.controlState.controlledEntityId !== this.playerId,
+            });
+        }
 
         const debugOptIn = isClientDebugPerfOptIn();
         this.debugHookAttached = import.meta.env.DEV || debugOptIn;
@@ -403,6 +501,14 @@ export class GameClient {
         this.callbacks.onMatchEnded?.(info);
     }
 
+    public getControlledEntityId(): string | null {
+        return this.controlState.controlledEntityId ?? this.playerId;
+    }
+
+    private async requestPlayerSwitch(): Promise<void> {
+        await this.controlSwitcher.requestSwitch(this.controlState);
+    }
+
     update(dt: number) {
         if (this.destroyed) {
             return;
@@ -413,6 +519,12 @@ export class GameClient {
         const nowMs = performance.now();
 
         if (this.socketClient.isConnected() && this.matchStatus === "PLAYING") {
+            if (
+                this.input.isPressed("KeyQ") &&
+                !this.controlSwitcher.isInFlight()
+            ) {
+                void this.requestPlayerSwitch();
+            }
             this.inputTransmitter.sendIfNeeded(playerInput, nowMs);
             this.localPlayerPredictor.update(
                 dt,
@@ -442,8 +554,10 @@ export class GameClient {
         // The scene can lose its graphics in the middle of a match, and get them back.
         if (this.scene.ok === (this.fallback !== null)) this.usePixi(!this.scene.ok);
 
-        this.scene.update(dt, renderSnapshot, this.playerId);
-        this.fallback?.update(dt, renderSnapshot);
+        const activeEntityId =
+            this.controlState.controlledEntityId ?? this.playerId;
+        this.scene.update(dt, renderSnapshot, activeEntityId);
+        this.fallback?.update(dt, renderSnapshot, activeEntityId);
 
         this.playerInputReader.endFrame();
     }

@@ -14,6 +14,8 @@ import type {
     RoomStatePayload,
     ServerMessage,
     SimpleActionAck,
+    SwitchControlAck,
+    UpdateRoomSettingsRequest,
 } from "../../../shared/protocol.ts";
 import { getSessionToken } from "../auth/auth";
 
@@ -23,6 +25,7 @@ const ACK_TIMEOUT_MS = 10_000;
 export class SocketClient {
     private socket: Socket | null = null;
     private playerId: string | null = null;
+    private lastMatchJoined: MatchJoinedPayload | null = null;
 
     public connect(): Socket {
         if (this.socket) {
@@ -47,6 +50,10 @@ export class SocketClient {
             console.log("Connected to server:", socket.id);
         });
 
+        socket.on("disconnect", () => {
+            this.lastMatchJoined = null;
+        });
+
         socket.on("connect_error", (error) => {
             console.error("Game server connection rejected:", error.message);
         });
@@ -55,6 +62,18 @@ export class SocketClient {
             if (message.type === "welcome") {
                 this.playerId = message.playerId;
             }
+        });
+
+        socket.on("matchJoined", (data: MatchJoinedPayload) => {
+            this.lastMatchJoined = data;
+        });
+
+        socket.on("matchCompleted", () => {
+            this.lastMatchJoined = null;
+        });
+
+        socket.on("matchAbandoned", () => {
+            this.lastMatchJoined = null;
         });
 
         this.socket = socket;
@@ -68,6 +87,7 @@ export class SocketClient {
             this.socket = null;
         }
         this.playerId = null;
+        this.lastMatchJoined = null;
     }
 
     public getSocket(): Socket {
@@ -80,6 +100,16 @@ export class SocketClient {
 
     public getPlayerId(): string | null {
         return this.playerId;
+    }
+
+    public getLastMatchJoined(matchId?: string): MatchJoinedPayload | null {
+        if (!this.lastMatchJoined) {
+            return null;
+        }
+        if (matchId && this.lastMatchJoined.matchId !== matchId) {
+            return null;
+        }
+        return this.lastMatchJoined;
     }
 
     public async createRoom(input: CreateRoomRequest): Promise<RoomStatePayload> {
@@ -130,7 +160,7 @@ export class SocketClient {
     }
 
     public async updateRoomSettings(
-        settings: MatchSettings
+        settings: MatchSettings | UpdateRoomSettingsRequest
     ): Promise<RoomStatePayload> {
         const res = await this.emitWithAck<RoomActionAck>(
             "room:updateSettings",
@@ -149,10 +179,38 @@ export class SocketClient {
         }
     }
 
+    public async switchPlayer(
+        timeoutMs = 5_000
+    ): Promise<SwitchControlAck> {
+        if (!this.socket?.connected) {
+            return {
+                ok: false,
+                code: "STALE_CONNECTION",
+                error: "Not connected to the game server",
+            };
+        }
+        try {
+            return await this.emitWithAck<SwitchControlAck>(
+                "match:switchPlayer",
+                undefined,
+                timeoutMs
+            );
+        } catch (err) {
+            return {
+                ok: false,
+                code: "STALE_CONNECTION",
+                error:
+                    err instanceof Error
+                        ? err.message
+                        : "Unable to switch player",
+            };
+        }
+    }
+
     public sendInput(
         input: PlayerInput,
         seq?: number,
-        options?: { isHeartbeat?: boolean }
+        options?: { isHeartbeat?: boolean; controlEpoch?: number }
     ): boolean {
         if (!this.socket?.connected) {
             return false;
@@ -173,6 +231,9 @@ export class SocketClient {
         this.socket.emit("message", {
             type: "input",
             ...(seq !== undefined ? { seq } : {}),
+            ...(options?.controlEpoch !== undefined
+                ? { controlEpoch: options.controlEpoch }
+                : {}),
             ...input,
         });
         return true;

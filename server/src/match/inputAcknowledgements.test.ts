@@ -326,12 +326,14 @@ describe("M8.3 Server Input Acknowledgements", () => {
         mm.removePlayer(p1.playerId);
         mm.addPlayer(match.matchId, p1);
         assert.equal(getPlayerAck(mm.getCurrentSnapshot(match.matchId), p1.playerId), 0);
+        const reconnectedEpoch = mm.getHumanControlState(p1.playerId)!.controlEpoch;
 
         assert.equal(
             mm.updatePlayerInput(
                 p1.playerId,
                 { up: true, down: false, left: false, right: false, kick: false },
-                1
+                1,
+                reconnectedEpoch
             ),
             true
         );
