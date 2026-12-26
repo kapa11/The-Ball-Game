@@ -1,6 +1,6 @@
 # ⚽ The Ball Game
 
-> A fast-paced, top-down 2D physics soccer game built from scratch in TypeScript, powered by a custom WebGL 2 GLSL match arena (with reactive crowd, floodlights & PixiJS 8 fallback), a headless zero-dependency physics engine, self-hosted Better Auth (with email verification & password recovery) + Neon PostgreSQL (Drizzle ORM) durable match history, and a server-authoritative Node.js / Socket.IO multiplayer backend with private rooms, snapshot interpolation, client-side prediction, and C-lite server reconciliation.
+> A fast-paced, top-down 2D physics soccer game built from scratch in TypeScript, powered by a custom WebGL 2 GLSL match arena (with reactive crowd, floodlights & PixiJS 8 fallback), a headless zero-dependency physics engine, self-hosted Better Auth (with email verification & password recovery) + Neon PostgreSQL (Drizzle ORM) durable match history, and a server-authoritative Node.js / Socket.IO multiplayer backend with private rooms, 30 Hz lazy snapshot broadcasting, 75 ms interpolation, client-side prediction, C-lite server reconciliation, and a proximity-blended local ball shadow.
 
 **Live Production App:** [https://the-ball-game-client.vercel.app](https://the-ball-game-client.vercel.app)
 
@@ -37,14 +37,15 @@ Instead of slapping together a quick prototype inside a monolithic rendering loo
 | **M7 Part 1 — Reliable Input Transmission** | ✅ | **Bounded Client Input Transmission & Server Stale-Input Protection**: `InputTransmitter` (change-driven sends + 100 ms heartbeat, monotonic `seq`, `kick: false` on heartbeats, 4096-byte WebSocket backpressure guard, immediate blur/visibility neutral flush), server-side `lastInputAtMs` / `lastInputSeq` duplicate & out-of-order rejection, configurable 750 ms per-player stale-input neutralization, reconnect/transition bug fixes, and **71 passing unit tests across 13 suites**. |
 | **Email Verification, Password Recovery & Onboarding** | ✅ | **SMTP Auth Flows & Separated Onboarding**: Integrated Nodemailer + Gmail SMTP (`server/src/auth/emailService.ts`) with Better Auth's `sendVerificationEmail` and `sendResetPassword` callbacks, strict frontend callback-URL validation, resend verification & `/reset-password` flows, and separated account registration (email + password only) from post-verification one-time player setup (`ProfileSetupUI`). |
 | **UI & WebGL 2 Match Arena Redesign** | ✅ | **Visual Overhaul & Dual-Renderer Pipeline**: Rebuilt all screens around an animated 3D ball + hexagon-wall WebGL backdrop (`BallScene`) with Chakra Petch typography; added a custom WebGL 2 GLSL match arena (`MatchScene` + `Crowd` + `crowdMood` + `matchEnd`) with rolling 3D ball spin, motion trails, goal light waves, reactive crowd mood & win/draw celebrations, while preserving `PixiMatch` as an automatic fallback renderer. |
-| **M8 (M8.1a – M8.5) — Network Synchronisation, Prediction & C-lite Reconciliation** | ✅ | **Authoritative Timing, Snapshot Interpolation, Acknowledgements, Local Prediction & Two-Dimensional Reconciliation**: Monotonic server clock (`performance.now()`), per-match `tick` counter & fixed-timestep accumulator (`M8.1a`), 100 ms buffered `SnapshotInterpolator` with min-filter `clockGap` & goal-pocket clamping (`M8.2`), post-tick `lastProcessedInputSeq` + `InputAckTracker` (`M8.3`), fixed 60 Hz `LocalPlayerPredictor` (`M8.4`), and C-lite two-dimensional `(lastProcessedInputSeq, lastProcessedInputTicks)` reconciliation with `stepIndexInSeq` pruning, wall-clamped decaying `visualOffset`, kickoff/stall seeding, explicit truncation resync (`M8.5`), and **127 passing tests across 20 suites**. |
-| **Next Milestones** | 🎯 *(Up Next)* | **Empirical Real-Network Latency/Jitter Tuning, Crowd Audio Integration (`StadiumEventBus`), Optional Half-Time / Side-Swap, and End-to-End Browser Tests**. |
+| **M8 (M8.1a – M8.5) — Network Synchronisation, Prediction & C-lite Reconciliation** | ✅ | **Authoritative Timing, Snapshot Interpolation, Acknowledgements, Local Prediction & Two-Dimensional Reconciliation**: Monotonic server clock (`performance.now()`), per-match `tick` counter & fixed-timestep accumulator (`M8.1a`), buffered `SnapshotInterpolator` with min-filter `clockGap` & goal-pocket clamping (`M8.2`), post-tick `lastProcessedInputSeq` + `InputAckTracker` (`M8.3`), fixed 60 Hz `LocalPlayerPredictor` (`M8.4`), and C-lite two-dimensional `(lastProcessedInputSeq, lastProcessedInputTicks)` reconciliation with `stepIndexInSeq` pruning, wall-clamped decaying `visualOffset`, kickoff/stall seeding, and explicit truncation resync (`M8.5`). |
+| **M8.6 (M8.6.1 – M8.6.5 + Approach D) — Performance, 30 Hz Cadence & Proximity-Blended Ball Shadow** | ✅ | **End-to-End Perf Instrumentation, Server Hygiene, Ownership-Safe Rooms, 30 Hz/75 ms Tuning & Proximity-Blended `LocalBallShadow`**: Windowed p50/p95/p99 `ServerPerfMonitor` & `ClientPerfMonitor` (`perf:ping`/`perf:pong` RTT, input-to-ack delay, jitter, event-loop delay, memory, `__tbgDebugMetrics()`) (`M8.6.2`); async `crypto.scrypt` password hashing, lazy snapshot construction, tick-based broadcast scheduling & ownership-token `RoomSocketCoordinator` (`M8.6.3`); 30 Hz server snapshots (every 2 physics ticks) + 75 ms `SnapshotInterpolator` delay (`M8.6.4`); snapshot-relative `LocalBallShadow` with bounded contact de-penetration + **Approach D** C¹ smoothstep & slew-limited (`4.0/s`) proximity blending (`100–220` units) eliminating both local player-ball penetration and remote ghost touches (`M8.6.5`); and **186 passing tests across 26 suites**. |
+| **Next Milestones** | 🎯 *(Up Next)* | **Player-to-Player Overlap Refinement, Crowd Audio Integration (`StadiumEventBus`), Optional Half-Time / Side-Swap, and End-to-End Browser Tests**. |
 
 ---
 
 ## 🏗️ Architecture & Simulation Pipeline
 
-The application cleanly separates responsibilities across **Authentication & Profiles**, **Persistent SocketClient**, **Private Room Management (`RoomManager`)**, **Match Lifecycle & Persistence (`MatchManager` + `MatchPersistenceService`)**, **Headless Simulation (`shared/game/`)**, **Client Network Synchronisation (`SnapshotInterpolator`, `InputAckTracker`, `LocalPlayerPredictor`)**, and **Dual-Renderer Match & Stadium Presentation (`MatchScene` WebGL 2 + `PixiMatch` Fallback)**.
+The application cleanly separates responsibilities across **Authentication & Profiles**, **Persistent SocketClient**, **Private Room Management (`RoomManager` + `RoomSocketCoordinator`)**, **Match Lifecycle & Persistence (`MatchManager` + `MatchPersistenceService`)**, **Headless Simulation (`shared/game/`)**, **Client Network Synchronisation (`SnapshotInterpolator`, `InputAckTracker`, `LocalPlayerPredictor`, `LocalBallShadow`, `ClientPerfMonitor`)**, and **Dual-Renderer Match & Stadium Presentation (`MatchScene` WebGL 2 + `PixiMatch` Fallback)**.
 
 ```
   [Browser Client]
@@ -64,9 +65,12 @@ The application cleanly separates responsibilities across **Authentication & Pro
   │      ▼                                                              │
   │ 4. GameClient                                                       │
   │      ├── InputTransmitter (change-driven + 100 ms heartbeat + seq)  │
-  │      ├── SnapshotInterpolator (100 ms buffer for ball & remotes)    │
+  │      ├── SnapshotInterpolator (75 ms buffer for remotes & far ball) │
   │      ├── LocalPlayerPredictor (60 Hz prediction + C-lite (seq,ticks)│
   │      │     reconciliation + wall-clamped decaying visualOffset)     │
+  │      ├── LocalBallShadow (snapshot-relative shadow + bounded contact│
+  │      │     de-penetration + Approach D proximity-blended timeline)  │
+  │      ├── ClientPerfMonitor (perf:ping RTT, ack delay, jitter)       │
   │      └── MatchScene (WebGL 2 GLSL Arena) / PixiMatch (PixiJS 8      │
   │            fallback) + Non-overlapping Scoreboard & Top-Right HUD   │
   │      │ Match completes (celebration overlay) / abandoned            │
@@ -90,17 +94,19 @@ The application cleanly separates responsibilities across **Authentication & Pro
   │   - 45s TTL DNS cache + resolve4        │               │ Async
   │   - Explicit sslmode=verify-full        │               │ serialized
   │                                         │               │ writes
-  │ RoomManager (room:<roomId> channels)    │               │
-  │   - Private rooms, scrypt passwords     │      ┌────────┴──────────┐
-  │   - Host-only duration & goal settings  │      │ MatchPersistence  │
-  │   - Teams, ready, 30s reconnect grace   │      │ Service (retries  │
-  │                                         │      │ + bg recovery)    │
+  │ RoomManager + RoomSocketCoordinator     │               │
+  │   - Private rooms, async scrypt passwds │      ┌────────┴──────────┐
+  │   - Ownership tokens & idempotent disc. │      │ MatchPersistence  │
+  │   - Host-only duration & goal settings  │      │ Service (retries  │
+  │   - Teams, ready, 30s reconnect grace   │      │ + bg recovery)    │
   │ MatchManager (<matchId> channels)       │──────┘
   │   - Monotonic 60 Hz accumulator & tick  │
+  │   - 30 Hz lazy tick-based broadcasts    │
   │   - Seq validation & 750ms stale timeout│
   │   - (lastProcessedInputSeq, Ticks) acks │
   │   - Goal limit & time expiry completion │
   │   - Kick latching & immediate broadcast │
+  │   - ServerPerfMonitor (EL delay, p95/99)│
   └─────────────────────────────────────────┘
 ```
 
@@ -116,8 +122,9 @@ The application cleanly separates responsibilities across **Authentication & Pro
   - `GET /api/matches?limit=&offset=`: Paginated newest-first match history for the authenticated player (no N+1 queries).
   - `GET /api/matches/:id`: Authoritative match detail with participant roster, teams, and join/leave timestamps (UUID validation `400`, missing `404`, non-participant `403`).
 
-### 2. Private Room Management & Host-Configurable Match Rules (`server/src/room/RoomManager.ts`)
-- **Private Rooms Only**: Created and joined strictly by unique **Room Name** and salted `scrypt` **Room Password** (`timingSafeEqual`).
+### 2. Private Room Management, Ownership Concurrency & Host-Configurable Match Rules (`server/src/room/RoomManager.ts`, `RoomSocketCoordinator.ts`)
+- **Private Rooms Only**: Created and joined strictly by unique **Room Name** and salted asynchronous `crypto.scrypt` **Room Password** (`timingSafeEqual`), keeping password hashing off the Node.js event loop.
+- **Ownership-Token Concurrency Safety (`RoomSocketCoordinator.ts`)**: Assigns each socket connection a monotonic ownership token so rapid socket takeovers, concurrent `room:create`/`room:join` requests during async password hashing, and out-of-order disconnects can never mutate or destroy a newer socket's room membership or grace timer, with strictly idempotent disconnect handling.
 - **Host-Configurable Match Limits**: Rooms default to **5 minutes** (`300s`) and **5 goals**. The host can adjust duration (`1–30 min`) and goal limit (`1–20` goals) in the lobby via `room:updateSettings`; settings are validated server-side, synced to all room members via `room:state`, preserved on reconnect, and locked once the match starts.
 - **Disconnect Grace Window vs. Voluntary Departure**:
   - Unexpected disconnects preserve membership, team, and ready state for **30 seconds**, automatically restoring the player (and current match clock/score) on reconnect.
@@ -125,12 +132,12 @@ The application cleanly separates responsibilities across **Authentication & Pro
 
 ### 3. Authoritative `MatchManager` & Durable `MatchPersistenceService` (`server/src/match/`)
 - **Server-Authoritative Clock & Dual End Conditions**: `MatchManager` tracks elapsed time directly from server timestamps (`startedAt`), broadcasting `remainingSeconds`, `durationSeconds`, and `goalLimit` inside existing snapshots. A match ends deterministically as soon as **RED reaches the goal limit**, **BLUE reaches the goal limit**, or **time expires**—emitting the final `FINISHED` snapshot once and finalizing exactly once.
-- **Kick & Goal Immediate Broadcasts**: Rising-edge kicks are latched per tick, consumed once, and both kick and goal events bypass the 20 Hz broadcast throttle so gameplay and live scores respond immediately.
+- **30 Hz Tick-Aligned Lazy Broadcasts & Immediate Kick/Goal Events**: Authoritative physics ticks at **60 Hz**, while snapshots are constructed lazily only when broadcast—every **2nd physics tick (30 Hz)** for periodic updates, plus immediate event-driven broadcasts on latched rising-edge kicks, goals, and match completion (without duplicating periodic broadcasts on the same tick).
 - **Non-Blocking Durable Persistence (`MatchPersistenceService.ts`)**: Serializes DB writes per `matchId` asynchronously off the 60 Hz tick loop (`recordMatchStart`, `recordParticipantLeft`, `recordParticipantRejoined`, idempotent `finalizeMatch`). Retains immutable `MatchArchiveRecord`s in `MatchManager` until DB finalization succeeds, with bounded exponential retries and a periodic background recovery timer.
 
 ### 4. WebGL 2 Match Arena, PixiJS Fallback & Responsive UI (`client/src/render/match/`, `client/src/render/stadium/`, `client/src/scene/`, `client/src/GameClient.ts`, `client/src/main.ts`)
 - **Primary WebGL 2 GLSL Match Arena (`client/src/render/match/MatchScene.ts`, `Crowd.ts`, `crowdMood.ts`, `shaders/*.glsl`)**: Renders the pitch, glowing markings (baked once via `bake.glsl`), players with directional facing and motion trails, a physically rolling 3D-shaded ball, expanding goal light waves, and a reactive crowd texture that tracks ball excitement, celebrates goals, and reacts to win/draw finishes (`client/src/matches/matchEnd.ts`), with automatic resolution scaling on slower GPUs.
-- **Automatic PixiJS 8 Fallback (`client/src/render/PixiMatch.ts`, `client/src/render/stadium/`)**: When WebGL 2 is unavailable or context is lost, `GameClient` seamlessly switches to `PixiMatch`, rendering the layered top-down stadium (`backgroundLayer` → `fieldRenderer` → `entitiesLayer` → `lightingOverlay`) with baked procedural crowd Mexican waves (`CrowdRenderer.ts`) and corner floodlights (`StadiumLightingRenderer.ts`). Both renderers consume the exact same composed display snapshot from `LocalPlayerPredictor.composeSnapshot()`.
+- **Automatic PixiJS 8 Fallback (`client/src/render/PixiMatch.ts`, `client/src/render/stadium/`)**: When WebGL 2 is unavailable or context is lost, `GameClient` seamlessly switches to `PixiMatch`, rendering the layered top-down stadium (`backgroundLayer` → `fieldRenderer` → `entitiesLayer` → `lightingOverlay`) with baked procedural crowd Mexican waves (`CrowdRenderer.ts`) and corner floodlights (`StadiumLightingRenderer.ts`). Both renderers consume the exact same composed display snapshot from `LocalBallShadow.composeSnapshot(LocalPlayerPredictor.composeSnapshot(interpolatedSnapshot))`.
 - **Menu WebGL Backdrop & Redesigned UI (`client/src/scene/BallScene.ts`, `background.ts`, `client/src/ui/`)**: Auth, Profile Setup, Dashboard, Lobby, Match History, and Match Details share a dark Chakra Petch interface floating over an animated 3D ball and hexagon-wall backdrop (`BallScene`), with `StadiumEventBus` exposing decoupled match event hooks (`GOAL_SCORED`, `MATCH_KICKOFF`, `HIGH_DANGER_ATTACK`, `MATCH_FINISHED`) for future audio integration.
 - **Non-Overlapping Live Scoreboard & HUD**: A unified fixed `.tbg-game-topbar` keeps the live scoreboard (RED/ORANGE score, authoritative `MM:SS` countdown, goal limit, BLUE score) centered and the player HUD (`Room`, `Leave Match`, `Sign Out`) anchored top-right with responsive 2-row stacking on narrow viewports.
 
@@ -151,16 +158,16 @@ To prevent stuck-movement bugs caused by unthrottled render-frame input flooding
   - *Fast reconnect / second-tab takeover:* `MatchManager.addPlayer()` now resets `lastInputSeq`, `lastInputAtMs`, `lastRawKickState`, and neutralizes `inputs` when an existing participant reconnects, preventing a fresh client starting at `seq = 1` from having its inputs silently rejected.
   - *Match transitions:* `GameClient` initializes `InputTransmitter` before Socket.IO listeners, calls `inputTransmitter.resetState()` in `onMatchJoined` and `onMatchStarted`, and calls `input.reset()` in `onDisconnect`.
 
-### 6. M8 — Network Synchronisation, Snapshot Interpolation, Client Prediction & C-lite Server Reconciliation
+### 6. M8 — Network Synchronisation, Snapshot Interpolation, Client Prediction, C-lite Reconciliation & M8.6 Performance / Proximity-Blended Ball Shadow
 
-Building on M7 Part 1's reliable input transmission, **M8 (M8.1a – M8.5)** completes TBG's responsive multiplayer synchronisation pipeline while keeping physics, collisions, ball movement, goals, and scoring 100% server-authoritative:
+Building on M7 Part 1's reliable input transmission, **M8 (M8.1a – M8.6.5 + Approach D)** completes TBG's responsive multiplayer synchronisation pipeline while keeping physics, collisions, ball movement, goals, and scoring 100% server-authoritative:
 
 - **M8.1a — Monotonic Server Simulation Timing (`server/src/match/MatchManager.ts`)**:
   - Decouples simulation scheduling, snapshot cadence, elapsed match clocks, and stale-input timeouts from wall-clock `Date.now()` by using Node's monotonic `performance.now()` (retaining `Date.now()` strictly for database timestamps).
   - Drives each active match with an independent fixed-timestep `1/60 s` accumulator (`advanceMatchClock`) capped at `maxCatchUpSteps = 5` per callback (resetting excess accumulated time to `0` on severe stalls to prevent spiral-of-death bursts), stamps every snapshot with a 1-based monotonic `tick` counter and `serverTimeMs`, and records per-match timing telemetry (`getMatchTimingTelemetry()`).
 - **M8.2 — Client-Side Snapshot Interpolation (`client/src/network/SnapshotInterpolator.ts`)**:
-  - Buffers authoritative server snapshots in strict `tick` order (rejecting duplicates and out-of-order packets without mutating inputs) and renders remote players and the ball approximately **100 ms** behind the estimated server timeline.
-  - Cancels unrelated client/server `performance.now()` epochs using a conservative min-filter `clockGap`, enforces a strictly non-decreasing `renderTimeMs`, snaps cleanly across phase transitions and teleports (`> 150` units), and caps forward extrapolation at `100 ms` with exact pitch and goal-pocket boundary clamping.
+  - Buffers authoritative server snapshots in strict `tick` order (rejecting duplicates and out-of-order packets without mutating inputs) and renders remote players (and the ball when far from the local player) smoothly behind the estimated server timeline (**75 ms** default delay after M8.6.4 tuning, down from the initial 100 ms).
+  - Cancels unrelated client/server `performance.now()` epochs using a conservative min-filter `clockGap`, enforces a strictly non-decreasing `renderTimeMs`, snaps cleanly across phase transitions and teleports (`> 150` units), and caps forward extrapolation at `60 ms` with exact pitch and goal-pocket boundary clamping.
 - **M8.3 — Server-Processed Input Acknowledgements (`server/src/match/MatchManager.ts`, `client/src/network/InputAckTracker.ts`)**:
   - Distinguishes the latest received sequence (`lastInputSeq`) from the latest simulation-processed sequence (`lastProcessedInputSeq`), advancing per-player acknowledgements only **after** `Game.update()` consumes non-stale inputs.
   - Stale-neutralized inputs discard latched kicks (`playerInput.kick = false`) without advancing `lastProcessedInputSeq`. `InputAckTracker` tracks local-player acknowledgements monotonically on the client.
@@ -169,6 +176,13 @@ Building on M7 Part 1's reliable input transmission, **M8 (M8.1a – M8.5)** com
   - **C-lite Two-Dimensional Acknowledgement (`(lastProcessedInputSeq, lastProcessedInputTicks)`):** Because `InputTransmitter` sends change-driven packets plus `100 ms` heartbeats (rather than 60 Hz per-tick packets), sequence-only pruning (`entry.seq <= ackSeq`) would drop unsimulated steps or collapse on low-RTT links. Instead, the server tracks `lastProcessedInputTicks`—how many `PLAYING` simulation ticks have executed under `lastProcessedInputSeq` (starting at `1` on new sequences and post-kickoff ticks, freezing when stale, resetting to `0` during `GOAL_SCORED`/`RESETTING` and reconnects)—with **zero extra client→server packets**.
   - **Exact Per-Sequence Pruning & Oldest-First Replay:** Each client `PredictedStepEntry` records `(seq, stepIndexInSeq, input, timestampMs)`. On each valid newer `snapshot.tick`, the predictor discards only entries satisfying `entry.seq < ackSeq || (entry.seq === ackSeq && entry.stepIndexInSeq <= ackTicks)` (never discarding `entry.seq > ackSeq`), resets simulation state to authoritative `(x, y, vx, vy)` while preserving `accumulatorSec`, and replays oldest-first `inputHistory[0..maxReplaySteps)`.
   - **Clamped Decaying Visual Correction & Edge Safety:** Differences from dynamic collisions or network jitter are stored in a separate `visualOffset` anchored to the boundary-clamped prior rendered position (preventing phantom behind-the-wall offsets), decaying exponentially (`14 / s`) to exact `0` (or snapping immediately above `120` units). Hard snaps (initial sync, identity/team change, kickoff transitions) and browser tab suspensions seed `(lastRecordedSeq, lastRecordedStepIndexInSeq)` from the authoritative pair, malformed acks/ticks are rejected conservatively, and non-`PLAYING` kicks are cleared without triggering out-of-band broadcasts.
+- **M8.6 (M8.6.1 – M8.6.5 + Approach D) — Performance Instrumentation, Server Hygiene, 30 Hz Cadence & Proximity-Blended Local Ball Shadow**:
+  - **M8.6.2 — Performance Instrumentation (`shared/metrics/WindowedStats.ts`, `server/src/metrics/ServerPerfMonitor.ts`, `client/src/network/ClientPerfMonitor.ts`):** Added ring-buffer windowed p50/p95/p99 statistics for server tick duration, scheduling delay, `perf_hooks.monitorEventLoopDelay()`, actual broadcast intervals, snapshot emit duration, and RSS/heap memory, paired with epoch-independent client `perf:ping`/`perf:pong` RTT, input-to-acknowledgement delay, snapshot arrival jitter, predictor/interpolator/ball-shadow metrics, and dev/opt-in `window.__tbgDebugMetrics()` inspection.
+  - **M8.6.3 — Server Performance Hygiene & Ownership-Safe Rooms (`server/src/room/RoomManager.ts`, `RoomSocketCoordinator.ts`, `server/src/match/MatchManager.ts`):** Replaced synchronous `scryptSync` with async `crypto.scrypt` so password hashing never stalls the 60 Hz simulation loop, made snapshot construction lazy (allocating only on broadcast ticks), switched periodic broadcasting to strict tick-count alignment, and introduced monotonic socket ownership tokens in `RoomSocketCoordinator` + `RoomManager` so stale async room operations and takeovers can never corrupt newer socket memberships or grace timers.
+  - **M8.6.4 — 30 Hz Snapshot Cadence & 75 ms Interpolation Tuning (`MatchManager.ts`, `SnapshotInterpolator.ts`):** Upgraded server broadcasting from 20 Hz to **30 Hz** (every 2nd physics tick at 60 Hz, ~33.33 ms interval) with monotonic catch-up timestamp reconstruction, and tuned `SnapshotInterpolator` to a **75 ms** interpolation delay (`60 ms` extrapolation cap) with `PLAYING`-only `extrapolationRatio` telemetry.
+  - **M8.6.5 + Approach D — `LocalBallShadow` & Proximity-Blended Ball Timeline (`client/src/network/LocalBallShadow.ts`):** Eliminated both local player-ball visual overlap (caused by comparing a predicted local player against a 75 ms-delayed ball) and remote-player "ghost touches" (caused by rendering a fresh ball while remote players remain on the 75 ms interpolated timeline):
+    - *Fresh Snapshot-Relative Ball Shadow:* Syncs from the freshest authoritative server ball snapshot, advances via snapshot-relative elapsed time (`nowMs - lastSnapshotRecvAtMs`, capped at `maxPredictionMs = 100 ms`) using fixed `1/60 s` shared `Ball.update()` + `CollisionSystem.resolveBallBoundaryCollision()` steps plus non-mutating sub-step remainder preview (consistent across 60 Hz, 60.5 Hz, 120 Hz, and variable refresh rates), and separates authoritative `visualOffset` from bounded visual-only local contact de-penetration (`contactOffset <= 25` units, zero speculative velocity impulse, zero high-RTT ratcheting).
+    - *Approach D Proximity-Blended Timeline:* Dynamically computes `shadowBlendAlpha` from the distance between the predicted local player and the fresh shadow ball (`simPreview`, excluding `contactOffset`) using C¹ Hermite `smoothstep` over `[blendInnerRadius = 100, blendOuterRadius = 220]` with slew-rate limiting (`blendMaxRatePerSec = 4.0`, 250 ms full ramp). At `dist >= 220` (`alpha = 0.0`), renders `interpolatedSnapshot.ball` verbatim so remote touches match remote players on the 75 ms timeline; at `dist <= 100` (`alpha = 1.0`), renders pure `LocalBallShadow` so local dribbling stays penetration-free; in between (`0 < alpha < 1`), smoothly blends position and velocity with `alpha`-independent goalpost-corner clamping, close-range `GOAL_SCORED` continuity, and cross-pitch teleport guards.
 
 ---
 
@@ -241,7 +255,7 @@ The-Ball-Game/
 │   └── src/
 │       ├── main.ts                      # Bootstrap, routing (Auth/Profile/Dashboard/Lobby/Game/Results/Detail) & HUD
 │       ├── style.css                    # Dark Chakra Petch UI, Dashboard, Lobby, Match History/Results & responsive HUD
-│       ├── GameClient.ts                # Match loop wiring InputTransmitter, SnapshotInterpolator, LocalPlayerPredictor & renderers
+│       ├── GameClient.ts                # Match loop wiring InputTransmitter, SnapshotInterpolator, LocalPlayerPredictor, LocalBallShadow & renderers
 │       ├── api/
 │       │   ├── profile.ts               # GET/POST /api/me client helpers & ProfileApiError
 │       │   └── matches.ts               # GET /api/matches & GET /api/matches/:id client helpers
@@ -260,10 +274,12 @@ The-Ball-Game/
 │       │   ├── matchEnd.ts              # Post-match win/draw pitch celebration overlay
 │       │   └── matchSummary.ts          # Shared match result summary formatting helpers
 │       ├── network/
-│       │   ├── SocketClient.ts          # Persistent authenticated Socket.IO client + backpressure guard
+│       │   ├── SocketClient.ts          # Persistent authenticated Socket.IO client, backpressure guard & perf:ping RTT
+│       │   ├── ClientPerfMonitor.ts     # Client RTT, input-to-ack delay & snapshot jitter monitor (M8.6.2)
 │       │   ├── InputAckTracker.ts       # Monotonic local-player lastProcessedInputSeq tracker (M8.3)
-│       │   ├── SnapshotInterpolator.ts  # 100 ms buffered snapshot interpolator with min-filter clockGap (M8.2)
-│       │   └── LocalPlayerPredictor.ts  # Fixed 60 Hz prediction, C-lite (seq, ticks) reconciliation & visual smoothing (M8.4/M8.5)
+│       │   ├── SnapshotInterpolator.ts  # 75 ms buffered snapshot interpolator with min-filter clockGap (M8.2 / M8.6.4)
+│       │   ├── LocalPlayerPredictor.ts  # Fixed 60 Hz prediction, C-lite (seq, ticks) reconciliation & visual smoothing (M8.4/M8.5)
+│       │   └── LocalBallShadow.ts       # Snapshot-relative visual ball shadow & Approach D proximity-blended timeline (M8.6.5)
 │       ├── rooms/
 │       │   ├── RoomActionsPanel.ts      # Create Room & Join Room (Name + Password) forms
 │       │   ├── roomErrors.ts            # User-facing room/connection error formatting
@@ -272,6 +288,7 @@ The-Ball-Game/
 │       │   ├── BallScene.ts             # Animated 3D WebGL ball & hexagon-wall menu backdrop
 │       │   └── background.ts            # Persistent menu backdrop controller
 │       ├── ui/
+│       │   ├── focus.ts                 # Accessible keyboard focus management helpers
 │       │   ├── form.ts                  # Shared accessible form primitives
 │       │   ├── list.ts                  # Shared list/table layout primitives
 │       │   └── page.ts                  # Shared page frame layout helpers
@@ -330,24 +347,33 @@ The-Ball-Game/
 │       │   ├── matchReadRepository.ts   # Match history & detail read queries with transient retries
 │       │   └── schema.ts                # Better Auth (user, session, account, verification) & app (players, matches, match_players) schema
 │       ├── match/
-│       │   ├── MatchManager.ts          # Authoritative match lifecycle, monotonic 60 Hz accumulator, (seq, ticks) acks & archives
+│       │   ├── MatchManager.ts          # Authoritative match lifecycle, monotonic 60 Hz accumulator, 30 Hz lazy snapshots & (seq, ticks) acks
 │       │   ├── MatchPersistenceService.ts # Per-match serialized async persistence + background retry scheduler
 │       │   ├── MatchManager.test.ts     # MatchManager unit tests (12 tests)
 │       │   ├── MatchPersistenceService.test.ts # Persistence & retry unit tests (7 tests)
 │       │   ├── inputReliability.test.ts # Client InputTransmitter & server stale-input/seq unit tests (9 tests)
 │       │   ├── serverTiming.test.ts     # M8.1a monotonic clock, tick counter & accumulator tests (7 tests)
-│       │   ├── snapshotInterpolation.test.ts # M8.2 SnapshotInterpolator tests (13 tests)
+│       │   ├── snapshotInterpolation.test.ts # M8.2 & M8.6.4 SnapshotInterpolator & 30 Hz/75 ms tuning tests (20 tests)
 │       │   ├── inputAcknowledgements.test.ts # M8.3 server & client ack tests (9 tests)
 │       │   ├── clientPrediction.test.ts # M8.4 local-player prediction tests (8 tests)
-│       │   ├── serverReconciliation.test.ts # M8.5 C-lite two-dimensional reconciliation & smoothing tests (17 tests)
+│       │   ├── serverReconciliation.test.ts # M8.5 C-lite two-dimensional reconciliation & 30 Hz integration tests (16 tests)
+│       │   ├── serverHygiene.test.ts    # M8.6.3 & M8.6.4 lazy snapshot & tick-aligned 20/30 Hz cadence tests (8 tests)
+│       │   ├── localBallShadow.test.ts  # M8.6.5 LocalBallShadow & Approach D proximity-blended timeline tests (19 tests)
 │       │   ├── matchRulesAndTimer.test.ts # Lobby rules, server timer & goal-limit tests (6 tests)
 │       │   └── playerPhysics.test.ts    # Goal accessibility & player wall-bounce physics tests (5 tests)
+│       ├── metrics/
+│       │   ├── ServerPerfMonitor.ts     # Event-loop delay, tick/broadcast p50/p95/p99 & memory monitor (M8.6.2)
+│       │   └── perfMetrics.test.ts      # WindowedStats, ServerPerfMonitor & ClientPerfMonitor tests (6 tests)
 │       └── room/
-│           ├── RoomManager.ts           # Private rooms, scrypt passwords, match settings, teams, ready & 30s grace
-│           └── RoomManager.test.ts      # RoomManager unit tests (8 tests)
+│           ├── RoomManager.ts           # Private rooms, async scrypt passwords, ownership tokens, settings, teams & 30s grace
+│           ├── RoomSocketCoordinator.ts # Ownership-aware async socket room lifecycle & takeover coordinator (M8.6.3)
+│           ├── RoomManager.test.ts      # RoomManager & async concurrency unit tests (10 tests)
+│           └── RoomSocketCoordinator.test.ts # Socket takeover, disconnect & grace-timer concurrency tests (16 tests)
 ├── shared/
 │   ├── package.json                     # ES module package definition
-│   ├── protocol.ts                      # Shared network protocol & API DTOs (inputs, snapshots, rooms, matches)
+│   ├── protocol.ts                      # Shared network protocol & API DTOs (inputs, snapshots, perf:ping/pong, rooms, matches)
+│   ├── metrics/
+│   │   └── WindowedStats.ts             # Ring-buffer windowed p50/p95/p99 summary utility (M8.6.2)
 │   └── game/                            # Headless multi-player simulation
 │       ├── Game.ts                      # Match simulation, goal/time limits & physics orchestrator
 │       ├── game/                        # GameState, GoalDetector, MatchState, PlayerData, SimulationSnapshot
@@ -445,8 +471,8 @@ Open `http://localhost:5173`, sign up or sign in, complete your player profile, 
 ./server/node_modules/.bin/tsc --noEmit -p server/tsconfig.json
 npm --prefix server run build
 
-# Complete test suite — server, auth, email, networking, interpolation, prediction & C-lite reconciliation (127 tests across 20 suites)
-node ./server/node_modules/tsx/dist/cli.mjs --test server/src/api/matches.test.ts server/src/api/profileErrorHandling.test.ts server/src/auth/betterAuth.test.ts server/src/auth/emailService.test.ts server/src/match/MatchManager.test.ts server/src/match/MatchPersistenceService.test.ts server/src/match/clientPrediction.test.ts server/src/match/inputAcknowledgements.test.ts server/src/match/inputReliability.test.ts server/src/match/matchRulesAndTimer.test.ts server/src/match/playerPhysics.test.ts server/src/match/serverReconciliation.test.ts server/src/match/serverTiming.test.ts server/src/match/snapshotInterpolation.test.ts server/src/net/dnsResilience.test.ts server/src/room/RoomManager.test.ts
+# Complete test suite — server, auth, email, rooms, networking, perf metrics, 30 Hz interpolation, prediction, reconciliation & proximity-blended ball shadow (186 tests across 26 suites)
+node --test --experimental-strip-types server/src/api/matches.test.ts server/src/api/profileErrorHandling.test.ts server/src/auth/betterAuth.test.ts server/src/auth/emailService.test.ts server/src/match/MatchManager.test.ts server/src/match/MatchPersistenceService.test.ts server/src/match/clientPrediction.test.ts server/src/match/inputAcknowledgements.test.ts server/src/match/inputReliability.test.ts server/src/match/localBallShadow.test.ts server/src/match/matchRulesAndTimer.test.ts server/src/match/playerPhysics.test.ts server/src/match/serverHygiene.test.ts server/src/match/serverReconciliation.test.ts server/src/match/serverTiming.test.ts server/src/match/snapshotInterpolation.test.ts server/src/metrics/perfMetrics.test.ts server/src/net/dnsResilience.test.ts server/src/room/RoomManager.test.ts server/src/room/RoomSocketCoordinator.test.ts
 
 # Client TypeScript check & production build (tsc + Vite)
 npm --prefix client run build
@@ -807,6 +833,9 @@ Post-reset verification confirmed zero rows across the application tables before
 - **Monotonic Server Timing vs. Wall Clocks**: Driving simulation loops and timeouts from `Date.now()` exposes gameplay physics to NTP clock jumps and event-loop jitter. Using Node's monotonic `performance.now()` with a fixed-timestep `1/60 s` accumulator and bounded `maxCatchUpSteps = 5` keeps match pacing deterministic while preserving wall-clock `Date` records solely for PostgreSQL persistence.
 - **Why Two-Dimensional C-lite Acknowledgements (`(seq, ticks)`) Beat Sequence-Only Reconciliation**: Under change-driven + `100 ms` heartbeat input transmission, one `seq` spans ~6 client `1/60 s` prediction steps (or more during WebSocket backpressure). Pruning history strictly by `entry.seq <= lastProcessedInputSeq` drops unsimulated steps as soon as the server runs tick 1 of `seq`—causing a 50 ms sawtooth at moderate latency and collapsing replay to 0 steps whenever `RTT < 100 ms`. Adding a single server-counted `lastProcessedInputTicks` integer per player and tagging client entries with `stepIndexInSeq` aligns replay accurately with zero extra client→server packets and no clock-epoch assumptions.
 - **Anchoring Smooth Visual Correction to Clamped Rendered Coordinates**: Keeping `visualOffset` strictly separate from simulation state prevents smoothing from feeding back into physics or replay, while capturing `prevRender` through the same pitch/goal-pocket boundary clamper used by rendering ensures players never accumulate invisible behind-the-wall offsets when pushed near walls.
+- **Tick-Based 30 Hz Lazy Snapshots & Async `scrypt` on Constrained VMs (1 OCPU / 1 GB RAM)**: Wall-clock broadcast thresholds at 60 Hz (`>= 50 ms`) slip to 4 ticks (`66.7 ms` / 15 Hz) due to floating-point sub-millisecond jitter, while constructing snapshots on non-broadcast ticks and running synchronous `scryptSync` during room creation/joins wastes CPU and stalls the event loop. Switching to async `crypto.scrypt`, lazy snapshot construction, and strict tick-aligned 30 Hz broadcasting (every 2 physics ticks) keeps server tick timing steady while allowing `SnapshotInterpolator` to tighten from `100 ms` to `75 ms`.
+- **Ownership-Token Concurrency Control Across Async Socket Operations**: Making room password hashing asynchronous introduces real concurrency windows where a player can disconnect or take over via a newer socket before `scrypt` or `socket.join()` settles. Coordinating room operations through monotonic socket ownership tokens (`RoomSocketCoordinator` + ownership-aware `RoomManager`) prevents stale sockets from ever removing newer memberships or cancelling active reconnect grace timers.
+- **Proximity-Blended Ball Timeline (`LocalBallShadow` Approach D)**: Rendering the ball strictly on the 75 ms interpolated timeline causes the predicted local player to visually penetrate the ball during dribbling, whereas rendering the ball unconditionally from fresh authoritative snapshots causes remote players (still on the 75 ms timeline) to produce visible "ghost touches" from afar. Blending smoothly between `interpolatedSnapshot.ball` (`alpha = 0` at `dist >= 220`) and a snapshot-relative `LocalBallShadow` (`alpha = 1` at `dist <= 100`) via C¹ `smoothstep` and `4.0/s` slew-rate limiting (keeping effective rendered velocity strictly positive at `[0.70v, 1.30v]`) resolves both artifacts simultaneously without altering server authority or extrapolating remote players.
 
 ---
 
@@ -828,8 +857,13 @@ Post-reset verification confirmed zero rows across the application tables before
   - **M8.2:** `SnapshotInterpolator` (~100 ms buffer, conservative min-filter `clockGap`, monotonic render timeline, teleport/phase snaps, bounded extrapolation with goal-pocket clamping).
   - **M8.3:** Post-tick server input acknowledgements (`lastProcessedInputSeq` + `InputAckTracker`, stale-kick discard).
   - **M8.4:** Fixed 60 Hz local-player movement prediction (`LocalPlayerPredictor` + dual-renderer `composeSnapshot`).
-  - **M8.5 (C-lite):** Two-dimensional `(lastProcessedInputSeq, lastProcessedInputTicks)` reconciliation with `stepIndexInSeq` pruning, wall-clamped decaying `visualOffset`, kickoff/browser-stall seeding, explicit truncation resync, non-`PLAYING` kick broadcast gating, and **127 passing tests across 20 suites**.
+  - **M8.5 (C-lite):** Two-dimensional `(lastProcessedInputSeq, lastProcessedInputTicks)` reconciliation with `stepIndexInSeq` pruning, wall-clamped decaying `visualOffset`, kickoff/browser-stall seeding, explicit truncation resync, and non-`PLAYING` kick broadcast gating.
+- [x] **M8.6 (M8.6.1 – M8.6.5 + Approach D) — Performance Instrumentation, Server Hygiene, 30 Hz Cadence & Proximity-Blended Ball Shadow**:
+  - **M8.6.1 & M8.6.2:** Multiplayer performance audit + windowed p50/p95/p99 `ServerPerfMonitor` & `ClientPerfMonitor` (`perf:ping`/`perf:pong` RTT, input-to-ack delay, snapshot jitter, event-loop delay, memory, and dev/opt-in `__tbgDebugMetrics()`).
+  - **M8.6.3:** Async `crypto.scrypt` room password hashing, lazy snapshot construction, tick-aligned broadcast cadence, and ownership-token `RoomSocketCoordinator` concurrency hardening.
+  - **M8.6.4:** 30 Hz server snapshot broadcasting (every 2 ticks at 60 Hz physics) with monotonic catch-up timestamps and 75 ms `SnapshotInterpolator` tuning (`60 ms` extrapolation cap).
+  - **M8.6.5 + Approach D:** Snapshot-relative `LocalBallShadow` with bounded local contact de-penetration (`<= 25` units) and C¹ smoothstep + slew-limited (`4.0/s`) proximity blending (`100–220` units) eliminating both local ball penetration and remote ghost touches, verified by **186 passing tests across 26 suites**.
 
-### Up Next — Tuning, Audio & End-to-End Verification
-- [ ] **Empirical Latency & Jitter Testing**: Measure real-world network latency and jitter across networks (production OCI + Vercel + mobile/home Wi-Fi) and tune interpolation delay, visual decay rate, and `staleInputTimeoutMs`.
+### Up Next — Overlap Polish, Audio & End-to-End Verification
+- [ ] **Player-to-Player Visual Overlap Refinement**: Evaluate and refine close-quarters player-to-player visual overlap between the predicted local player and 75 ms-interpolated remote players without compromising server authority.
 - [ ] **Audio, Half-Time & End-to-End Tests**: Crowd and match audio wired to `StadiumEventBus`, optional half-time/side-swap support, and automated end-to-end browser tests.
