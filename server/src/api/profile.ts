@@ -16,6 +16,7 @@ import {
     getBearerToken,
     handleCors,
     logSafeApiError,
+    parseRequestUrl,
     sendJson,
 } from "./http.ts";
 import {
@@ -71,10 +72,11 @@ export async function handleProfileRequest(
         return;
     }
 
-    const url = new URL(
-        req.url ?? "/",
-        "http://localhost"
-    );
+    const url = parseRequestUrl(req.url);
+    if (!url) {
+        sendJson(res, 400, { error: "Bad request" });
+        return;
+    }
 
     if (url.pathname !== "/api/me") {
         sendJson(res, 404, { error: "Not found" });

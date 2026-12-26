@@ -3,6 +3,19 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 export const ALLOWED_ORIGIN =
     process.env.CLIENT_ORIGIN ?? "http://localhost:5173";
 
+/**
+ * Safely parses an incoming HTTP request target (`req.url`) against a dummy
+ * base origin. Returns `null` for malformed targets (e.g. `//`, invalid
+ * authority/host syntax) instead of throwing `TypeError [ERR_INVALID_URL]`.
+ */
+export function parseRequestUrl(rawUrl: string | undefined): URL | null {
+    try {
+        return new URL(rawUrl ?? "/", "http://localhost");
+    } catch {
+        return null;
+    }
+}
+
 export function sendJson(
     res: ServerResponse,
     status: number,

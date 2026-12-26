@@ -12,6 +12,7 @@ import {
     getBearerToken,
     handleCors,
     logSafeApiError,
+    parseRequestUrl,
     sendJson,
 } from "./http.ts";
 
@@ -97,7 +98,11 @@ export function createMatchesRequestHandler(deps: MatchesHandlerDeps) {
             return;
         }
 
-        const url = new URL(req.url ?? "/", "http://localhost");
+        const url = parseRequestUrl(req.url);
+        if (!url) {
+            sendJson(res, 400, { error: "Bad request" });
+            return;
+        }
         const pathname = url.pathname.replace(/\/+$/, "") || "/";
 
         const isHistoryRoute = pathname === "/api/matches";
@@ -159,9 +164,15 @@ export function createMatchesRequestHandler(deps: MatchesHandlerDeps) {
             }
 
             // GET /api/matches/:id — match detail for a participating player.
-            const rawMatchId = decodeURIComponent(
-                pathname.slice(detailPrefix.length)
-            );
+            let rawMatchId: string;
+            try {
+                rawMatchId = decodeURIComponent(
+                    pathname.slice(detailPrefix.length)
+                );
+            } catch {
+                sendJson(res, 400, { error: "Invalid match ID" });
+                return;
+            }
 
             if (!isValidUuid(rawMatchId)) {
                 sendJson(res, 400, { error: "Invalid match ID" });

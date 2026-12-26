@@ -200,11 +200,63 @@ export class Game {
         }
     }
 
+    private resetBallToCenter(): void {
+        this.ball.physicsPosition = new Vector2(
+            Field.WORLD_MARGIN_X + Field.PITCH_WIDTH / 2,
+            Field.WORLD_MARGIN_Y + Field.PITCH_HEIGHT / 2
+        );
+        this.ball.velocity = new Vector2();
+    }
+
+    private containBallInsidePitchOrGoal(): void {
+        const { x, y } = this.ball.physicsPosition;
+        if (!Number.isFinite(x) || !Number.isFinite(y)) {
+            this.resetBallToCenter();
+            return;
+        }
+
+        const r = Ball.BALL_RADIUS;
+        const left = Field.WORLD_MARGIN_X;
+        const right = left + Field.PITCH_WIDTH;
+        const top = Field.WORLD_MARGIN_Y;
+        const bottom = top + Field.PITCH_HEIGHT;
+        const goalTop = top + (Field.PITCH_HEIGHT - Field.GOAL_WIDTH) / 2;
+        const goalBottom = goalTop + Field.GOAL_WIDTH;
+
+        const inGoalMouthY = y >= goalTop + r && y <= goalBottom - r;
+        const minX = inGoalMouthY ? left - Field.GOAL_DEPTH + r : left + r;
+        const maxX = inGoalMouthY ? right + Field.GOAL_DEPTH - r : right - r;
+        const clampedX = Math.max(minX, Math.min(maxX, x));
+
+        const inGoalPocket = clampedX < left + r || clampedX > right - r;
+        const minY = inGoalPocket ? goalTop + r : top + r;
+        const maxY = inGoalPocket ? goalBottom - r : bottom - r;
+        const clampedY = Math.max(minY, Math.min(maxY, y));
+
+        let vx = this.ball.velocity.x;
+        let vy = this.ball.velocity.y;
+        if (clampedX !== x) {
+            vx =
+                clampedX > x
+                    ? Math.abs(vx) * Game.WALL_RESTITUTION
+                    : -Math.abs(vx) * Game.WALL_RESTITUTION;
+        }
+        if (clampedY !== y) {
+            vy =
+                clampedY > y
+                    ? Math.abs(vy) * Game.WALL_RESTITUTION
+                    : -Math.abs(vy) * Game.WALL_RESTITUTION;
+        }
+
+        this.ball.physicsPosition = new Vector2(clampedX, clampedY);
+        this.ball.velocity = new Vector2(vx, vy);
+        this.ball.clampSpeed();
+    }
+
     private resetAfterGoal() {
 
         // Reset ball
-        this.ball.physicsPosition = new Vector2(Field.WORLD_MARGIN_X + Field.PITCH_WIDTH / 2, Field.WORLD_MARGIN_Y + Field.PITCH_HEIGHT / 2);
-        this.ball.velocity = new Vector2();
+        this.resetBallToCenter();
 
         // Reset players in deterministic per-team formations (1v1 stays centered).
         this.positionTeamForKickoff("RED");
@@ -276,7 +328,19 @@ export class Game {
                 playerData.body.update(dt, input);
             }
 
-            this.ball.update(dt);
+            // Sub-step ball motion with boundary resolution so high-speed shots
+            // cannot tunnel across pitch or goal walls between ticks.
+            let goal: "LEFT" | "RIGHT" | null = null;
+            CollisionSystem.advanceBallWithBoundaries(
+                this.ball,
+                this.field.boundary,
+                dt,
+                Game.WALL_RESTITUTION,
+                () => {
+                    goal = GoalDetector.checkGoal(this.ball);
+                    return goal !== null;
+                }
+            );
 
             // Resolve collisions between players
             const playerList = Array.from(this.players.values());
@@ -294,11 +358,22 @@ export class Game {
             for (const [id, playerData] of this.players) {
                 const input = inputs.get(id) ?? this.getNeutralInput();
 
+                const ballWasInside = Field.isPointInsideArena(
+                    this.ball.physicsPosition
+                );
                 CollisionSystem.resolveBodyCollision(
                     playerData.body,
                     this.ball,
                     Game.PLAYER_BALL_RESTITUTION
                 );
+                // Guard against a player-wall pinch pushing the ball center
+                // across an outer boundary line before wall resolution runs.
+                if (
+                    ballWasInside &&
+                    !Field.isPointInsideArena(this.ball.physicsPosition)
+                ) {
+                    this.containBallInsidePitchOrGoal();
+                }
 
                 CollisionSystem.resolveBodyBoundaryCollision(
                     playerData.body,
@@ -311,10 +386,16 @@ export class Game {
 
             CollisionSystem.resolveBallBoundaryCollision(this.ball, this.field.boundary, Game.WALL_RESTITUTION);
 
-            const goal = GoalDetector.checkGoal(this.ball);
+            if (goal === null) {
+                goal = GoalDetector.checkGoal(this.ball);
+            }
 
             if (goal !== null) {
                 this.handleGoal(goal);
+            } else if (!Field.isPointInsideArena(this.ball.physicsPosition)) {
+                // Fail-safe recovery: if the ball ever ends up outside the playable
+                // pitch and goal pockets without scoring, return it to center spot.
+                this.resetBallToCenter();
             }
 
             if (this.matchState.matchTime >= this.matchDuration) {

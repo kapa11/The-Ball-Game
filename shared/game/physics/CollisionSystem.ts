@@ -7,6 +7,15 @@ import { PhysicsBody } from "./PhysicsBody.ts";
 
 export class CollisionSystem {
 
+    /**
+     * Maximum distance the ball may advance in a single continuous sub-step
+     * (75% of Ball.BALL_RADIUS = 7.5 units, i.e. 450 u/s at 60 Hz) so normal
+     * single kicks (400 u/s) execute in one exact step while stacked/high-speed
+     * shots automatically sub-step and can never cross a wall segment (10 units).
+     */
+    static readonly MAX_BALL_SUBSTEP_DISTANCE = Ball.BALL_RADIUS * 0.75;
+    private static readonly MAX_BALL_SUBSTEPS = 16;
+
     static resolveBodyCollision(bodyA: PhysicsBody, bodyB: PhysicsBody, restitution: number): void {
 
         const distanceVector = bodyB.physicsPosition.sub(bodyA.physicsPosition);
@@ -53,6 +62,13 @@ export class CollisionSystem {
             const impulse = normal.scale(impulseMagnitude);
             bodyA.velocity = bodyA.velocity.sub(impulse.scale(1 / bodyA.mass));
             bodyB.velocity = bodyB.velocity.add(impulse.scale(1 / bodyB.mass));
+
+            if (bodyA instanceof Ball) {
+                bodyA.clampSpeed();
+            }
+            if (bodyB instanceof Ball) {
+                bodyB.clampSpeed();
+            }
     }
 
     static resolveBodyBoundaryCollision(body: PhysicsBody, boundary: Boundary, restitution: number): void {
@@ -72,6 +88,40 @@ export class CollisionSystem {
 
     static resolveBallBoundaryCollision(ball: Ball, boundary: Boundary, restitution: number): void {
         this.resolveBodyBoundaryCollision(ball, boundary, restitution);
+        ball.clampSpeed();
+    }
+
+    /**
+     * Advances `ball` across `dt` using bounded sub-steps (`<= MAX_BALL_SUBSTEP_DISTANCE`)
+     * with boundary resolution at each sub-step so fast balls cannot cross a
+     * wall segment in a single tick. Optional `shouldStop` callback halts
+     * remaining sub-steps immediately (e.g. when a goal is scored mid-step).
+     */
+    static advanceBallWithBoundaries(
+        ball: Ball,
+        boundary: Boundary,
+        dt: number,
+        restitution: number,
+        shouldStop?: () => boolean
+    ): void {
+        ball.clampSpeed();
+        const stepDistance = ball.velocity.length() * Math.max(0, dt);
+        const subSteps = Math.max(
+            1,
+            Math.min(
+                CollisionSystem.MAX_BALL_SUBSTEPS,
+                Math.ceil(stepDistance / CollisionSystem.MAX_BALL_SUBSTEP_DISTANCE)
+            )
+        );
+        const subDt = dt / subSteps;
+
+        for (let i = 0; i < subSteps; i++) {
+            ball.update(subDt);
+            this.resolveBallBoundaryCollision(ball, boundary, restitution);
+            if (shouldStop?.()) {
+                return;
+            }
+        }
     }
 
     private static checkLineSegmentCollision(body: PhysicsBody, segment: LineSegment): Collision | null {
@@ -118,5 +168,9 @@ export class CollisionSystem {
         const impulse = kickDirection.scale(impulseMagnitude);
 
         ball.velocity = ball.velocity.add(impulse.scale(1 / ball.mass));
+
+        if (ball instanceof Ball) {
+            ball.clampSpeed();
+        }
     }
 }

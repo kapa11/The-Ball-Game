@@ -831,10 +831,10 @@ export class LocalBallShadow {
             this.predictedAheadMs + this.fixedStepMs <= targetAheadMs + 1e-6 &&
             steps < this.maxStepsPerUpdate
         ) {
-            this.ball.update(this.fixedDt);
-            CollisionSystem.resolveBallBoundaryCollision(
+            CollisionSystem.advanceBallWithBoundaries(
                 this.ball,
                 this.field.boundary,
+                this.fixedDt,
                 Game.WALL_RESTITUTION
             );
             this.predictedAheadMs += this.fixedStepMs;

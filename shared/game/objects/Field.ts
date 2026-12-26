@@ -35,6 +35,35 @@ export class Field {
         this.boundary = this.createBoundary();
     }
 
+    /**
+     * Returns true when a point lies inside the playable pitch rectangle or
+     * either goal pocket (inclusive of boundary lines).
+     */
+    static isPointInsideArena(pos: Vector2): boolean {
+        if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
+            return false;
+        }
+        const left = Field.WORLD_MARGIN_X;
+        const right = left + Field.PITCH_WIDTH;
+        const top = Field.WORLD_MARGIN_Y;
+        const bottom = top + Field.PITCH_HEIGHT;
+        const goalTop = top + (Field.PITCH_HEIGHT - Field.GOAL_WIDTH) / 2;
+        const goalBottom = goalTop + Field.GOAL_WIDTH;
+        const leftGoalBack = left - Field.GOAL_DEPTH;
+        const rightGoalBack = right + Field.GOAL_DEPTH;
+
+        const inPitch =
+            pos.x >= left && pos.x <= right && pos.y >= top && pos.y <= bottom;
+        if (inPitch) {
+            return true;
+        }
+
+        const inGoalBandY = pos.y >= goalTop && pos.y <= goalBottom;
+        const inLeftGoal = pos.x >= leftGoalBack && pos.x <= left && inGoalBandY;
+        const inRightGoal = pos.x >= right && pos.x <= rightGoalBack && inGoalBandY;
+        return inLeftGoal || inRightGoal;
+    }
+
     private createBoundary(): Boundary {
         const boundary = new Boundary();
 

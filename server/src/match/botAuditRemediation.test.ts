@@ -835,6 +835,11 @@ describe("Audit Remediation — Coverage Gaps A, B, C, D", () => {
         for (let tick = 1; tick <= 420; tick++) {
             bm.updateMatchBots("m-live-corner", game, aiIds, inputs, tick, DT);
             game.step(DT, inputs);
+            assert.equal(
+                Field.isPointInsideArena(game.ball.physicsPosition),
+                true,
+                `Ball must stay inside arena while escaping corner (tick ${tick})`
+            );
             if (detectPitchCorner(game.ball.physicsPosition) === null) {
                 escapedCorner = true;
                 break;

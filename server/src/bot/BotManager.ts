@@ -1818,6 +1818,13 @@ export class BotManager {
             ballPos,
             shotEval
         );
+        const cornerForRebound = endlineUnpinReady
+            ? detectPitchCorner(ballPos, Ball.BALL_RADIUS + 14)
+            : null;
+        const letCornerReboundClear =
+            cornerForRebound !== null &&
+            bot.kickCooldownRemaining >
+                Math.max(0, this.config.kickCooldownTicks - 12);
         const onWrongSideOfBall =
             !endlineUnpinReady &&
             distToBall < 95 &&
@@ -1898,11 +1905,19 @@ export class BotManager {
                     .sub(clearPlan.approachTarget)
                     .length();
                 // Once behind the ball on clearance side (or aligned for an endline unpin),
-                // drive directly through ball to kick.
-                target =
-                    distToApproach < 24 || endlineUnpinReady
-                        ? ballPos
-                        : clearPlan.approachTarget;
+                // drive directly through ball to kick; immediately after a corner wall-unpin
+                // kick, briefly step clear so the bot does not body-block the wall rebound.
+                target = letCornerReboundClear
+                    ? clampToPlayablePitch(
+                          ballPos.add(
+                              getCornerInwardDirection(cornerForRebound!).scale(
+                                  65
+                              )
+                          )
+                      )
+                    : distToApproach < 24 || endlineUnpinReady
+                      ? ballPos
+                      : clearPlan.approachTarget;
                 arrivalRadius = 2;
 
                 if (
@@ -1942,7 +1957,18 @@ export class BotManager {
 
                 // Move behind the ball first; once reasonably behind in the Triangle
                 // of Attack, drive directly into the ball and shoot decisively.
-                target = alignedForDrive ? ballPos : attackTarget;
+                // After a corner wall-unpin kick, briefly step clear of the rebound path.
+                target = letCornerReboundClear
+                    ? clampToPlayablePitch(
+                          ballPos.add(
+                              getCornerInwardDirection(cornerForRebound!).scale(
+                                  65
+                              )
+                          )
+                      )
+                    : alignedForDrive
+                      ? ballPos
+                      : attackTarget;
                 arrivalRadius = 2;
 
                 if (

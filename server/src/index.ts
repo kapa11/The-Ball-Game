@@ -11,7 +11,12 @@ import type {
     SimpleActionAck,
 } from "../../shared/protocol.ts";
 import { createServer, type IncomingMessage } from "node:http";
-import { ALLOWED_ORIGIN, handleCors, sendJson } from "./api/http.ts";
+import {
+    ALLOWED_ORIGIN,
+    handleCors,
+    parseRequestUrl,
+    sendJson,
+} from "./api/http.ts";
 import { createMatchesRequestHandler } from "./api/matches.ts";
 import { handleProfileRequest } from "./api/profile.ts";
 import {
@@ -92,46 +97,62 @@ function isAuthorizedDebugMetricsRequest(req: IncomingMessage): boolean {
 }
 
 const httpServer = createServer((req, res) => {
-    const url = new URL(req.url ?? "/", "http://localhost");
-    const pathname = url.pathname.replace(/\/+$/, "") || "/";
-
-    if (pathname === "/api/auth" || pathname.startsWith("/api/auth/")) {
-        void handleAuthRequest(req, res);
-        return;
-    }
-
-    if (pathname === "/api/me") {
-        void handleProfileRequest(req, res);
-        return;
-    }
-
-    if (pathname === "/api/matches" || pathname.startsWith("/api/matches/")) {
-        void handleMatchesRequest(req, res);
-        return;
-    }
-
-    if (pathname === "/api/debug/metrics") {
-        if (!DEBUG_METRICS_ENABLED) {
-            sendJson(res, 404, { error: "Not found" });
+    try {
+        const url = parseRequestUrl(req.url);
+        if (!url) {
+            sendJson(res, 400, { error: "Bad request" });
             return;
         }
-        if (req.method !== "GET") {
-            sendJson(res, 405, { error: "Method not allowed" });
+        const pathname = url.pathname.replace(/\/+$/, "") || "/";
+
+        if (pathname === "/api/auth" || pathname.startsWith("/api/auth/")) {
+            void handleAuthRequest(req, res);
             return;
         }
-        if (!isAuthorizedDebugMetricsRequest(req)) {
-            sendJson(res, 403, { error: "Forbidden" });
+
+        if (pathname === "/api/me") {
+            void handleProfileRequest(req, res);
             return;
         }
-        sendJson(res, 200, serverPerfMonitor.getSnapshot());
-        return;
-    }
 
-    if (handleCors(req, res, "GET, POST, OPTIONS")) {
-        return;
-    }
+        if (pathname === "/api/matches" || pathname.startsWith("/api/matches/")) {
+            void handleMatchesRequest(req, res);
+            return;
+        }
 
-    sendJson(res, 404, { error: "Not found" });
+        if (pathname === "/api/debug/metrics") {
+            if (!DEBUG_METRICS_ENABLED) {
+                sendJson(res, 404, { error: "Not found" });
+                return;
+            }
+            if (req.method !== "GET") {
+                sendJson(res, 405, { error: "Method not allowed" });
+                return;
+            }
+            if (!isAuthorizedDebugMetricsRequest(req)) {
+                sendJson(res, 403, { error: "Forbidden" });
+                return;
+            }
+            sendJson(res, 200, serverPerfMonitor.getSnapshot());
+            return;
+        }
+
+        if (handleCors(req, res, "GET, POST, OPTIONS")) {
+            return;
+        }
+
+        sendJson(res, 404, { error: "Not found" });
+    } catch (error) {
+        console.error(
+            "Unhandled HTTP request error:",
+            error instanceof Error ? error.message : String(error)
+        );
+        if (!res.headersSent) {
+            sendJson(res, 500, { error: "Internal server error" });
+        } else if (!res.writableEnded) {
+            res.end();
+        }
+    }
 });
 
 const io = new Server<
