@@ -1,6 +1,6 @@
 # ⚽ The Ball Game
 
-> A fast-paced, top-down 2D physics soccer game built from scratch in TypeScript, powered by a custom WebGL 2 GLSL match arena (with reactive crowd, floodlights & PixiJS 8 fallback), a headless zero-dependency physics engine, self-hosted Better Auth (with email verification & password recovery) + Neon PostgreSQL (Drizzle ORM) durable match history, and a server-authoritative Node.js / Socket.IO multiplayer backend with private rooms, 30 Hz lazy snapshot broadcasting, 75 ms interpolation, client-side prediction, C-lite server reconciliation, and a proximity-blended local ball shadow.
+> A fast-paced, top-down 2D physics soccer game built from scratch in TypeScript, powered by a custom WebGL 2 GLSL match arena (with reactive crowd, floodlights & PixiJS 8 fallback), a headless zero-dependency physics engine, self-hosted Better Auth (with email verification & password recovery) + Neon PostgreSQL (Drizzle ORM) durable match history, server-authoritative Node.js / Socket.IO multiplayer with private rooms, 30 Hz lazy snapshot broadcasting, 75 ms interpolation, client-side prediction, C-lite server reconciliation, proximity-blended ball shadow, and server-side geometric Dynamic Triangle bot AI with live Q-key controller switching.
 
 **Live Production App:** [https://the-ball-game-client.vercel.app](https://the-ball-game-client.vercel.app)
 
@@ -39,6 +39,7 @@ Instead of slapping together a quick prototype inside a monolithic rendering loo
 | **UI & WebGL 2 Match Arena Redesign** | ✅ | **Visual Overhaul & Dual-Renderer Pipeline**: Rebuilt all screens around an animated 3D ball + hexagon-wall WebGL backdrop (`BallScene`) with Chakra Petch typography; added a custom WebGL 2 GLSL match arena (`MatchScene` + `Crowd` + `crowdMood` + `matchEnd`) with rolling 3D ball spin, motion trails, goal light waves, reactive crowd mood & win/draw celebrations, while preserving `PixiMatch` as an automatic fallback renderer. |
 | **M8 (M8.1a – M8.5) — Network Synchronisation, Prediction & C-lite Reconciliation** | ✅ | **Authoritative Timing, Snapshot Interpolation, Acknowledgements, Local Prediction & Two-Dimensional Reconciliation**: Monotonic server clock (`performance.now()`), per-match `tick` counter & fixed-timestep accumulator (`M8.1a`), buffered `SnapshotInterpolator` with min-filter `clockGap` & goal-pocket clamping (`M8.2`), post-tick `lastProcessedInputSeq` + `InputAckTracker` (`M8.3`), fixed 60 Hz `LocalPlayerPredictor` (`M8.4`), and C-lite two-dimensional `(lastProcessedInputSeq, lastProcessedInputTicks)` reconciliation with `stepIndexInSeq` pruning, wall-clamped decaying `visualOffset`, kickoff/stall seeding, and explicit truncation resync (`M8.5`). |
 | **M8.6 (M8.6.1 – M8.6.5 + Approach D) — Performance, 30 Hz Cadence & Proximity-Blended Ball Shadow** | ✅ | **End-to-End Perf Instrumentation, Server Hygiene, Ownership-Safe Rooms, 30 Hz/75 ms Tuning & Proximity-Blended `LocalBallShadow`**: Windowed p50/p95/p99 `ServerPerfMonitor` & `ClientPerfMonitor` (`perf:ping`/`perf:pong` RTT, input-to-ack delay, jitter, event-loop delay, memory, `__tbgDebugMetrics()`) (`M8.6.2`); async `crypto.scrypt` password hashing, lazy snapshot construction, tick-based broadcast scheduling & ownership-token `RoomSocketCoordinator` (`M8.6.3`); 30 Hz server snapshots (every 2 physics ticks) + 75 ms `SnapshotInterpolator` delay (`M8.6.4`); snapshot-relative `LocalBallShadow` with bounded contact de-penetration + **Approach D** C¹ smoothstep & slew-limited (`4.0/s`) proximity blending (`100–220` units) eliminating both local player-ball penetration and remote ghost touches (`M8.6.5`); and **186 passing tests across 26 suites**. |
+| **M9 — Multiplayer Bot Matches, Dynamic Triangle AI, Controller Switching & Core Stability** | ✅ | **Bot Slot Filling, Geometric Bot Intelligence, Corner Deadlock Recovery, Server-Authoritative Q-Key Switching & Stability Hardening**: Host-controlled `fillWithBots` lobby setting & runtime-only `bot:<team>:<n>` entities strictly isolated from auth and PostgreSQL (`Phase 1`); server-side Dynamic Triangle AI (`BotManager`: Triangle of Defense incenter, Triangle of Attack shooting cones, rising-edge danger allocation, 5-state FSM, human teammate priority, endline unpin kicks) (`Phase 2`); congestion-gated 4-corner deadlock detection & single-bot yield recovery (`Phase 2.1`); explicit controller ownership (`entityControllers`, `humanControlledEntity`, strict `humanControlEpoch`, `aiControlledEntityIds`, `Human → Entity` reservations), Q-key teammate switching (`match:switchPlayer`), `ClientControlSwitcher`, same-tick `LocalPlayerPredictor.switchEntity()`, `ClientPerfMonitor.resetInputAckTracking()`, `SocketClient` join hydration, and dual-renderer highlight parity (`Phase 3`); plus malformed HTTP URL `400` hardening (`parseRequestUrl`) and sub-stepped high-speed ball containment (`Ball.MAX_SPEED = 750`, `CollisionSystem.advanceBallWithBoundaries`, out-of-bounds recovery), verified by **252 passing tests across 42 suites**. |
 | **Next Milestones** | 🎯 *(Up Next)* | **Player-to-Player Overlap Refinement, Crowd Audio Integration (`StadiumEventBus`), Optional Half-Time / Side-Swap, and End-to-End Browser Tests**. |
 
 ---
@@ -60,19 +61,20 @@ The application cleanly separates responsibilities across **Authentication & Pro
   │      └── MatchHistoryPanel (GET /api/matches) ──► MatchDetailUI     │
   │      │                                                              │
   │      ▼                                                              │
-  │ 3. RoomLobbyUI (Roster, RED/BLUE teams, Ready, Host Match Rules)    │
+  │ 3. RoomLobbyUI (Roster, RED/BLUE teams, Ready, Host Rules & Bots)   │
   │      │ Host clicks Start Match (room:startMatch, settings locked)   │
   │      ▼                                                              │
   │ 4. GameClient                                                       │
-  │      ├── InputTransmitter (change-driven + 100 ms heartbeat + seq)  │
+  │      ├── InputTransmitter (change-driven + 100 ms heartbeat + epoch)│
+  │      ├── ClientControlSwitcher (KeyQ -> match:switchPlayer resync)  │
   │      ├── SnapshotInterpolator (75 ms buffer for remotes & far ball) │
   │      ├── LocalPlayerPredictor (60 Hz prediction + C-lite (seq,ticks)│
-  │      │     reconciliation + wall-clamped decaying visualOffset)     │
+  │      │     reconciliation + same-tick switchEntity + visualOffset)  │
   │      ├── LocalBallShadow (snapshot-relative shadow + bounded contact│
   │      │     de-penetration + Approach D proximity-blended timeline)  │
   │      ├── ClientPerfMonitor (perf:ping RTT, ack delay, jitter)       │
   │      └── MatchScene (WebGL 2 GLSL Arena) / PixiMatch (PixiJS 8      │
-  │            fallback) + Non-overlapping Scoreboard & Top-Right HUD   │
+  │            fallback) + Highlight Ring + Scoreboard & Top-Right HUD  │
   │      │ Match completes (celebration overlay) / abandoned            │
   │      ▼                                                              │
   │ 5. MatchResultsUI (GET /api/matches/:id authoritative summary)      │
@@ -102,6 +104,10 @@ The application cleanly separates responsibilities across **Authentication & Pro
   │ MatchManager (<matchId> channels)       │──────┘
   │   - Monotonic 60 Hz accumulator & tick  │
   │   - 30 Hz lazy tick-based broadcasts    │
+  │   - BotManager (Dynamic Triangle AI +   │
+  │     4-corner deadlock recovery)         │
+  │   - Controller ownership, reservations  │
+  │     & Q-key switching (controlEpoch)    │
   │   - Seq validation & 750ms stale timeout│
   │   - (lastProcessedInputSeq, Ticks) acks │
   │   - Goal limit & time expiry completion │
@@ -184,15 +190,45 @@ Building on M7 Part 1's reliable input transmission, **M8 (M8.1a – M8.6.5 + Ap
     - *Fresh Snapshot-Relative Ball Shadow:* Syncs from the freshest authoritative server ball snapshot, advances via snapshot-relative elapsed time (`nowMs - lastSnapshotRecvAtMs`, capped at `maxPredictionMs = 100 ms`) using fixed `1/60 s` shared `Ball.update()` + `CollisionSystem.resolveBallBoundaryCollision()` steps plus non-mutating sub-step remainder preview (consistent across 60 Hz, 60.5 Hz, 120 Hz, and variable refresh rates), and separates authoritative `visualOffset` from bounded visual-only local contact de-penetration (`contactOffset <= 25` units, zero speculative velocity impulse, zero high-RTT ratcheting).
     - *Approach D Proximity-Blended Timeline:* Dynamically computes `shadowBlendAlpha` from the distance between the predicted local player and the fresh shadow ball (`simPreview`, excluding `contactOffset`) using C¹ Hermite `smoothstep` over `[blendInnerRadius = 100, blendOuterRadius = 220]` with slew-rate limiting (`blendMaxRatePerSec = 4.0`, 250 ms full ramp). At `dist >= 220` (`alpha = 0.0`), renders `interpolatedSnapshot.ball` verbatim so remote touches match remote players on the 75 ms timeline; at `dist <= 100` (`alpha = 1.0`), renders pure `LocalBallShadow` so local dribbling stays penetration-free; in between (`0 < alpha < 1`), smoothly blends position and velocity with `alpha`-independent goalpost-corner clamping, close-range `GOAL_SCORED` continuity, and cross-pitch teleport guards.
 
+### 7. M9 — Multiplayer Bot Matches, Dynamic Triangle AI, Controller Switching & Core Stability
+
+**M9** adds AI-controlled teammates and opponents across **1v1, 2v2, and 3v3** private rooms, live **Q-key** controller switching between a human's current body and eligible AI teammates, and two core server/physics stability fixes—all while preserving the existing server-authoritative simulation and requiring **zero database schema changes**:
+
+- **Phase 1 — Room Bot Toggle, Runtime-Only Bot Identities & Persistence Isolation (`RoomManager.ts`, `RoomLobbyUI.ts`, `MatchManager.ts`, `MatchPersistenceService.ts`, `matchRepository.ts`, `shared/game/Game.ts`)**:
+  - **Host-Controlled Lobby Setting:** Added `fillWithBots: boolean` (default `false`) to `MatchSettings` and `room:updateSettings`. Only the room host can toggle it while in `LOBBY` state; changes broadcast immediately via `room:state`, display `"Bot (joins on start)"` placeholders for guests and hosts, and lock when the match starts.
+  - **Flexible Start Rules & Balanced Spawning:** When `fillWithBots` is enabled, a match can start with **1 or more ready connected humans** (including solo practice or co-op on one team). At match start, `MatchManager.fillRemainingSlotsWithBots()` populates every remaining open RED/BLUE slot up to `maxPlayers` (2, 4, or 6) with deterministic runtime-only entities (`bot:red:1`, `bot:blue:1`, etc.), and `Game.positionTeamForKickoff()` places 1v1, 2v2, and 3v3 squads in symmetric non-overlapping formations.
+  - **Zero Database Footprint & Connected-Human Abandonment:** Bots are never created as auth or player records, never enter `playerToMatchId`, and are excluded from PostgreSQL at three independent layers (`index.ts`, `MatchPersistenceService.ts`, and `DrizzleMatchPersistenceStore`). Match abandonment depends strictly on **connected human count** (leaving a room of only bots immediately abandons the match).
+
+- **Phase 2 — Geometric Dynamic Triangle Bot AI (`server/src/bot/BotManager.ts`)**:
+  - Runs strictly on the server inside `MatchManager.stepMatch()` immediately before `Game.step()`, generating standard 8-directional `PlayerInput` objects (`up`, `down`, `left`, `right`, `kick`) exclusively for entities currently in `aiControlledEntityIds` (zero browser/PixiJS dependencies, ~0.02 ms/tick for 6 bots).
+  - **Triangle of Defense (`(ownGoalTop, ownGoalBottom, Ball)`):** Defenders compute the triangle's exact geometric incenter (`computeTriangleIncenter`) biased toward own goal center (`defenseGoalBias = 0.30`) and clamped within `maxDefensiveRadius = 150`, naturally shading the near post while safely handling degenerate goal-line/goal-pocket ball positions.
+  - **Triangle of Attack & Shooting Cones (`(oppGoalTop, oppGoalBottom, Ball)`):** Attackers position behind the ball along the goal vector (`computeAttackTarget`), evaluate the exact inset goalpost cone (`evaluateShootingAngle`, `shootingAlignmentToleranceRad = 0.35 rad`), shoot decisively when aligned forward, and strictly avoid own-goal kicks (`wouldShootTowardOwnGoal`). For balls pressed flush against a team's own endline outside the goal mouth, `canExecuteEndlineUnpinKick()` permits narrowly scoped lateral/inward unpin kicks away from the own goal mouth without weakening own-goal guards.
+  - **Dynamic Role Allocation & 5-State FSM:** Allocates `PRESS_ATTACK`, `GOALKEEPER_SWEEPER`, `CLEAR_BALL`, `SUPPORT_SPACING`, and `RECOVER` dynamically across 1, 2, or 3 bots per team (no permanent goalkeeper lock) every `roleUpdateIntervalTicks = 10` ticks—plus immediate reallocation on the **rising edge** of entering `defensiveDangerRadius = 240` (`wasInDangerZone`), control-ownership changes, or corner recovery transitions—with `roleHysteresisDistance = 40`, human teammate attacking priority (`humanPriorityRadius = 240`), centerline flank hysteresis (`35` px band), and minimum teammate separation (`75` px).
+
+- **Phase 2.1 — Congestion-Gated Corner Deadlock Recovery (`server/src/bot/BotManager.ts`)**:
+  - **Four-Corner Detection & Congestion Gating:** Detects all four pitch corners (`TOP_LEFT`, `TOP_RIGHT`, `BOTTOM_LEFT`, `BOTTOM_RIGHT`) using `Field`, `Ball`, and `Player` constants (`cornerDangerMargin = 70`). Tracks trapped duration strictly on active `PLAYING` simulation ticks **only while corner congestion exists** (`>= 2` entities within `cornerCongestionRadius = 100`, including `>= 1` AI bot)—ensuring a stationary ball in an empty far corner never accumulates false deadlock ticks while players sprint toward it.
+  - **Single-Bot Yield & Retreat:** When the ball remains within `1.5 × Ball.BALL_RADIUS` (`15` units) of its anchor for `180` continuous congested ticks (`3.0 s` at 60 Hz), `selectCornerYieldBot()` scores congested AI bots by unfavourability (distance, corner-pin alignment, wrong-side penalty, endline-pin bias, own-goal hazard) and assigns **exactly one** bot to the `RECOVER` role (`kick = false`, excluded from normal role reallocation, retreating toward an open-pitch inward waypoint `175` units away), while the remaining bot(s) stay free to challenge and clear (briefly stepping clear of the rebound path immediately after a corner wall-unpin kick).
+  - **Clean Completion & Cooldown:** Recovery ends immediately when the ball leaves the corner danger region, moves `>= 40` units from the trapped anchor, a human switches control into the yielding bot, or the `120`-tick (`2.0 s`) timeout expires—resetting deadlock tracking, forcing immediate role reallocation, and starting a `150`-tick (`2.5 s`) re-trigger cooldown. Never triggers during `GOAL_SCORED`, `RESETTING`, `FINISHED`, or kickoff reaction delay.
+
+- **Phase 3 — Server-Authoritative Controller Switching (`MatchManager.ts`, `matchSocketHandlers.ts`, `ClientControlSwitcher.ts`, `GameClient.ts`, `SocketClient.ts`, `LocalPlayerPredictor.ts`, `ClientPerfMonitor.ts`, `LocalBallShadow.ts`, `PlayerRenderer.ts`, `main.ts`)**:
+  - **Explicit Ownership Architecture:** Every active simulation entity in `MatchManager` has an authoritative controller in `entityControllers` (`HUMAN` or `BOT`), kept strictly synchronized with `humanControlledEntity` (bijection per connected human), `aiControlledEntityIds` (strictly matching `type === "BOT"`), and a monotonic `humanControlEpoch`. Entities are never recreated, deleted, or teleported on switch—only controller ownership and per-entity input tracking change.
+  - **Concurrency, Reservations & Strict Epochs:** Pressing **Q** (`KeyQ` edge-triggered) invokes `match:switchPlayer` (active-socket-gated in `matchSocketHandlers.ts`; any client-supplied entity IDs are ignored). The server acquires reservations in strict `Human → Entity` order (`humanSwitchReservations` → `entitySwitchReservations`, always released in `try / finally`), selects the closest eligible AI-controlled teammate to the ball, revalidates match phase/team/ownership, atomically swaps control, increments `humanControlEpoch`, and resets per-entity input/ack state (`150 ms` anti-spam cooldown). Once `currentEpoch > 0`, `updatePlayerInput()` rejects omitted or stale `controlEpoch` values.
+  - **Disconnect, Reconnect & Cross-Switch Cleanup:** Disconnecting while controlling a bot immediately returns that bot to AI control and releases all reservations; a departed human's original entity is preserved while actively controlled by another connected human teammate and automatically removed once that teammate switches away or disconnects. Reconnecting validates entity availability atomically before marking a player connected and hydrates authoritative `controlledEntityId` and `controlEpoch` via `matchJoined` (cached by `SocketClient.getLastMatchJoined()` even when `GameClient` mounts asynchronously).
+  - **Client Resync & Visual Feedback:** `ClientControlSwitcher` (shared by `GameClient.requestPlayerSwitch()` and automated tests) coordinates `InputTransmitter.resetState()`, `InputAckTracker.reset()`, `ClientPerfMonitor.resetInputAckTracking()` (clearing the ack sequence watermark while preserving RTT/jitter history), `LocalPlayerPredictor.switchEntity()` (immediately reseeding the new entity even on the exact same reconciled snapshot tick), and `LocalBallShadow.notifyLocalPlayerSwitched()`. Both WebGL `MatchScene` (`uMen.w === 1`) and PixiJS `PlayerRenderer` (white highlight ring) highlight the actively controlled entity, and the top-right HUD displays the `[Q] Switch` indicator strictly when the local player's team actually has an AI teammate slot.
+
+- **Core Stability Hardening (`server/src/api/http.ts`, `index.ts`, `matches.ts`, `profile.ts`, `shared/game/objects/Ball.ts`, `Field.ts`, `CollisionSystem.ts`, `Game.ts`, `LocalBallShadow.ts`)**:
+  - **Malformed HTTP URL Protection:** Added `parseRequestUrl()` across all HTTP entrypoints (`index.ts`, `matches.ts`, `profile.ts`) plus a top-level `try/catch` around Node's `createServer` callback so requests like `//` or invalid percent-encodings return clean **HTTP 400** responses instead of throwing uncaught `TypeError [ERR_INVALID_URL]` and shutting down the server.
+  - **High-Speed Ball Wall-Tunneling Prevention & Out-of-Bounds Recovery:** Capped ball velocity at `Ball.MAX_SPEED = 750` (enforced on `Ball.update()`, `CollisionSystem.applyKick()`, and body collisions), added `CollisionSystem.advanceBallWithBoundaries()` (`MAX_BALL_SUBSTEP_DISTANCE = 7.5` units = `450 u/s` at 60 Hz, preserving single-step 400 u/s kicks while sub-stepping stacked shots below `Ball.BALL_RADIUS` in both `Game.step()` and `LocalBallShadow`), added player-wall pinch containment (`containBallInsidePitchOrGoal()`), and added an arena fail-safe (`Field.isPointInsideArena()` → `resetBallToCenter()`) so the ball can never leave the pitch permanently.
+
 ---
 
 ## 🔬 Physics & Mechanics Under the Hood
 
-### 1. Ball Friction & Decay
-The ball maintains velocity across frames with exponential velocity decay and an $\epsilon$-threshold to zero micro-drift:
+### 1. Ball Friction, Speed Cap & Decay
+The ball clamps velocity to `Ball.MAX_SPEED = 750` and decelerates linearly across frames (`Ball.DECELERATION = 60`):
 
 $$
-\vec{v}_{\text{next}} = \vec{v} \cdot (1 - \mu \cdot dt)
+\|\vec{v}_{\text{next}}\| = \max\!\big(0,\ \min(\|\vec{v}\|,\ v_{\max}) - a_{\text{drag}} \cdot dt\big)
 $$
 
 ### 2. Circle-Circle Collision & Positional De-penetration
@@ -210,8 +246,8 @@ $$
 \Delta \vec{v}_{\text{ball}} = \frac{\text{Impulse}}{m_{\text{ball}}}
 $$
 
-### 4. Accessible Goal Pockets & Wall Bouncing
-Field boundaries are decomposed into 12 `LineSegment` primitives enclosing the pitch and open left/right goal pockets. Both the ball (`WALL_RESTITUTION = 0.6`) and players (`PLAYER_WALL_RESTITUTION = 0.25`) resolve against the shared boundary via `CollisionSystem.resolveBodyBoundaryCollision()`, allowing players to enter and move freely inside either goal while bouncing cleanly off pitch walls, goal side walls, and goal back walls.
+### 4. Accessible Goal Pockets, Sub-Stepped Wall Bouncing & Arena Containment
+Field boundaries are decomposed into 12 `LineSegment` primitives enclosing the pitch and open left/right goal pockets. Both the ball (`WALL_RESTITUTION = 0.6`) and players (`PLAYER_WALL_RESTITUTION = 0.25`) resolve against the shared boundary via `CollisionSystem.resolveBodyBoundaryCollision()`, allowing players to enter and move freely inside either goal while bouncing cleanly off pitch walls, goal side walls, and goal back walls. High-speed shots (`> 450 u/s`, i.e., `> 0.75 × Ball.BALL_RADIUS` per tick) advance via `CollisionSystem.advanceBallWithBoundaries()` so the ball center can never tunnel through thin wall segments, backed by player-wall pinch containment and a `Field.isPointInsideArena()` center-spot fail-safe.
 
 ---
 
@@ -274,12 +310,13 @@ The-Ball-Game/
 │       │   ├── matchEnd.ts              # Post-match win/draw pitch celebration overlay
 │       │   └── matchSummary.ts          # Shared match result summary formatting helpers
 │       ├── network/
-│       │   ├── SocketClient.ts          # Persistent authenticated Socket.IO client, backpressure guard & perf:ping RTT
-│       │   ├── ClientPerfMonitor.ts     # Client RTT, input-to-ack delay & snapshot jitter monitor (M8.6.2)
+│       │   ├── SocketClient.ts          # Persistent authenticated Socket.IO client, backpressure guard, switchPlayer(), cached matchJoined & perf:ping RTT
+│       │   ├── ClientControlSwitcher.ts # Shared Q-key switch orchestration across transmitter, ack, perf, predictor & ball shadow (M9)
+│       │   ├── ClientPerfMonitor.ts     # Client RTT, input-to-ack delay (with switch reset) & snapshot jitter monitor (M8.6.2 / M9)
 │       │   ├── InputAckTracker.ts       # Monotonic local-player lastProcessedInputSeq tracker (M8.3)
 │       │   ├── SnapshotInterpolator.ts  # 75 ms buffered snapshot interpolator with min-filter clockGap (M8.2 / M8.6.4)
-│       │   ├── LocalPlayerPredictor.ts  # Fixed 60 Hz prediction, C-lite (seq, ticks) reconciliation & visual smoothing (M8.4/M8.5)
-│       │   └── LocalBallShadow.ts       # Snapshot-relative visual ball shadow & Approach D proximity-blended timeline (M8.6.5)
+│       │   ├── LocalPlayerPredictor.ts  # Fixed 60 Hz prediction, C-lite (seq, ticks) reconciliation, same-tick switchEntity & visual smoothing (M8.4/M8.5/M9)
+│       │   └── LocalBallShadow.ts       # Snapshot-relative visual ball shadow, sub-stepped wall bounce & Approach D proximity-blended timeline (M8.6.5/M9)
 │       ├── rooms/
 │       │   ├── RoomActionsPanel.ts      # Create Room & Join Room (Name + Password) forms
 │       │   ├── roomErrors.ts            # User-facing room/connection error formatting
@@ -328,7 +365,7 @@ The-Ball-Game/
 │       │   ├── dnsResilience.ts         # Portable DNS cache/fallback, resilient socket, sslmode=verify-full & DB retries
 │       │   └── dnsResilience.test.ts    # DNS/DB resilience & 503 unit tests (6 tests)
 │       ├── api/
-│       │   ├── http.ts                  # Shared CORS (credentials + set-auth-token), Bearer extraction & safe logging
+│       │   ├── http.ts                  # Shared CORS (credentials + set-auth-token), safe parseRequestUrl(), Bearer extraction & safe logging
 │       │   ├── profile.ts               # GET/POST /api/me player profile endpoints
 │       │   ├── profileErrors.ts         # PG 23505, JSON, and payload-size error helpers
 │       │   ├── profileErrorHandling.test.ts
@@ -340,17 +377,26 @@ The-Ball-Game/
 │       │   ├── emailService.ts          # Nodemailer SMTP sender for verification & password-reset emails
 │       │   ├── betterAuth.test.ts       # Better Auth config & session validation unit tests (9 tests)
 │       │   └── emailService.test.ts     # SMTP config & callback-URL normalization unit tests (4 tests)
+│       ├── bot/
+│       │   ├── BotManager.ts            # Dynamic Triangle bot AI, role allocation, 5-state FSM, endline unpin & 4-corner deadlock recovery (M9)
+│       │   ├── botManager.test.ts       # Triangle geometry, role hysteresis, FSM & 1v1/2v2/3v3 integration tests (21 tests)
+│       │   └── cornerDeadlock.test.ts   # Four-corner deadlock detection, single-bot yield, escape/timeout & cooldown tests (9 tests)
 │       ├── db/
 │       │   ├── client.ts                # Bounded pg Pool with resilient socket & verify-full TLS
 │       │   ├── health.ts                # DB connectivity check
-│       │   ├── matchRepository.ts       # Idempotent transactional match/participant writes
+│       │   ├── matchRepository.ts       # Idempotent transactional match/participant writes with defensive bot exclusion
 │       │   ├── matchReadRepository.ts   # Match history & detail read queries with transient retries
 │       │   └── schema.ts                # Better Auth (user, session, account, verification) & app (players, matches, match_players) schema
 │       ├── match/
-│       │   ├── MatchManager.ts          # Authoritative match lifecycle, monotonic 60 Hz accumulator, 30 Hz lazy snapshots & (seq, ticks) acks
-│       │   ├── MatchPersistenceService.ts # Per-match serialized async persistence + background retry scheduler
+│       │   ├── MatchManager.ts          # Authoritative match lifecycle, 60 Hz accumulator, 30 Hz lazy snapshots, bot slots, controller ownership & Q-switching
+│       │   ├── matchSocketHandlers.ts   # Active-socket-gated match:switchPlayer & strict controlEpoch message handlers (M9)
+│       │   ├── MatchPersistenceService.ts # Per-match serialized async persistence (human-only filtering) + background retry scheduler
 │       │   ├── MatchManager.test.ts     # MatchManager unit tests (12 tests)
 │       │   ├── MatchPersistenceService.test.ts # Persistence & retry unit tests (7 tests)
+│       │   ├── botPhase1.test.ts        # Lobby fillWithBots, bot spawning, kickoff spacing, abandonment & DB isolation tests (12 tests)
+│       │   ├── controllerSwitching.test.ts # 12 ownership invariants, async reservations, disconnect/reconnect & client resync tests (6 tests)
+│       │   ├── botAuditRemediation.test.ts # Same-tick switch resync, empty-corner gate, perf reset, cross-switch cleanup, live physics, Socket.IO & Drizzle tests (11 tests)
+│       │   ├── coreStabilityFixes.test.ts # Malformed URL 400 safety, ball speed cap, sub-step wall containment & 10-match stress tests (7 tests)
 │       │   ├── inputReliability.test.ts # Client InputTransmitter & server stale-input/seq unit tests (9 tests)
 │       │   ├── serverTiming.test.ts     # M8.1a monotonic clock, tick counter & accumulator tests (7 tests)
 │       │   ├── snapshotInterpolation.test.ts # M8.2 & M8.6.4 SnapshotInterpolator & 30 Hz/75 ms tuning tests (20 tests)
@@ -392,6 +438,7 @@ The-Ball-Game/
 |---|---|
 | **Move** | `W`, `A`, `S`, `D` |
 | **Kick** | `Spacebar` (when near the ball) |
+| **Switch to AI Teammate** | `Q` (during bot matches when your team has an eligible AI teammate) |
 
 ---
 
@@ -471,8 +518,8 @@ Open `http://localhost:5173`, sign up or sign in, complete your player profile, 
 ./server/node_modules/.bin/tsc --noEmit -p server/tsconfig.json
 npm --prefix server run build
 
-# Complete test suite — server, auth, email, rooms, networking, perf metrics, 30 Hz interpolation, prediction, reconciliation & proximity-blended ball shadow (186 tests across 26 suites)
-node --test --experimental-strip-types server/src/api/matches.test.ts server/src/api/profileErrorHandling.test.ts server/src/auth/betterAuth.test.ts server/src/auth/emailService.test.ts server/src/match/MatchManager.test.ts server/src/match/MatchPersistenceService.test.ts server/src/match/clientPrediction.test.ts server/src/match/inputAcknowledgements.test.ts server/src/match/inputReliability.test.ts server/src/match/localBallShadow.test.ts server/src/match/matchRulesAndTimer.test.ts server/src/match/playerPhysics.test.ts server/src/match/serverHygiene.test.ts server/src/match/serverReconciliation.test.ts server/src/match/serverTiming.test.ts server/src/match/snapshotInterpolation.test.ts server/src/metrics/perfMetrics.test.ts server/src/net/dnsResilience.test.ts server/src/room/RoomManager.test.ts server/src/room/RoomSocketCoordinator.test.ts
+# Complete test suite — server, auth, email, rooms, networking, perf metrics, 30 Hz interpolation, prediction, reconciliation, proximity-blended ball shadow, bot AI, corner deadlock recovery, controller switching & core stability (252 tests across 42 suites)
+node --test --experimental-strip-types server/src/api/matches.test.ts server/src/api/profileErrorHandling.test.ts server/src/auth/betterAuth.test.ts server/src/auth/emailService.test.ts server/src/bot/botManager.test.ts server/src/bot/cornerDeadlock.test.ts server/src/match/MatchManager.test.ts server/src/match/MatchPersistenceService.test.ts server/src/match/botAuditRemediation.test.ts server/src/match/botPhase1.test.ts server/src/match/clientPrediction.test.ts server/src/match/controllerSwitching.test.ts server/src/match/coreStabilityFixes.test.ts server/src/match/inputAcknowledgements.test.ts server/src/match/inputReliability.test.ts server/src/match/localBallShadow.test.ts server/src/match/matchRulesAndTimer.test.ts server/src/match/playerPhysics.test.ts server/src/match/serverHygiene.test.ts server/src/match/serverReconciliation.test.ts server/src/match/serverTiming.test.ts server/src/match/snapshotInterpolation.test.ts server/src/metrics/perfMetrics.test.ts server/src/net/dnsResilience.test.ts server/src/room/RoomManager.test.ts server/src/room/RoomSocketCoordinator.test.ts
 
 # Client TypeScript check & production build (tsc + Vite)
 npm --prefix client run build
@@ -836,6 +883,9 @@ Post-reset verification confirmed zero rows across the application tables before
 - **Tick-Based 30 Hz Lazy Snapshots & Async `scrypt` on Constrained VMs (1 OCPU / 1 GB RAM)**: Wall-clock broadcast thresholds at 60 Hz (`>= 50 ms`) slip to 4 ticks (`66.7 ms` / 15 Hz) due to floating-point sub-millisecond jitter, while constructing snapshots on non-broadcast ticks and running synchronous `scryptSync` during room creation/joins wastes CPU and stalls the event loop. Switching to async `crypto.scrypt`, lazy snapshot construction, and strict tick-aligned 30 Hz broadcasting (every 2 physics ticks) keeps server tick timing steady while allowing `SnapshotInterpolator` to tighten from `100 ms` to `75 ms`.
 - **Ownership-Token Concurrency Control Across Async Socket Operations**: Making room password hashing asynchronous introduces real concurrency windows where a player can disconnect or take over via a newer socket before `scrypt` or `socket.join()` settles. Coordinating room operations through monotonic socket ownership tokens (`RoomSocketCoordinator` + ownership-aware `RoomManager`) prevents stale sockets from ever removing newer memberships or cancelling active reconnect grace timers.
 - **Proximity-Blended Ball Timeline (`LocalBallShadow` Approach D)**: Rendering the ball strictly on the 75 ms interpolated timeline causes the predicted local player to visually penetrate the ball during dribbling, whereas rendering the ball unconditionally from fresh authoritative snapshots causes remote players (still on the 75 ms timeline) to produce visible "ghost touches" from afar. Blending smoothly between `interpolatedSnapshot.ball` (`alpha = 0` at `dist >= 220`) and a snapshot-relative `LocalBallShadow` (`alpha = 1` at `dist <= 100`) via C¹ `smoothstep` and `4.0/s` slew-rate limiting (keeping effective rendered velocity strictly positive at `[0.70v, 1.30v]`) resolves both artifacts simultaneously without altering server authority or extrapolating remote players.
+- **Separating Entity Identity from Controller Ownership for Live Bot Switching**: Treating every player on the pitch as a persistent simulation entity whose controller (`HUMAN` vs `BOT`) can swap atomically—without recreating or teleporting bodies—keeps physics, snapshots, interpolation, and persistence completely untouched. Enforcing monotonic `controlEpoch` values (mandatory once `epoch > 0`), `Human → Entity` reservations, same-tick `LocalPlayerPredictor.switchEntity()` reseeding (avoiding `snapshot.tick <= lastReconciledTick` no-ops on the switch frame), and `ClientPerfMonitor.resetInputAckTracking()` guarantees clean transitions with zero stale input bleed.
+- **Congestion-Gated Corner Deadlock Recovery & Thin-Wall Tunneling Prevention**: Advancing a corner deadlock timer without first confirming active player congestion causes false-positive yields whenever players sprint across the pitch toward a loose corner ball. Simultaneously, testing live physics under corner battles exposed that uncapped stacked kicks (`> 600 u/s` at 60 Hz) could push the ball's center across thin `LineSegment` boundaries in a single tick so boundary de-penetration ejected the ball outward. Capping `Ball.MAX_SPEED = 750`, sub-stepping high-speed ball movement (`<= 0.75 × Ball.BALL_RADIUS` per sub-step), guarding player-wall pinches, and adding an arena out-of-bounds fail-safe keeps the ball inside play without altering normal single-kick feel.
+- **Hardening Raw HTTP Target Parsing**: Calling `new URL(req.url, "http://localhost")` directly inside Node's `http.createServer` callback crashes the entire server process on malformed request targets like `//`. Centralizing safe URL parsing (`parseRequestUrl()`) with `400 Bad request` responses and a top-level request `try/catch` ensures malformed HTTP probes can never disrupt live WebSocket matches.
 
 ---
 
@@ -863,6 +913,12 @@ Post-reset verification confirmed zero rows across the application tables before
   - **M8.6.3:** Async `crypto.scrypt` room password hashing, lazy snapshot construction, tick-aligned broadcast cadence, and ownership-token `RoomSocketCoordinator` concurrency hardening.
   - **M8.6.4:** 30 Hz server snapshot broadcasting (every 2 ticks at 60 Hz physics) with monotonic catch-up timestamps and 75 ms `SnapshotInterpolator` tuning (`60 ms` extrapolation cap).
   - **M8.6.5 + Approach D:** Snapshot-relative `LocalBallShadow` with bounded local contact de-penetration (`<= 25` units) and C¹ smoothstep + slew-limited (`4.0/s`) proximity blending (`100–220` units) eliminating both local ball penetration and remote ghost touches, verified by **186 passing tests across 26 suites**.
+- [x] **M9 — Multiplayer Bot Matches, Dynamic Triangle AI, Controller Switching & Core Stability**:
+  - **Phase 1 (Lobby Toggle & Bot Spawning):** Host-only `fillWithBots` lobby setting, relaxed 1+ human start conditions, symmetric 1v1/2v2/3v3 kickoff formations, runtime-only `bot:red:N`/`bot:blue:N` entities, connected-human abandonment rules, and 3-layer PostgreSQL bot exclusion.
+  - **Phase 2 (Dynamic Triangle Bot AI):** Server-side `BotManager` with Triangle of Defense incenter positioning, Triangle of Attack shooting cones, own-goal prevention, narrowly scoped endline-pinned unpin kicks, rising-edge `urgentDanger` dynamic role allocation, 5-state FSM, and human teammate priority.
+  - **Phase 2.1 (Corner Deadlock Recovery):** Four-corner danger detection, congestion-gated 3-second tick deadlock tracking (`<= 1.5 × Ball.BALL_RADIUS`), least-favourable single-bot yield & open-pitch retreat, rebound clearance step, and 2.5 s re-trigger cooldown.
+  - **Phase 3 (Server-Authoritative Controller Switching):** Explicit `entityControllers`/`humanControlledEntity`/`humanControlEpoch`/`aiControlledEntityIds` ownership, `Human → Entity` reservations, Q-key switching (`match:switchPlayer`), strict post-switch `controlEpoch` enforcement, cross-switch departed-entity cleanup, `ClientControlSwitcher`, same-tick `LocalPlayerPredictor.switchEntity()`, `ClientPerfMonitor.resetInputAckTracking()`, `SocketClient` reconnect join hydration, dual-renderer highlight rings, and team-bot-aware HUD.
+  - **Core Stability Fixes:** Safe `parseRequestUrl()` HTTP `400` handling against malformed targets (`//`), `Ball.MAX_SPEED = 750`, sub-stepped wall collision (`CollisionSystem.advanceBallWithBoundaries`), player-wall pinch containment, and out-of-bounds fail-safe recovery, verified by **252 passing tests across 42 suites**.
 
 ### Up Next — Overlap Polish, Audio & End-to-End Verification
 - [ ] **Player-to-Player Visual Overlap Refinement**: Evaluate and refine close-quarters player-to-player visual overlap between the predicted local player and 75 ms-interpolated remote players without compromising server authority.
