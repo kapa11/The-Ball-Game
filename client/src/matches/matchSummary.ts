@@ -8,6 +8,7 @@ export const OUTCOME_TITLES: Record<Outcome, string> = {
     LOSS: "You lost",
     DRAW: "It’s a draw",
     ABANDONED: "Match abandoned",
+    PLAYING: "Still being played",
 };
 
 /** A panel on the ball for every goal, brighter for the winning team. */

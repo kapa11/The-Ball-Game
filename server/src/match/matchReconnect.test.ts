@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { RoomManager } from "../room/RoomManager.ts";
 import { MatchManager, type AuthenticatedPlayerIdentity } from "./MatchManager.ts";
+import { MatchPersistenceService } from "./MatchPersistenceService.ts";
 
 const DT = 1 / 60;
 
@@ -140,5 +141,40 @@ describe("Leaving and coming back to a match", () => {
         const t = await startRoomMatch(2, false);
         t.drop(t.humans[0]);
         assert.equal(t.matches.getEntityCount(t.matchId), 2);
+    });
+});
+
+describe("Stopping the server", () => {
+    it("closes running matches and waits until they are saved", async () => {
+        const saved: string[] = [];
+        const persistence = new MatchPersistenceService({
+            store: {
+                writeMatchStart: async () => {},
+                writeParticipantLeft: async () => {},
+                writeParticipantRejoined: async () => {},
+                writeMatchFinalized: async (archive) => {
+                    await new Promise((resolve) => setTimeout(resolve, 20));
+                    saved.push(archive.status);
+                    return { applied: true, alreadyFinalized: false };
+                },
+            },
+        });
+        const matches = new MatchManager({
+            autoTick: false,
+            hooks: {
+                onMatchAbandoned: (_summary, _reason, archive) =>
+                    void persistence.finalizeMatch(archive),
+            },
+        });
+        for (const n of [1, 2]) {
+            const { matchId } = matches.createMatch({ fillWithBots: true });
+            matches.addPlayer(matchId, makeHuman(n), "RED");
+            matches.fillRemainingSlotsWithBots(matchId, 2);
+            matches.startMatch(matchId);
+        }
+
+        matches.abandonAllMatches("Server restarted");
+        assert.equal(await persistence.waitForWrites(1_000), true);
+        assert.deepEqual(saved, ["ABANDONED", "ABANDONED"]);
     });
 });

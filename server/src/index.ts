@@ -14,6 +14,7 @@ import { createServer, type IncomingMessage } from "node:http";
 import {
     ALLOWED_ORIGIN,
     handleCors,
+    logSafeApiError,
     isAllowedSocketOrigin,
     parseRequestUrl,
     sendJson,
@@ -307,6 +308,9 @@ const BROADCAST_RATE_HZ = 30;
 const BROADCAST_INTERVAL_MS = 1000 / BROADCAST_RATE_HZ;
 const BROADCAST_EVERY_N_TICKS = TICK_RATE / BROADCAST_RATE_HZ;
 
+const STALE_MATCH_CHECK_INTERVAL_MS = 60 * 60 * 1000;
+const SHUTDOWN_SAVE_TIMEOUT_MS = 5_000;
+
 const roomManager = new RoomManager({
     hooks: {
         onRoomUpdated: (room) => {
@@ -325,13 +329,28 @@ const roomManager = new RoomManager({
 
 const roomSocketCoordinator = new RoomSocketCoordinator(roomManager);
 
+const matchStore = new DrizzleMatchPersistenceStore();
 const matchPersistence = new MatchPersistenceService({
-    store: new DrizzleMatchPersistenceStore(),
+    store: matchStore,
     onArchivePersisted: (matchId) => {
         matchManager.releaseFinishedMatch(matchId);
     },
 });
 matchPersistence.startBackgroundRetry();
+
+async function closeStaleMatches(): Promise<void> {
+    try {
+        const count = await withTransientDbRetry(() => matchStore.abandonStaleMatches());
+        if (count > 0) {
+            console.log(`Closed ${count} match(es) left unfinished by an earlier stop`);
+        }
+    } catch (error) {
+        logSafeApiError("Unfinished matches could not be closed:", error);
+    }
+}
+void closeStaleMatches();
+// Again later, for matches that were too recent to close at startup.
+setInterval(() => void closeStaleMatches(), STALE_MATCH_CHECK_INTERVAL_MS).unref();
 
 const matchManager = new MatchManager({
     tickRate: TICK_RATE,
@@ -770,13 +789,17 @@ io.on("connection", async (socket) => {
 
 let shuttingDown = false;
 
-function handleShutdown(signal: string): void {
+async function handleShutdown(signal: string): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
 
     console.log(`Received ${signal}; shutting down server cleanly...`);
     serverPerfMonitor.stop();
     matchPersistence.stopBackgroundRetry();
+    matchManager.abandonAllMatches("Server restarted");
+    if (!(await matchPersistence.waitForWrites(SHUTDOWN_SAVE_TIMEOUT_MS))) {
+        console.error("Stopped before every match was saved");
+    }
     matchManager.shutdown();
     roomManager.shutdown();
 
@@ -789,5 +812,5 @@ function handleShutdown(signal: string): void {
     });
 }
 
-process.on("SIGINT", () => handleShutdown("SIGINT"));
-process.on("SIGTERM", () => handleShutdown("SIGTERM"));
+process.on("SIGINT", () => void handleShutdown("SIGINT"));
+process.on("SIGTERM", () => void handleShutdown("SIGTERM"));

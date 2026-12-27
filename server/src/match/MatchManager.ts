@@ -2008,6 +2008,13 @@ export class MatchManager {
         };
     }
 
+    /** Ends every match, so that each one is saved before the server stops. */
+    public abandonAllMatches(reason: string): void {
+        for (const matchId of Array.from(this.activeMatches.keys())) {
+            this.abandonMatch(matchId, reason);
+        }
+    }
+
     public shutdown(): void {
         for (const match of this.activeMatches.values()) {
             this.stopLoop(match);

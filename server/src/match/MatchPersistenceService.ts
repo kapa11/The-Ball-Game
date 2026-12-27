@@ -444,6 +444,17 @@ export class MatchPersistenceService {
         return this.matchQueues.size;
     }
 
+    /** Waits for the writes in progress, up to `timeoutMs`. Returns false if some are left. */
+    public async waitForWrites(timeoutMs: number): Promise<boolean> {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeout = new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, timeoutMs);
+        });
+        await Promise.race([Promise.allSettled(this.matchQueues.values()), timeout]);
+        clearTimeout(timer);
+        return this.matchQueues.size === 0;
+    }
+
     private enqueue(
         matchId: string,
         operationName: string,

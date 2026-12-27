@@ -1,4 +1,5 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, lt, sql } from "drizzle-orm";
+import { MAX_MATCH_DURATION_SECONDS } from "../../../shared/protocol.ts";
 import type { Team } from "../../../shared/game/game/PlayerData.ts";
 import {
     isBotPlayerId,
@@ -46,6 +47,9 @@ export interface MatchPersistenceStore {
         archive: MatchArchiveRecord
     ): Promise<FinalizeMatchWriteResult>;
 }
+
+// No match can still be running this long after it started.
+const LONGEST_POSSIBLE_MATCH_MS = (MAX_MATCH_DURATION_SECONDS + 10 * 60) * 1000;
 
 export class DrizzleMatchPersistenceStore implements MatchPersistenceStore {
     private dbClient: typeof DefaultDb | null;
@@ -141,6 +145,32 @@ export class DrizzleMatchPersistenceStore implements MatchPersistenceStore {
                 target: [matchPlayers.matchId, matchPlayers.playerId],
                 set: { leftAt: null },
             });
+    }
+
+    /**
+     * Closes matches that a crash or a forced stop left as PLAYING. Only touches
+     * matches too old to be running, as another server may share the database. Nobody
+     * recorded when they ended, so they get their start time.
+     */
+    public async abandonStaleMatches(now: Date = new Date()): Promise<number> {
+        const dbClient = await this.getDb();
+        const closed = await dbClient
+            .update(matches)
+            .set({
+                status: "ABANDONED",
+                endedAt: sql`coalesce(${matches.startedAt}, ${matches.createdAt})`,
+            })
+            .where(
+                and(
+                    inArray(matches.status, ["WAITING", "PLAYING"]),
+                    lt(
+                        sql`coalesce(${matches.startedAt}, ${matches.createdAt})`,
+                        new Date(now.getTime() - LONGEST_POSSIBLE_MATCH_MS)
+                    )
+                )
+            )
+            .returning({ id: matches.id });
+        return closed.length;
     }
 
     public async writeMatchFinalized(

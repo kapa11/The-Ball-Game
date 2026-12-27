@@ -117,7 +117,9 @@ export class MatchResultsUI {
             status === "ABANDONED"
                 ? this.fallback.reason === "Match initialization failed"
                     ? "The match couldn’t start."
-                    : "Everyone left before the end."
+                    : this.fallback.reason === "Server restarted"
+                      ? "The game’s server restarted."
+                      : "Everyone left before the end."
                 : saved
                   ? ""
                   : "The result is still being saved. It will show in your match history soon.";
