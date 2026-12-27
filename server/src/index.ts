@@ -27,6 +27,7 @@ import {
     handleAuthRequest,
     validateSession,
 } from "./auth/betterAuth.ts";
+import { checkEmailDelivery } from "./auth/emailService.ts";
 import { db, pool } from "./db/client.ts";
 import { DrizzleMatchReadStore } from "./db/matchReadRepository.ts";
 import { players as playersTable } from "./db/schema.ts";
@@ -302,6 +303,7 @@ assertAuthConfiguration();
 httpServer.listen(PORT, () => {
     console.log(`HTTP and Socket.io server listening on port ${PORT}`);
 });
+void checkEmailDelivery();
 
 const TICK_RATE = 60;
 const BROADCAST_RATE_HZ = 30;

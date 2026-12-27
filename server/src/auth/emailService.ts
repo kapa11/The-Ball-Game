@@ -197,6 +197,45 @@ function renderEmailTemplate(params: {
     return { html, text };
 }
 
+function createTransporter(config: SmtpConfig): Transporter {
+    return nodemailer.createTransport({
+        host: config.host,
+        port: config.port,
+        secure: config.secure,
+        auth: {
+            user: config.user,
+            pass: config.pass,
+        },
+        connectionTimeout: 10_000,
+        greetingTimeout: 10_000,
+        socketTimeout: 15_000,
+    });
+}
+
+/**
+ * Signs in to the mail server without sending anything, and logs the reason if that
+ * fails. Players are told an email was sent either way, because a different answer
+ * would reveal which addresses have accounts, so the log is where a problem shows.
+ */
+export async function checkEmailDelivery(
+    env: Record<string, string | undefined> = process.env
+): Promise<boolean> {
+    let transporter: Transporter | null = null;
+    try {
+        transporter = createTransporter(resolveSmtpConfig(env));
+        await transporter.verify();
+        return true;
+    } catch (error) {
+        console.error(
+            "EMAIL IS NOT WORKING: players will not get verification or password reset emails.",
+            error instanceof Error ? error.message : String(error)
+        );
+        return false;
+    } finally {
+        transporter?.close();
+    }
+}
+
 export function createSmtpEmailSender(
     env: Record<string, string | undefined> = process.env
 ): AuthEmailSender {
@@ -209,18 +248,7 @@ export function createSmtpEmailSender(
         }
 
         const config = resolveSmtpConfig(env);
-        cachedTransporter = nodemailer.createTransport({
-            host: config.host,
-            port: config.port,
-            secure: config.secure,
-            auth: {
-                user: config.user,
-                pass: config.pass,
-            },
-            connectionTimeout: 10_000,
-            greetingTimeout: 10_000,
-            socketTimeout: 15_000,
-        });
+        cachedTransporter = createTransporter(config);
         cachedFromAddress = `"The Ball Game (TBG)" <${config.user}>`;
 
         return { transporter: cachedTransporter, from: cachedFromAddress };
