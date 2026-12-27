@@ -49,6 +49,7 @@ export class MatchResultsUI {
     private readonly user: AuthenticatedUser;
     private readonly fallback: MatchResultsFallback;
     private readonly result: Promise<Match | null>;
+    private readonly onPlayAgain: () => void;
     private readonly onReturnToDashboard: () => void;
     private readonly onSignOut: () => void;
     private rootEl: HTMLElement | null = null;
@@ -60,6 +61,7 @@ export class MatchResultsUI {
         user: AuthenticatedUser,
         fallback: MatchResultsFallback,
         callbacks: {
+            onPlayAgain: () => void;
             onReturnToDashboard: () => void;
             onSignOut: () => void;
         },
@@ -69,6 +71,7 @@ export class MatchResultsUI {
         this.container = container;
         this.user = user;
         this.fallback = fallback;
+        this.onPlayAgain = callbacks.onPlayAgain;
         this.onReturnToDashboard = callbacks.onReturnToDashboard;
         this.onSignOut = callbacks.onSignOut;
     }
@@ -135,12 +138,22 @@ export class MatchResultsUI {
             `,
             left: team("RED", redScore, blueScore),
             right: team("BLUE", blueScore, redScore),
-            low: `<button type="button" class="tbg-page-main" id="tbg-results-dashboard-btn">Back to the menu</button>`,
+            low: `
+                <button type="button" class="tbg-page-main" id="tbg-results-again-btn">Play again</button>
+                <div class="tbg-page-links">
+                    <button type="button" class="tbg-page-quiet" id="tbg-results-dashboard-btn">Back to the menu</button>
+                </div>
+            `,
         });
         background.show("score", root, { seats: goalPanels(redScore, blueScore) });
         // Not the button: a player may still be pressing Space to kick.
         root.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
 
+        root.querySelector("#tbg-results-again-btn")?.addEventListener("click", () => {
+            if (this.isLeaving) return;
+            this.isLeaving = true;
+            this.onPlayAgain();
+        });
         const back = root.querySelector<HTMLButtonElement>("#tbg-results-dashboard-btn");
         const signOut = root.querySelector<HTMLButtonElement>("#tbg-results-signout");
         back?.addEventListener("click", () => {

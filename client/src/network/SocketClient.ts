@@ -26,6 +26,7 @@ export class SocketClient {
     private socket: Socket | null = null;
     private playerId: string | null = null;
     private lastMatchJoined: MatchJoinedPayload | null = null;
+    private lastRoom: RoomStatePayload | null = null;
 
     public connect(): Socket {
         if (this.socket) {
@@ -52,6 +53,7 @@ export class SocketClient {
 
         socket.on("disconnect", () => {
             this.lastMatchJoined = null;
+            this.lastRoom = null;
         });
 
         socket.on("connect_error", (error) => {
@@ -66,6 +68,10 @@ export class SocketClient {
 
         socket.on("matchJoined", (data: MatchJoinedPayload) => {
             this.lastMatchJoined = data;
+        });
+
+        socket.on("room:state", (room: RoomStatePayload) => {
+            this.lastRoom = room;
         });
 
         socket.on("matchCompleted", () => {
@@ -88,6 +94,7 @@ export class SocketClient {
         }
         this.playerId = null;
         this.lastMatchJoined = null;
+        this.lastRoom = null;
     }
 
     public getSocket(): Socket {
@@ -100,6 +107,11 @@ export class SocketClient {
 
     public getPlayerId(): string | null {
         return this.playerId;
+    }
+
+    /** The room as the server last sent it, or null when the player isn't in one or isn't connected. */
+    public getRoom(): RoomStatePayload | null {
+        return this.lastRoom;
     }
 
     public getLastMatchJoined(matchId?: string): MatchJoinedPayload | null {
@@ -137,6 +149,7 @@ export class SocketClient {
         if (!res.ok) {
             throw new Error(res.error);
         }
+        this.lastRoom = null;
     }
 
     public async setReady(isReady: boolean): Promise<RoomStatePayload> {

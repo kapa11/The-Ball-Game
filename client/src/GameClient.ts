@@ -33,6 +33,7 @@ import { InputTransmitter } from "./input/InputTransmitter";
 import { PlayerInputReader } from "./input/PlayerInputReader";
 
 import { MatchScene } from "./render/match/MatchScene";
+import { PlayerNames } from "./render/match/PlayerNames";
 import type { PixiMatch } from "./render/PixiMatch";
 import { StadiumEventBus } from "./render/stadium/StadiumEvents";
 
@@ -49,6 +50,8 @@ export interface GameClientCallbacks {
     }) => void;
     /** Nothing can draw the match right now. It tries again by itself. */
     onDrawingFailed?: () => void;
+    /** Not for a goal that ends the match. */
+    onGoal?: (team: "RED" | "BLUE") => void;
     onMatchEnded?: (info: {
         matchId: string;
         status: "COMPLETED" | "ABANDONED";
@@ -110,6 +113,7 @@ export class GameClient {
     /** What happens in the match, for the crowd and for sound later on. */
     readonly events = new StadiumEventBus();
     private readonly scene: MatchScene;
+    private readonly names: PlayerNames;
     /** Only while the scene can't draw. */
     private fallback: PixiMatch | null = null;
     private loadingFallback = false;
@@ -261,6 +265,7 @@ export class GameClient {
             this.socketClient.onMatchJoined((data: MatchJoinedPayload) => {
                 this.matchId = data.matchId;
                 this.matchStatus = data.status;
+                this.names.setPlayers(data.players);
                 this.controlState.controlledEntityId =
                     data.controlledEntityId ?? this.playerId;
                 this.controlState.controlEpoch = data.controlEpoch ?? 0;
@@ -345,10 +350,13 @@ export class GameClient {
         );
 
         this.scene = new MatchScene(viewport);
+        this.names = new PlayerNames(viewport);
+        if (cachedJoin) this.names.setPlayers(cachedJoin.players);
         this.events.subscribe((event) => {
             const snap = this.displaySnapshot ?? this.latestSnapshot;
             if (event.type === "GOAL_SCORED" && event.team && snap) {
                 this.scene.goal(event.team, snap);
+                if (snap.phase === "GOAL_SCORED") this.callbacks.onGoal?.(event.team);
             }
         });
         this.chooseDrawing();
@@ -506,6 +514,7 @@ export class GameClient {
 
         this.events.clear();
         this.scene.destroy();
+        this.names.destroy();
         this.fallback?.destroy();
         this.fallback = null;
     }
@@ -583,6 +592,8 @@ export class GameClient {
             this.controlState.controlledEntityId ?? this.playerId;
         this.scene.update(dt, renderSnapshot, activeEntityId);
         this.fallback?.update(dt, renderSnapshot, activeEntityId);
+        const drawing = this.scene.ok ? this.scene : this.fallback;
+        this.names.update(renderSnapshot, activeEntityId, drawing?.zoom ?? null);
 
         this.playerInputReader.endFrame();
     }

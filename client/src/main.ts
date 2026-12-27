@@ -22,6 +22,8 @@ import { getMyProfile, ProfileApiError } from "./api/profile";
 import { DashboardUI } from "./dashboard/DashboardUI";
 import { RoomLobbyUI } from "./lobby/RoomLobbyUI";
 import { MatchDetailUI } from "./matches/MatchDetailUI";
+import { showGoal } from "./matches/goalMessage";
+import { watchMatchConnection } from "./matches/matchConnection";
 import { showMatchEnd } from "./matches/matchEnd";
 import {
     loadMatchResult,
@@ -31,7 +33,7 @@ import {
 import { DRAW_SECONDS, WIN_SECONDS } from "./render/match/crowdSettings";
 import { SocketClient } from "./network/SocketClient";
 import type { HistoryPlace } from "./matches/MatchHistoryPanel";
-import { TEAM_NAMES, type RoomSessionState } from "./rooms/roomTypes";
+import { playerLabel, TEAM_NAMES, type RoomSessionState } from "./rooms/roomTypes";
 import { background } from "./scene/background";
 import { watchKeyboard } from "./ui/focus";
 import { frame } from "./ui/page";
@@ -76,6 +78,8 @@ function startGame(
     /** Between the end of the match and the results. */
     let stopEnding: (() => void) | null = null;
     let ballHigh = false;
+    let stopGoal: (() => void) | null = null;
+    let stopWatching: (() => void) | null = null;
 
     // Plain text over the crowd, above the pitch: the room, the score and clock, and the ways out.
     const topBar = document.createElement("div");
@@ -168,6 +172,8 @@ function startGame(
             hudNoticeTimer = null;
         }
         stopEnding?.();
+        stopGoal?.();
+        stopWatching?.();
 
         stopFrames?.();
 
@@ -181,6 +187,29 @@ function startGame(
         gameStarted = false;
     };
     closeScreen = teardownGame;
+
+    stopWatching = watchMatchConnection(gameViewport, {
+        socketClient,
+        matchId,
+        onEnded: () => {
+            if (isLeaving) return;
+            // The saved result has the real score. This is only for when it can't be loaded.
+            const last = {
+                matchId,
+                status: "COMPLETED" as const,
+                redScore: lastRenderedRed,
+                blueScore: lastRenderedBlue,
+                players: room.players,
+            };
+            teardownGame();
+            showMatchResults(user, last);
+        },
+        onMenu: () => {
+            if (isLeaving) return;
+            teardownGame();
+            showDashboard(user);
+        },
+    });
 
     leaveBtn?.addEventListener("click", async () => {
         if (isLeaving || tornDown) return;
@@ -241,7 +270,9 @@ function startGame(
                 controlLabelEl.hidden = true;
                 return;
             }
-            const who = info.isBotEntity ? info.controlledDisplayName : "You";
+            const who = info.isBotEntity
+                ? playerLabel({ displayName: info.controlledDisplayName, isBot: true })
+                : "You";
             controlLabelEl.textContent = `${who} · [Q] Switch`;
             controlLabelEl.hidden = false;
             if (hudErrorEl) {
@@ -298,8 +329,15 @@ function startGame(
                 }
             }
         },
+        onGoal: (team) => {
+            stopGoal?.();
+            stopGoal = showGoal(gameViewport, team);
+        },
         onMatchEnded: (info) => {
             if (tornDown) return;
+            stopGoal?.();
+            // From here on nothing needs the connection.
+            stopWatching?.();
             const openResults = (result?: ReturnType<typeof loadMatchResult>) => {
                 teardownGame();
                 showMatchResults(user, { ...info, players: room.players }, result);
@@ -503,6 +541,18 @@ function showMatchResults(
 
     let isLeaving = false;
     const resultsUI = new MatchResultsUI(appContainer, user, info, {
+        onPlayAgain: () => {
+            if (isLeaving) return;
+            const room = socketClient.getRoom();
+            if (!room) {
+                // The menu opens the room by itself if the connection comes back with it.
+                showDashboard(user);
+                return;
+            }
+            // The same room and teams, and ready, so the host can start as soon as everyone is back.
+            showRoomLobby(user, room);
+            void socketClient.setReady(true).catch(() => {});
+        },
         onReturnToDashboard: async () => {
             if (isLeaving) return;
             isLeaving = true;

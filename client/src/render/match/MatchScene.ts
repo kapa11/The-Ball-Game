@@ -167,6 +167,12 @@ export class MatchScene {
         return this.gl !== null && !this.broken;
     }
 
+    /** How many pixels a pitch unit takes. The middle of the pitch is the middle of the canvas. */
+    get zoom(): number {
+        const { clientWidth, clientHeight } = this.canvas;
+        return Math.min(clientWidth / VIEW_WIDTH, clientHeight / VIEW_HEIGHT);
+    }
+
     /** Hidden while something else draws the match. */
     set hidden(value: boolean) {
         this.canvas.hidden = value;

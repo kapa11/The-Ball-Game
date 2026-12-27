@@ -52,6 +52,11 @@ export class PixiMatch {
         this.app.renderer.on("resize", this.onResize);
     }
 
+    /** How many pixels a pitch unit takes. */
+    get zoom(): number {
+        return this.worldContainer.scale.x;
+    }
+
     private layoutWorld(): void {
         const m = this.stadiumRenderer.metrics;
         const screenW = this.app.screen.width;
