@@ -3,9 +3,9 @@ import "@fontsource/chakra-petch/500.css";
 import "@fontsource/chakra-petch/700.css";
 import "@fontsource/orbitron/400.css";
 import "./style.css";
-import { Application } from "pixi.js";
 import { Field } from "../../shared/game/objects/Field.ts";
 import { GameClient } from "./GameClient";
+import { runEveryFrame } from "./frameLoop";
 import { auth } from "./auth/auth";
 import {
     AuthUI,
@@ -51,11 +51,11 @@ function formatMatchClock(remainingSeconds: number): string {
     return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
 }
 
-async function startGame(
+function startGame(
     user: AuthenticatedUser,
     room: RoomSessionState,
     matchId: string
-): Promise<void> {
+): void {
     if (gameStarted) return;
     closeScreen();
     gameStarted = true;
@@ -71,8 +71,8 @@ async function startGame(
 
     let tornDown = false;
     let isLeaving = false;
-    let app: Application | null = null;
     let gameClient: GameClient | null = null;
+    let stopFrames: (() => void) | null = null;
     /** Between the end of the match and the results. */
     let stopEnding: (() => void) | null = null;
     let ballHigh = false;
@@ -160,10 +160,6 @@ async function startGame(
         }
     };
 
-    const onTick = (ticker: { deltaMS: number }) => {
-        gameClient?.update(ticker.deltaMS / 1000);
-    };
-
     const teardownGame = () => {
         if (tornDown) return;
         tornDown = true;
@@ -173,18 +169,11 @@ async function startGame(
         }
         stopEnding?.();
 
-        if (app) {
-            app.ticker.remove(onTick);
-        }
+        stopFrames?.();
 
         if (gameClient) {
             gameClient.destroy();
             gameClient = null;
-        }
-
-        if (app) {
-            app.destroy(true, { children: true });
-            app = null;
         }
 
         topBar.remove();
@@ -245,27 +234,7 @@ async function startGame(
         }
     });
 
-    // Initialize PixiJS sized to the full-viewport match container.
-    const pixiApp = new Application();
-
-    await pixiApp.init({
-        resizeTo: gameViewport,
-        backgroundColor: 0x070b09,
-        antialias: true,
-        autoDensity: true,
-        resolution: Math.min(window.devicePixelRatio || 1, 2),
-    });
-
-    // If the player left or signed out while PixiJS was initializing, clean up immediately.
-    if (tornDown) {
-        pixiApp.destroy(true, { children: true });
-        return;
-    }
-
-    app = pixiApp;
-    gameViewport.appendChild(app.canvas);
-
-    gameClient = new GameClient(app, gameViewport, socketClient, matchId, {
+    gameClient = new GameClient(gameViewport, socketClient, matchId, {
         onControlChanged: (info) => {
             if (tornDown || !controlLabelEl) return;
             if (!showBotSwitchHint && !info.isBotEntity) {
@@ -285,6 +254,11 @@ async function startGame(
                 return;
             }
             showHudError(info.error, 2_000);
+        },
+        onDrawingFailed: () => {
+            if (tornDown) return;
+            // Longer than the wait before it tries again, so it stays until that works.
+            showHudError("The match can't be drawn. Trying again...", 5_000);
         },
         onSnapshot: (snapshot) => {
             if (tornDown) return;
@@ -349,7 +323,7 @@ async function startGame(
             const stopListening = socketClient.onMatchStarting((next) => {
                 if (next.matchId === info.matchId || isLeaving) return;
                 teardownGame();
-                void startGame(user, next.room, next.matchId);
+                startGame(user, next.room, next.matchId);
             });
             stopEnding = () => {
                 stopWords();
@@ -359,7 +333,7 @@ async function startGame(
         },
     });
 
-    app.ticker.add(onTick);
+    stopFrames = runEveryFrame((dt) => gameClient?.update(dt));
 }
 
 function showAuthScreen(
@@ -468,7 +442,7 @@ function showDashboard(user: AuthenticatedUser, history?: HistoryPlace): void {
         if (roomState.status === "IN_MATCH" && roomState.matchId) {
             cleanupDashboardListeners();
             dashboardUI.destroy();
-            void startGame(user, roomState, roomState.matchId);
+            startGame(user, roomState, roomState.matchId);
             return;
         }
 
@@ -481,7 +455,7 @@ function showDashboard(user: AuthenticatedUser, history?: HistoryPlace): void {
         if (dashboardUI.signingOut) return;
         cleanupDashboardListeners();
         dashboardUI.destroy();
-        void startGame(user, room, matchId);
+        startGame(user, room, matchId);
     });
 
     dashboardUI.mount(history);
@@ -502,7 +476,7 @@ function showRoomLobby(
         {
             onMatchStarting: (roomState, matchId) => {
                 lobbyUI.destroy();
-                void startGame(user, roomState, matchId);
+                startGame(user, roomState, matchId);
             },
             onLeaveMatch: () => {
                 lobbyUI.destroy();

@@ -1,5 +1,3 @@
-import { type Application, UPDATE_PRIORITY } from "pixi.js";
-
 import type {
     MatchAbandonedPayload,
     MatchJoinedPayload,
@@ -35,7 +33,7 @@ import { InputTransmitter } from "./input/InputTransmitter";
 import { PlayerInputReader } from "./input/PlayerInputReader";
 
 import { MatchScene } from "./render/match/MatchScene";
-import { PixiMatch } from "./render/PixiMatch";
+import type { PixiMatch } from "./render/PixiMatch";
 import { StadiumEventBus } from "./render/stadium/StadiumEvents";
 
 export interface GameClientCallbacks {
@@ -49,6 +47,8 @@ export interface GameClientCallbacks {
         code: SwitchControlErrorCode;
         error: string;
     }) => void;
+    /** Nothing can draw the match right now. It tries again by itself. */
+    onDrawingFailed?: () => void;
     onMatchEnded?: (info: {
         matchId: string;
         status: "COMPLETED" | "ABANDONED";
@@ -68,6 +68,7 @@ export interface GameClientPerfMetrics {
 
 const PING_INTERVAL_MS = 2_000;
 const DEBUG_LOG_INTERVAL_MS = 10_000;
+const FALLBACK_RETRY_MS = 3_000;
 
 function isClientDebugPerfOptIn(): boolean {
     if (typeof window === "undefined") {
@@ -85,7 +86,7 @@ function isClientDebugPerfOptIn(): boolean {
 }
 
 export class GameClient {
-    private readonly app: Application;
+    private readonly viewport: HTMLElement;
     private readonly socketClient: SocketClient;
     private readonly callbacks: GameClientCallbacks;
     private readonly unsubscribers: (() => void)[] = [];
@@ -111,6 +112,8 @@ export class GameClient {
     private readonly scene: MatchScene;
     /** Only while the scene can't draw. */
     private fallback: PixiMatch | null = null;
+    private loadingFallback = false;
+    private retryFallbackAt = 0;
 
     private latestSnapshot: SimulationSnapshot | null = null;
     private displaySnapshot: SimulationSnapshot | null = null;
@@ -126,13 +129,12 @@ export class GameClient {
     private matchStatus: MatchStatus = "WAITING";
 
     constructor(
-        app: Application,
         viewport: HTMLElement,
         socketClient: SocketClient,
         initialMatchId?: string,
         callbacks: GameClientCallbacks = {}
     ) {
-        this.app = app;
+        this.viewport = viewport;
         this.socketClient = socketClient;
         this.callbacks = callbacks;
         this.playerId = socketClient.getPlayerId();
@@ -349,7 +351,7 @@ export class GameClient {
                 this.scene.goal(event.team, snap);
             }
         });
-        this.usePixi(!this.scene.ok);
+        this.chooseDrawing();
 
         if (cachedJoin && this.controlState.controlledEntityId) {
             const controlledParticipant = cachedJoin.players.find(
@@ -426,18 +428,42 @@ export class GameClient {
         };
     }
 
-    /** Swaps the drawing. The app's ticker always runs, because it drives update(). */
-    private usePixi(use: boolean): void {
-        const { app } = this;
-        app.ticker.remove(app.render, app);
-        app.canvas.hidden = !use;
-        this.scene.hidden = use;
-        if (use) {
-            this.fallback = new PixiMatch(app, this.events);
-            app.ticker.add(app.render, app, UPDATE_PRIORITY.LOW);
-        } else {
+    /** The scene can lose its graphics in the middle of a match, and get them back. */
+    private chooseDrawing(): void {
+        const { ok } = this.scene;
+        this.scene.hidden = !ok;
+        if (ok) {
             this.fallback?.destroy();
             this.fallback = null;
+        } else if (
+            !this.fallback &&
+            !this.loadingFallback &&
+            performance.now() >= this.retryFallbackAt
+        ) {
+            void this.loadFallback();
+        }
+    }
+
+    /** Downloads PixiJS, which most players never need. */
+    private async loadFallback(): Promise<void> {
+        this.loadingFallback = true;
+        try {
+            const { PixiMatch } = await import("./render/PixiMatch");
+            if (this.destroyed) return;
+            const fallback = await PixiMatch.create(this.viewport, this.events);
+            // The match can end, or the scene come back, while this loads.
+            if (this.destroyed || this.scene.ok) {
+                fallback.destroy();
+            } else {
+                this.fallback = fallback;
+            }
+        } catch (error) {
+            if (this.destroyed) return;
+            console.error("The match can't be drawn:", error);
+            this.retryFallbackAt = performance.now() + FALLBACK_RETRY_MS;
+            this.callbacks.onDrawingFailed?.();
+        } finally {
+            this.loadingFallback = false;
         }
     }
 
@@ -551,8 +577,7 @@ export class GameClient {
         // Notices goals and kick-offs, before they are drawn.
         this.events.processSnapshot(renderSnapshot, dt);
 
-        // The scene can lose its graphics in the middle of a match, and get them back.
-        if (this.scene.ok === (this.fallback !== null)) this.usePixi(!this.scene.ok);
+        this.chooseDrawing();
 
         const activeEntityId =
             this.controlState.controlledEntityId ?? this.playerId;
