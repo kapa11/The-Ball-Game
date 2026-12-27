@@ -33,6 +33,7 @@ import {
 import { DRAW_SECONDS, WIN_SECONDS } from "./render/match/crowdSettings";
 import { SocketClient } from "./network/SocketClient";
 import type { HistoryPlace } from "./matches/MatchHistoryPanel";
+import { describeRoomError } from "./rooms/roomErrors";
 import { playerLabel, TEAM_NAMES, type RoomSessionState } from "./rooms/roomTypes";
 import { background } from "./scene/background";
 import { watchKeyboard } from "./ui/focus";
@@ -236,9 +237,7 @@ function startGame(
             leaveBtn.disabled = false;
             leaveBtn.textContent = "Leave match";
             showHudError(
-                err instanceof Error
-                    ? err.message
-                    : "Unable to leave match. Please try again."
+                describeRoomError(err, {}, "You couldn’t leave the match. Please try again.")
             );
         }
     });
