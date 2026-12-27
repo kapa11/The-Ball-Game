@@ -265,6 +265,24 @@ export class Game {
 
         this.ball.physicsPosition = new Vector2(clampedX, clampedY);
         this.ball.velocity = new Vector2(vx, vy);
+
+        const behindCorner =
+            r - Field.distanceInsideCornerCut(this.ball.physicsPosition);
+        if (!inGoalPocket && behindCorner > 0) {
+            const inward = new Vector2(
+                clampedX < left + Field.PITCH_WIDTH / 2 ? 1 : -1,
+                clampedY < top + Field.PITCH_HEIGHT / 2 ? 1 : -1
+            ).normalize();
+            this.ball.physicsPosition = this.ball.physicsPosition.add(
+                inward.scale(behindCorner)
+            );
+            const outwardSpeed = -this.ball.velocity.dot(inward);
+            if (outwardSpeed > 0) {
+                this.ball.velocity = this.ball.velocity.add(
+                    inward.scale(outwardSpeed * (1 + Game.WALL_RESTITUTION))
+                );
+            }
+        }
         this.ball.clampSpeed();
     }
 

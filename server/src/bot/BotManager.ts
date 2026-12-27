@@ -33,6 +33,12 @@ const KICK_REACH =
     Player.PLAYER_RADIUS + Ball.BALL_RADIUS + Player.KICK_RANGE;
 const KICK_REACH_SQ = KICK_REACH * KICK_REACH;
 
+// A ball that stays within this distance for this long in open play is stalled.
+const OPEN_PLAY_STALL_RADIUS = 45;
+const OPEN_PLAY_STALL_TICKS = 60;
+// How long both bots step aside each time, before they go for the ball again.
+const OPEN_PLAY_SIDESTEP_TICKS = 20;
+
 // sin(22.5 deg) cleanly splits 360 degrees into 8 equal 45-degree WASD sectors.
 const OCTANT_AXIS_THRESHOLD = 0.3827;
 
@@ -1040,12 +1046,19 @@ interface CornerDeadlockMemory {
     cooldownTicksRemaining: number;
 }
 
+/** Tracks a ball held in place in open play by two bots kicking against each other. */
+interface OpenPlayStallMemory {
+    anchorPos: Vector2 | null;
+    stalledTicks: number;
+}
+
 interface MatchBotContext {
     lastPhase: GameState | null;
     playingTicksElapsed: number;
     bots: Map<string, BotMemory>;
     teamAllocations: Record<Team, TeamAllocationMemory>;
     cornerDeadlock: CornerDeadlockMemory;
+    openPlayStall: OpenPlayStallMemory;
 }
 
 function createTeamAllocationMemory(): TeamAllocationMemory {
@@ -1199,6 +1212,7 @@ export class BotManager {
             ctx.lastPhase = phase;
             ctx.playingTicksElapsed = 0;
             ctx.cornerDeadlock = createCornerDeadlockMemory();
+            ctx.openPlayStall = { anchorPos: null, stalledTicks: 0 };
             for (const bot of ctx.bots.values()) {
                 bot.kickCooldownRemaining = 0;
                 bot.lastMoveDecisionTick = -Infinity;
@@ -1222,6 +1236,7 @@ export class BotManager {
             ctx.lastPhase = GameState.PLAYING;
             ctx.playingTicksElapsed = 0;
             ctx.cornerDeadlock = createCornerDeadlockMemory();
+            ctx.openPlayStall = { anchorPos: null, stalledTicks: 0 };
             ctx.teamAllocations.RED.lastAllocatedTick = -Infinity;
             ctx.teamAllocations.BLUE.lastAllocatedTick = -Infinity;
             ctx.teamAllocations.RED.wasInDangerZone = false;
@@ -1234,6 +1249,7 @@ export class BotManager {
         // Track corner deadlocks strictly during active PLAYING ticks after kickoff delay.
         if (currentPlayTick >= this.config.reactionDelayTicks) {
             this.updateCornerDeadlock(ctx, game, aiControlledEntityIds);
+            this.updateOpenPlayStall(ctx, game.ball.physicsPosition);
         }
 
         // Allocate roles per team (recalculated every roleUpdateIntervalTicks, or on kickoff/recovery).
@@ -1284,6 +1300,7 @@ export class BotManager {
                     BLUE: createTeamAllocationMemory(),
                 },
                 cornerDeadlock: createCornerDeadlockMemory(),
+                openPlayStall: { anchorPos: null, stalledTicks: 0 },
             };
             this.matchContexts.set(matchId, ctx);
         }
@@ -1432,6 +1449,22 @@ export class BotManager {
             chosenMem.lastMoveDecisionTick = -Infinity;
         }
         ctx.teamAllocations[chosen.team].lastAllocatedTick = -Infinity;
+    }
+
+    private updateOpenPlayStall(ctx: MatchBotContext, ballPos: Vector2): void {
+        const stall = ctx.openPlayStall;
+        const inCorner =
+            detectPitchCorner(ballPos, this.config.cornerDangerMargin) !== null;
+        if (
+            inCorner ||
+            stall.anchorPos === null ||
+            ballPos.sub(stall.anchorPos).length() > OPEN_PLAY_STALL_RADIUS
+        ) {
+            stall.anchorPos = inCorner ? null : ballPos;
+            stall.stalledTicks = 0;
+            return;
+        }
+        stall.stalledTicks += 1;
     }
 
     private maybeAllocateTeamRoles(
@@ -2019,6 +2052,26 @@ export class BotManager {
             ) {
                 wantKick = true;
             }
+        }
+
+        // Break an open-play stalemate, where opposing bots kick the ball back and forth
+        // between them. Both step to the same side of the ball, so it comes out on the
+        // other side, towards the middle, and neither team gains from it.
+        if (
+            ctx.openPlayStall.stalledTicks >= OPEN_PLAY_STALL_TICKS &&
+            ctx.openPlayStall.stalledTicks % OPEN_PLAY_STALL_TICKS <
+                OPEN_PLAY_SIDESTEP_TICKS &&
+            distToBall < KICK_REACH * 1.5 &&
+            (bot.role === "PRESS_ATTACK" || bot.role === "CLEAR_BALL") &&
+            !onWrongSideOfBall
+        ) {
+            const side = ballPos.y > PITCH_CENTER_Y ? 1 : -1;
+            target = clampToPlayablePitch(
+                new Vector2(
+                    ballPos.x - g.attackDirX * (Player.PLAYER_RADIUS + 2),
+                    ballPos.y + side * (Player.PLAYER_RADIUS + 2)
+                )
+            );
         }
 
         // Apply subtle teammate avoidance during movement to prevent clumping.

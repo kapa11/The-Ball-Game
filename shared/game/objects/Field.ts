@@ -18,6 +18,9 @@ export class Field {
     static readonly GOAL_OPENING = Field.GOAL_WIDTH;
     static readonly GOAL_POST_RADIUS = 4;
 
+    /** How far along each wall the diagonal across a pitch corner starts. */
+    static readonly CORNER_CUT = 25;
+
     static readonly CENTRE_CIRCLE_RADIUS = 9.15 * Field.SCALE;
 
     static readonly PENALTY_AREA_DEPTH = 16.5 * Field.SCALE;
@@ -36,8 +39,24 @@ export class Field {
     }
 
     /**
-     * Returns true when a point lies inside the playable pitch rectangle or
-     * either goal pocket (inclusive of boundary lines).
+     * How far a point is on the playing side of the nearest corner diagonal.
+     * Negative means it is behind the diagonal.
+     */
+    static distanceInsideCornerCut(pos: Vector2): number {
+        const fromEndline = Math.min(
+            pos.x - Field.WORLD_MARGIN_X,
+            Field.WORLD_MARGIN_X + Field.PITCH_WIDTH - pos.x
+        );
+        const fromTouchline = Math.min(
+            pos.y - Field.WORLD_MARGIN_Y,
+            Field.WORLD_MARGIN_Y + Field.PITCH_HEIGHT - pos.y
+        );
+        return (fromEndline + fromTouchline - Field.CORNER_CUT) / Math.SQRT2;
+    }
+
+    /**
+     * Returns true when a point lies inside the playable pitch, in front of the
+     * corner diagonals, or in either goal pocket (inclusive of boundary lines).
      */
     static isPointInsideArena(pos: Vector2): boolean {
         if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
@@ -55,7 +74,7 @@ export class Field {
         const inPitch =
             pos.x >= left && pos.x <= right && pos.y >= top && pos.y <= bottom;
         if (inPitch) {
-            return true;
+            return Field.distanceInsideCornerCut(pos) >= -1e-6;
         }
 
         const inGoalBandY = pos.y >= goalTop && pos.y <= goalBottom;
@@ -173,6 +192,19 @@ export class Field {
                 new Vector2(rightGoalBack, goalBottom)
             )
         );
+
+        // Diagonal corners. In a square corner the ball rests where no player can get
+        // behind it, and every kick bounces straight back, so play got stuck there.
+        for (const [cornerX, inwardX] of [[left, 1], [right, -1]]) {
+            for (const [cornerY, inwardY] of [[top, 1], [bottom, -1]]) {
+                boundary.addShape(
+                    new LineSegment(
+                        new Vector2(cornerX + inwardX * Field.CORNER_CUT, cornerY),
+                        new Vector2(cornerX, cornerY + inwardY * Field.CORNER_CUT)
+                    )
+                );
+            }
+        }
 
         return boundary;
     }

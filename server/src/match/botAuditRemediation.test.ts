@@ -815,9 +815,12 @@ describe("Audit Remediation — Coverage Gaps A, B, C, D", () => {
         game.addPlayer("bot:blue:1", "BLUE");
         game.matchState.state = GameState.PLAYING;
 
+        // As deep in the corner as the ball fits, touching the diagonal and the endline.
         const cornerPos = new Vector2(
-            PITCH_MAX_X - Ball.BALL_RADIUS - 1,
-            PITCH_MIN_Y + Ball.BALL_RADIUS + 1
+            PITCH_MAX_X - Ball.BALL_RADIUS,
+            PITCH_MIN_Y +
+                Field.CORNER_CUT +
+                Ball.BALL_RADIUS * (Math.SQRT2 - 1)
         );
         game.ball.physicsPosition = new Vector2(cornerPos.x, cornerPos.y);
         game.ball.velocity = new Vector2(0, 0);

@@ -19,6 +19,9 @@ void marks(vec2 p) {
   vec2 q = abs(p);
   float touch = box(p, vec2(0), H);
   if (q.y < 60. ) touch = min(length(q - vec2(H.x, 60.)), abs(q.y - H.y));
+  // The corners are cut across, 25 along each wall: Field.CORNER_CUT.
+  vec2 k = H - q;
+  if (min(k.x, k.y) < 40. && max(k.x, k.y) < 60.) touch = min(seg(k, vec2(25, 0), vec2(0, 25)), min(seg(k, vec2(25, 0), vec2(99, 0)), seg(k, vec2(0, 25), vec2(0, 99))));
   float goal = min(seg(q, vec2(525, 60), vec2(575, 60)), seg(q, vec2(575, 60), vec2(575, 0)));
   float mouth = seg(q, vec2(525, 0), vec2(525, 60));
   float mid = seg(q, vec2(0, 91.5), vec2(0, 340));
@@ -30,10 +33,9 @@ void marks(vec2 p) {
   float r = length(s), arc = q.x < 360. ? abs(r - 91.5) : 1e3;
   float bow = smoothstep(.60, 1., -s.x / max(r, 1.));       // 1 at the middle of the D, 0 at its tips
   float spot = length(s), kick = length(p);
-  vec2 k = H - q; float corner = (k.x > 0. && k.y > 0.) ? abs(length(k) - 14.) : 1e3;
   float wT = 2.6, wM = 1.3, wR = 3.6, wA = 1.5, wS = 1.1, wB = mix(1., 3.2, bow);
   strip(touch, wT); strip(goal, 2.); strip(mouth, 1.2); strip(mid, wM); strip(inner, 1.);
-  strip(ring, wR); strip(area, wA); strip(six, wS); strip(arc, wB); strip(corner, 1.2);
+  strip(ring, wR); strip(area, wA); strip(six, wS); strip(arc, wB);
   strip(max(spot - 2.5, 0.), 1.2); strip(max(kick - 4., 0.), 1.4);
 }
 void main() {

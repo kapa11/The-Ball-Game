@@ -26,11 +26,13 @@ export class FieldRenderer extends Graphics {
         const goalBottom = goalTop + Field.GOAL_WIDTH;
 
         const depth = Field.GOAL_DEPTH;
+        const cut = Field.CORNER_CUT;
 
         this
-            .moveTo(left, top)
+            .moveTo(left + cut, top)
 
-            .lineTo(right, top)
+            .lineTo(right - cut, top)
+            .lineTo(right, top + cut)
 
             .lineTo(right, goalTop)
 
@@ -38,9 +40,11 @@ export class FieldRenderer extends Graphics {
             .lineTo(right + depth, goalBottom)
             .lineTo(right, goalBottom)
 
-            .lineTo(right, bottom)
+            .lineTo(right, bottom - cut)
+            .lineTo(right - cut, bottom)
 
-            .lineTo(left, bottom)
+            .lineTo(left + cut, bottom)
+            .lineTo(left, bottom - cut)
 
             .lineTo(left, goalBottom)
 
@@ -48,7 +52,8 @@ export class FieldRenderer extends Graphics {
             .lineTo(left - depth, goalTop)
             .lineTo(left, goalTop)
 
-            .lineTo(left, top);
+            .lineTo(left, top + cut)
+            .lineTo(left + cut, top);
 
         return this;
     }
@@ -87,7 +92,6 @@ export class FieldRenderer extends Graphics {
         this.drawPenaltyAreas();
         this.drawGoalAreas();
         this.drawPenaltySpots();
-        this.drawCornerArcs();
         this.drawGoalPosts();
     }
 
@@ -284,50 +288,6 @@ export class FieldRenderer extends Graphics {
             )
             .fill({
                 color: FieldRenderer.LINE_COLOR
-            });
-    }
-
-    private drawCornerArcs() {
-
-        const r = Field.CENTRE_CIRCLE_RADIUS / 9.15;   // = SCALE = 10 px
-
-        const left = Field.WORLD_MARGIN_X;
-        const right = Field.WORLD_MARGIN_X + Field.PITCH_WIDTH;
-
-        const top = Field.WORLD_MARGIN_Y;
-        const bottom = Field.WORLD_MARGIN_Y + Field.PITCH_HEIGHT;
-
-        // Top Left
-        this
-            .moveTo(left + r, top)
-            .arc(left, top, r, 0, Math.PI / 2)
-            .stroke({
-                color: FieldRenderer.LINE_COLOR,
-                width: FieldRenderer.LINE_WIDTH
-            });
-
-        // Bottom Left
-        this
-            .arc(left, bottom, r, -Math.PI / 2, 0)
-            .stroke({
-                color: FieldRenderer.LINE_COLOR,
-                width: FieldRenderer.LINE_WIDTH
-            });
-
-        // Top Right
-        this
-            .arc(right, top, r, Math.PI / 2, Math.PI)
-            .stroke({
-                color: FieldRenderer.LINE_COLOR,
-                width: FieldRenderer.LINE_WIDTH
-            });
-
-        // Bottom Right
-        this
-            .arc(right, bottom, r, Math.PI, Math.PI * 1.5)
-            .stroke({
-                color: FieldRenderer.LINE_COLOR,
-                width: FieldRenderer.LINE_WIDTH
             });
     }
 
