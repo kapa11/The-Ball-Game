@@ -31,6 +31,9 @@ export class Game {
     private readonly goalLimit: number;
     private readonly goalPauseDuration: number;
 
+    /** Decides who touches the ball last each step; see nextContactOrderReversed(). */
+    private contactOrderState = 1;
+
     static readonly PLAYER_BALL_RESTITUTION = 0.2;
     static readonly WALL_RESTITUTION = 0.6;
     static readonly PLAYER_WALL_RESTITUTION = 0.25;
@@ -200,6 +203,18 @@ export class Game {
         }
     }
 
+    /**
+     * The last player handled wins a contested ball, so always using joining order
+     * favours whichever team joined last. This gives each order half of the steps, in
+     * a fixed but irregular pattern: strict alternation would keep favouring one team
+     * whenever kicks repeat after an even number of steps, as the bots' do.
+     */
+    private nextContactOrderReversed(): boolean {
+        this.contactOrderState =
+            (Math.imul(this.contactOrderState, 1664525) + 1013904223) >>> 0;
+        return this.contactOrderState >= 0x80000000;
+    }
+
     private resetBallToCenter(): void {
         this.ball.physicsPosition = new Vector2(
             Field.WORLD_MARGIN_X + Field.PITCH_WIDTH / 2,
@@ -355,8 +370,12 @@ export class Game {
                 }
             }
 
-            for (const [id, playerData] of this.players) {
-                const input = inputs.get(id) ?? this.getNeutralInput();
+            const contactOrder = this.nextContactOrderReversed()
+                ? playerList.slice().reverse()
+                : playerList;
+
+            for (const playerData of contactOrder) {
+                const input = inputs.get(playerData.id) ?? this.getNeutralInput();
 
                 const ballWasInside = Field.isPointInsideArena(
                     this.ball.physicsPosition
