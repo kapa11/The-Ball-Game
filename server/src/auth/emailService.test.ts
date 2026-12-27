@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+    checkEmailDelivery,
     ensureFrontendCallbackUrl,
     resolveSmtpConfig,
     SmtpConfigurationError,
@@ -15,6 +16,20 @@ import {
 const VALID_TEST_SECRET = "b".repeat(48);
 
 describe("SMTP Configuration & Redirect Helpers", () => {
+    it("reports a mail server that cannot be reached instead of throwing", async (t) => {
+        t.mock.method(console, "error", () => {});
+        assert.equal(await checkEmailDelivery({}), false);
+        assert.equal(
+            await checkEmailDelivery({
+                SMTP_HOST: "127.0.0.1",
+                SMTP_PORT: "1",
+                SMTP_USER: "u",
+                SMTP_PASS: "p",
+            }),
+            false
+        );
+    });
+
     it("throws SmtpConfigurationError when required SMTP env vars are missing or invalid", () => {
         assert.throws(() => resolveSmtpConfig({}), SmtpConfigurationError);
         assert.throws(

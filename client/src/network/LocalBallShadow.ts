@@ -130,10 +130,11 @@ function clampRenderedBallPosition(
         };
     }
 
-    return {
-        x: clamp(renderX, pitchLeft, pitchRight),
-        y: clamp(renderY, pitchTop, pitchBottom),
-    };
+    return Field.clampToRoundedCorner(
+        clamp(renderX, pitchLeft, pitchRight),
+        clamp(renderY, pitchTop, pitchBottom),
+        r
+    );
 }
 
 /**

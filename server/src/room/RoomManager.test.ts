@@ -46,6 +46,28 @@ describe("RoomManager", () => {
         );
     });
 
+    it("limits wrong room passwords per player, also when sent all at once", async () => {
+        const manager = new RoomManager();
+        const guesser = makePlayer(2);
+        const access = { roomName: "Guess Me", password: "right" };
+        await manager.createRoom(makePlayer(1), { ...access, maxPlayers: 4 });
+
+        const guesses = await Promise.allSettled(
+            Array.from({ length: 30 }, () =>
+                manager.joinRoom(guesser, { ...access, password: "wrong" })
+            )
+        );
+        const refused = guesses.filter(
+            (g) => g.status === "rejected" && /Too many/.test(String(g.reason))
+        );
+        assert.equal(refused.length, 20);
+        await assert.rejects(() => manager.joinRoom(guesser, access), /Too many/);
+
+        // Other players are not affected.
+        const room = await manager.joinRoom(makePlayer(3), access);
+        assert.equal(room.players.length, 2);
+    });
+
     it("joins by room name and password, and rejects wrong password, nonexistent room, duplicate join, and full room", async () => {
         const manager = new RoomManager();
         const p1 = makePlayer(1);

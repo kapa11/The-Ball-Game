@@ -5,7 +5,7 @@ import { TEAM_NAMES } from "../rooms/roomTypes";
 import { background } from "../scene/background";
 import { bindPointing, escapeHtml, markChosen } from "../ui/list";
 
-export type PlayerMatchOutcome = "WIN" | "LOSS" | "DRAW" | "ABANDONED";
+export type PlayerMatchOutcome = "WIN" | "LOSS" | "DRAW" | "ABANDONED" | "PLAYING";
 
 export function computeMatchOutcome(
     status: MatchHistoryItem["status"],
@@ -15,6 +15,9 @@ export function computeMatchOutcome(
 ): PlayerMatchOutcome {
     if (status === "ABANDONED") {
         return "ABANDONED";
+    }
+    if (status !== "COMPLETED") {
+        return "PLAYING";
     }
     if (redScore === blueScore) {
         return "DRAW";
@@ -30,6 +33,7 @@ const OUTCOME_WORDS: Record<PlayerMatchOutcome, string> = {
     LOSS: "Lost",
     DRAW: "Drew",
     ABANDONED: "Abandoned",
+    PLAYING: "Playing",
 };
 
 function matchDate(item: MatchHistoryItem): Date {

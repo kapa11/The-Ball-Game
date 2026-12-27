@@ -53,6 +53,7 @@ const MIDDLE_Y = Field.WORLD_MARGIN_Y + HY;
 const SIZES_MATCH =
     Field.PITCH_WIDTH === 1050 &&
     Field.PITCH_HEIGHT === 680 &&
+    Field.CORNER_RADIUS === 50 &&
     Field.GOAL_OPENING === 120 &&
     Field.GOAL_DEPTH === 50 &&
     Field.PENALTY_AREA_DEPTH === 165 &&
@@ -165,6 +166,12 @@ export class MatchScene {
     get ok(): boolean {
         if (this.lostSince && performance.now() - this.lostSince > LOST_FOR * 1000) return false;
         return this.gl !== null && !this.broken;
+    }
+
+    /** How many pixels a pitch unit takes. The middle of the pitch is the middle of the canvas. */
+    get zoom(): number {
+        const { clientWidth, clientHeight } = this.canvas;
+        return Math.min(clientWidth / VIEW_WIDTH, clientHeight / VIEW_HEIGHT);
     }
 
     /** Hidden while something else draws the match. */

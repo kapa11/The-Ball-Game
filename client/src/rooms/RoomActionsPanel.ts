@@ -16,6 +16,7 @@ const FORM_ERRORS: Record<string, string> = {
     "A room with that name already exists": "That name is taken. Try another.",
     "Room not found": "Wrong room name or password.",
     "Incorrect room password": "Wrong room name or password.",
+    "Too many wrong passwords. Please wait a minute.": "Too many wrong passwords. Try again in a minute.",
     "Room is full": "That room is full.",
     "Match has already started in this room": "The match in that room has already started.",
 };

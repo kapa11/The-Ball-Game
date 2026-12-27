@@ -366,8 +366,8 @@ describe("Audit Remediation — Major Findings #1, #2, #3", () => {
 });
 
 describe("Audit Remediation — Minor Findings #1, #2, #3, #5", () => {
-    it("Minor #1: removes a departed human's original entity cleanly once an adopting teammate switches away or disconnects", () => {
-        // Case A: h2 adopts h1's entity, h1 disconnects, then h2 switches away -> h1's entity is removed!
+    it("Minor #1: hands a departed human's original entity to the computer once an adopting teammate switches away or disconnects", () => {
+        // Case A: h2 adopts h1's entity, h1 disconnects, then h2 switches away -> the computer takes h1's entity over
         const mm = new MatchManager({ autoTick: false, switchCooldownMs: 0 });
         const h1 = makeHuman(1);
         const h2 = makeHuman(2);
@@ -388,27 +388,27 @@ describe("Audit Remediation — Minor Findings #1, #2, #3, #5", () => {
         mm.removePlayer(h1.playerId);
         assert.equal(getGame(mm, created.matchId).players.has(h1.playerId), true);
 
-        // h2 switches away from h1.playerId -> h1.playerId MUST be removed completely (no AI ghost!)
+        // h2 switches away from h1.playerId -> with bots on, the computer keeps the team at full strength
         const sw2Away = mm.switchPlayerControl(h2.playerId);
         assert.equal(sw2Away.ok, true);
         assert.equal(
             getGame(mm, created.matchId).players.has(h1.playerId),
-            false,
-            "Departed human's original entity must be removed once released"
+            true,
+            "Departed human's original entity must stay on the pitch once released"
         );
         const ctrlSnap = mm.getMatchControlSnapshot(created.matchId)!;
-        assert.equal(ctrlSnap.entityControllers.has(h1.playerId), false);
-        assert.equal(ctrlSnap.aiControlledEntityIds.has(h1.playerId), false);
+        assert.equal(ctrlSnap.entityControllers.get(h1.playerId)?.type, "BOT");
+        assert.equal(ctrlSnap.aiControlledEntityIds.has(h1.playerId), true);
 
-        // Stepping BotManager also keeps BotManager state free of h1.playerId
+        // Stepping BotManager makes it play
         mm.tickMatch(created.matchId, DT);
         assert.equal(
             mm.getMatchBotStates(created.matchId).some((b) => b.botId === h1.playerId),
-            false
+            true
         );
 
-        // Case B: h1 reconnects (re-spawning h1.playerId), cross-swap happens again,
-        // h1 leaves, then h2 ALSO disconnects -> BOTH h1.playerId and h2.playerId are removed!
+        // Case B: h1 reconnects (taking h1.playerId back), cross-swap happens again,
+        // h1 leaves, then h2 ALSO disconnects -> the computer plays both
         mm.addPlayer(created.matchId, h1);
         assert.equal(getGame(mm, created.matchId).players.has(h1.playerId), true);
         // Ensure h2 is on its own entity first or switch h1 off h1.playerId
@@ -432,14 +432,53 @@ describe("Audit Remediation — Minor Findings #1, #2, #3, #5", () => {
         mm.removePlayer(h2.playerId);
         assert.equal(
             g.players.has(h1.playerId),
-            false,
-            "Adopted departed-human entity must be removed when adopter disconnects"
+            true,
+            "Adopted departed-human entity must stay when adopter disconnects"
         );
-        assert.equal(g.players.has(h2.playerId), false);
+        assert.equal(g.players.has(h2.playerId), true);
         const snapAfterBoth = mm.getMatchControlSnapshot(created.matchId)!;
-        assert.equal(snapAfterBoth.entityControllers.has(h1.playerId), false);
-        assert.equal(snapAfterBoth.aiControlledEntityIds.has(h1.playerId), false);
-        assert.equal(snapAfterBoth.entityControllers.has(h2.playerId), false);
+        assert.equal(snapAfterBoth.aiControlledEntityIds.has(h1.playerId), true);
+        assert.equal(snapAfterBoth.aiControlledEntityIds.has(h2.playerId), true);
+    });
+
+    it("Minor #1 (voluntary leave): removes an adopted human's original entity once the adopting teammate switches away", () => {
+        const mm = new MatchManager({ autoTick: false, switchCooldownMs: 0 });
+        const h1 = makeHuman(1);
+        const h2 = makeHuman(2);
+        const created = mm.createMatch({ fillWithBots: true });
+        mm.addPlayer(created.matchId, h1, "RED");
+        mm.addPlayer(created.matchId, h2, "RED");
+        mm.fillRemainingSlotsWithBots(created.matchId, 6);
+        mm.startMatch(created.matchId);
+
+        const g = getGame(mm, created.matchId);
+        // h1 switches to bot:red:1, then h2 adopts h1's original entity.
+        assert.equal(mm.switchPlayerControl(h1.playerId).ok, true);
+        g.ball.physicsPosition = new Vector2(PITCH_MIN_X + 200, PITCH_MIN_Y + 200);
+        g.players.get(h1.playerId)!.body.physicsPosition = new Vector2(
+            PITCH_MIN_X + 210,
+            PITCH_MIN_Y + 200
+        );
+        for (const [id, p] of g.players) {
+            if (p.team === "RED" && id !== h1.playerId) {
+                p.body.physicsPosition = new Vector2(PITCH_MIN_X + 60, PITCH_MIN_Y + 60);
+            }
+        }
+        const adopt = mm.switchPlayerControl(h2.playerId);
+        assert.equal(adopt.ok, true);
+        if (adopt.ok) assert.equal(adopt.controlledEntityId, h1.playerId);
+
+        // h1 voluntarily leaves: entity stays while h2 actively controls it.
+        mm.removePlayer(h1.playerId, { voluntary: true });
+        assert.equal(g.players.has(h1.playerId), true);
+
+        // Once h2 switches away, h1's permanently departed entity is cleanly removed.
+        const switchAway = mm.switchPlayerControl(h2.playerId);
+        assert.equal(switchAway.ok, true);
+        assert.equal(g.players.has(h1.playerId), false);
+        const ctrlSnap = mm.getMatchControlSnapshot(created.matchId)!;
+        assert.equal(ctrlSnap.entityControllers.has(h1.playerId), false);
+        assert.equal(ctrlSnap.aiControlledEntityIds.has(h1.playerId), false);
     });
 
     it("Minor #2: urgentDanger triggers role allocation only on rising edge of entering danger zone", () => {
@@ -815,9 +854,13 @@ describe("Audit Remediation — Coverage Gaps A, B, C, D", () => {
         game.addPlayer("bot:blue:1", "BLUE");
         game.matchState.state = GameState.PLAYING;
 
+        // As deep in the rounded corner as the ball fits.
+        const deepest =
+            Field.CORNER_RADIUS -
+            (Field.CORNER_RADIUS - Ball.BALL_RADIUS) / Math.SQRT2;
         const cornerPos = new Vector2(
-            PITCH_MAX_X - Ball.BALL_RADIUS - 1,
-            PITCH_MIN_Y + Ball.BALL_RADIUS + 1
+            PITCH_MAX_X - deepest,
+            PITCH_MIN_Y + deepest
         );
         game.ball.physicsPosition = new Vector2(cornerPos.x, cornerPos.y);
         game.ball.velocity = new Vector2(0, 0);

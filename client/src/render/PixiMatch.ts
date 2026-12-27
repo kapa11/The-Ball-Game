@@ -1,4 +1,4 @@
-import { type Application, Container } from "pixi.js";
+import { Application, Container } from "pixi.js";
 import type { SimulationSnapshot } from "../../../shared/game/game/SimulationSnapshot.ts";
 import { BallRenderer } from "./BallRenderer";
 import { FieldRenderer } from "./FieldRenderer";
@@ -6,7 +6,10 @@ import { PlayerRenderer } from "./PlayerRenderer";
 import type { StadiumEventBus } from "./stadium/StadiumEvents";
 import { StadiumRenderer } from "./stadium/StadiumRenderer";
 
-/** The simpler PixiJS drawing of a match, for browsers where MatchScene can't draw. */
+/**
+ * The simpler PixiJS drawing of a match, for browsers where MatchScene can't draw.
+ * Import it only with import(), so PixiJS is downloaded only by the browsers that need it.
+ */
 export class PixiMatch {
     private readonly app: Application;
     private readonly worldContainer = new Container();
@@ -17,7 +20,23 @@ export class PixiMatch {
     private readonly ballRenderer = new BallRenderer();
     private readonly onResize = () => this.layoutWorld();
 
-    constructor(app: Application, events: StadiumEventBus) {
+    static async create(viewport: HTMLElement, events: StadiumEventBus): Promise<PixiMatch> {
+        const app = new Application();
+        await app.init({
+            resizeTo: viewport,
+            backgroundColor: 0x070b09,
+            antialias: true,
+            autoDensity: true,
+            resolution: Math.min(window.devicePixelRatio || 1, 2),
+            // update() draws, so it stays in step with the match.
+            autoStart: false,
+        });
+        // First, so it stays under the words at the end of the match.
+        viewport.prepend(app.canvas);
+        return new PixiMatch(app, events);
+    }
+
+    private constructor(app: Application, events: StadiumEventBus) {
         this.app = app;
         this.stadiumRenderer = new StadiumRenderer(events);
         this.entitiesLayer.addChild(this.ballRenderer);
@@ -31,6 +50,11 @@ export class PixiMatch {
         this.app.stage.addChild(this.worldContainer);
         this.layoutWorld();
         this.app.renderer.on("resize", this.onResize);
+    }
+
+    /** How many pixels a pitch unit takes. */
+    get zoom(): number {
+        return this.worldContainer.scale.x;
     }
 
     private layoutWorld(): void {
@@ -83,6 +107,7 @@ export class PixiMatch {
 
         // Update stadium crowd waves and floodlight pulses.
         this.stadiumRenderer.update(dt);
+        this.app.render();
     }
 
     destroy(): void {
@@ -93,5 +118,6 @@ export class PixiMatch {
         this.stadiumRenderer.destroy();
         this.app.stage.removeChild(this.worldContainer);
         this.worldContainer.destroy({ children: true });
+        this.app.destroy(true, { children: true });
     }
 }

@@ -51,11 +51,29 @@ export interface BetterAuthConfig {
     clientOrigin: string;
     isHttps: boolean;
     sameSite: "lax" | "none";
+    trustedProxies: string[];
 }
 
 const MIN_SECRET_LENGTH = 32;
 const DEFAULT_LOCAL_BASE_URL = "http://localhost:3000";
 const DEFAULT_LOCAL_CLIENT_ORIGIN = "http://localhost:5173";
+const DEFAULT_TRUSTED_PROXIES = ["127.0.0.1/8", "::1"];
+
+export function resolveTrustedProxies(
+    env: Record<string, string | undefined> = process.env
+): string[] {
+    const raw = env.TRUSTED_PROXIES?.trim();
+    if (!raw) {
+        return [...DEFAULT_TRUSTED_PROXIES];
+    }
+    const configured = raw
+        .split(",")
+        .map((entry) => entry.trim())
+        .filter((entry) => entry.length > 0);
+    return configured.length > 0
+        ? Array.from(new Set([...DEFAULT_TRUSTED_PROXIES, ...configured]))
+        : [...DEFAULT_TRUSTED_PROXIES];
+}
 
 export function resolveBetterAuthConfig(
     env: Record<string, string | undefined> = process.env
@@ -112,6 +130,7 @@ export function resolveBetterAuthConfig(
         clientOrigin: parsedClientOrigin.origin,
         isHttps,
         sameSite,
+        trustedProxies: resolveTrustedProxies(env),
     };
 }
 
@@ -182,6 +201,9 @@ export function createBetterAuthInstance(
                 });
             },
         },
+        // Better Auth's own limits, such as 3 sign-in attempts in 10 seconds from one
+        // address. By default they apply only when NODE_ENV is "production".
+        rateLimit: { enabled: true },
         plugins: [bearer()],
         advanced: {
             useSecureCookies: config.isHttps,
@@ -189,6 +211,10 @@ export function createBetterAuthInstance(
                 httpOnly: true,
                 secure: config.isHttps,
                 sameSite: config.sameSite,
+            },
+            ipAddress: {
+                ipAddressHeaders: ["x-forwarded-for", "x-real-ip"],
+                trustedProxies: config.trustedProxies,
             },
             database: {
                 generateId: () => randomUUID(),

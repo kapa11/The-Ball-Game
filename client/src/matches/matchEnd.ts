@@ -20,7 +20,7 @@ export interface MatchEnd {
  */
 export function showMatchEnd(host: HTMLElement, { winner, ballHigh, seconds, onDone }: MatchEnd): () => void {
     const words = document.createElement("div");
-    words.className = "tbg-match-end";
+    words.className = "tbg-match-words tbg-match-end";
     if (winner) words.dataset.team = winner.toLowerCase();
     if (ballHigh) words.dataset.low = "";
     words.innerHTML = `<strong role="status">${winner ? `${TEAM_NAMES[winner]} wins` : "Draw"}</strong>`;

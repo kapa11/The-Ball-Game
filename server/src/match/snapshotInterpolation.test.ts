@@ -527,13 +527,15 @@ describe("M8.2 Client SnapshotInterpolator", () => {
             1000
         );
         const pitchOut = pitchInterp.sample(1200)!;
-        assert.equal(
-            pitchOut.players[0].x,
-            Field.WORLD_MARGIN_X + Player.PLAYER_RADIUS
+        // The corner is rounded, so the player stops where the curve does.
+        const deepest =
+            Field.CORNER_RADIUS -
+            (Field.CORNER_RADIUS - Player.PLAYER_RADIUS) / Math.SQRT2;
+        assert.ok(
+            Math.abs(pitchOut.players[0].x - (Field.WORLD_MARGIN_X + deepest)) < 1e-6
         );
-        assert.equal(
-            pitchOut.players[0].y,
-            Field.WORLD_MARGIN_Y + Player.PLAYER_RADIUS
+        assert.ok(
+            Math.abs(pitchOut.players[0].y - (Field.WORLD_MARGIN_Y + deepest)) < 1e-6
         );
         assert.equal(
             pitchOut.ball.x,

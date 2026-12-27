@@ -15,6 +15,10 @@ export interface MatchResultsFallback {
     redScore: number;
     blueScore: number;
     reason?: string;
+    /** True when the client missed the terminal match event while offline and only has an estimate until the DB loads. */
+    uncertainStatus?: boolean;
+    /** Whether returning to the existing room lobby for a rematch is possible. */
+    canPlayAgain?: boolean;
     /** Who was in the room when the match started, in case the saved match can't be loaded. */
     players?: RoomPlayer[];
 }
@@ -49,6 +53,7 @@ export class MatchResultsUI {
     private readonly user: AuthenticatedUser;
     private readonly fallback: MatchResultsFallback;
     private readonly result: Promise<Match | null>;
+    private readonly onPlayAgain: () => void;
     private readonly onReturnToDashboard: () => void;
     private readonly onSignOut: () => void;
     private rootEl: HTMLElement | null = null;
@@ -60,6 +65,7 @@ export class MatchResultsUI {
         user: AuthenticatedUser,
         fallback: MatchResultsFallback,
         callbacks: {
+            onPlayAgain: () => void;
             onReturnToDashboard: () => void;
             onSignOut: () => void;
         },
@@ -69,6 +75,7 @@ export class MatchResultsUI {
         this.container = container;
         this.user = user;
         this.fallback = fallback;
+        this.onPlayAgain = callbacks.onPlayAgain;
         this.onReturnToDashboard = callbacks.onReturnToDashboard;
         this.onSignOut = callbacks.onSignOut;
     }
@@ -106,18 +113,26 @@ export class MatchResultsUI {
             : (this.fallback.players ?? []).map((p) => ({ ...p, left: false }));
 
         const me = players.find((p) => p.playerId === this.user.playerId);
+        const statusUncertain = !saved && this.fallback.uncertainStatus === true;
         const outcome =
-            me || status === "ABANDONED"
+            !statusUncertain && (me || status === "ABANDONED")
                 ? computeMatchOutcome(status, me?.team ?? "RED", redScore, blueScore)
                 : null;
-        const note =
-            status === "ABANDONED"
-                ? this.fallback.reason === "Match initialization failed"
-                    ? "The match couldn’t start."
+        const note = statusUncertain
+            ? "The final result is still loading. Check your match history shortly."
+            : status === "ABANDONED"
+              ? this.fallback.reason === "Match initialization failed"
+                  ? "The match couldn’t start."
+                  : this.fallback.reason === "Server restarted"
+                    ? "The game’s server restarted."
                     : "Everyone left before the end."
-                : saved
-                  ? ""
-                  : "The result is still being saved. It will show in your match history soon.";
+              : saved
+                ? ""
+                : "The result is still being saved. It will show in your match history soon.";
+
+        const showPlayAgain =
+            this.fallback.canPlayAgain !== false &&
+            this.fallback.reason !== "Server restarted";
 
         const team = (name: RoomTeam, own: number, other: number) => {
             const list = players.filter((p) => p.team === name);
@@ -130,17 +145,25 @@ export class MatchResultsUI {
         root.innerHTML = frame({
             corner: `<button type="button" class="tbg-page-quiet" id="tbg-results-signout">Sign out</button>`,
             top: `
-                <h1 class="tbg-page-title--big" tabindex="-1" ${outcome ? `data-outcome="${outcome}"` : ""}>${outcome ? OUTCOME_TITLES[outcome] : "Full time"}</h1>
+                <h1 class="tbg-page-title--big" tabindex="-1" ${outcome ? `data-outcome="${outcome}"` : ""}>${outcome ? OUTCOME_TITLES[outcome] : statusUncertain ? "Match ended" : "Full time"}</h1>
                 ${note ? `<p class="tbg-page-note">${note}</p>` : ""}
             `,
             left: team("RED", redScore, blueScore),
             right: team("BLUE", blueScore, redScore),
-            low: `<button type="button" class="tbg-page-main" id="tbg-results-dashboard-btn">Back to the menu</button>`,
+            low: showPlayAgain
+                ? `
+                <button type="button" class="tbg-page-main" id="tbg-results-again-btn">Play again</button>
+                <div class="tbg-page-links">
+                    <button type="button" class="tbg-page-quiet" id="tbg-results-dashboard-btn">Back to the menu</button>
+                </div>
+            `
+                : `<button type="button" class="tbg-page-main" id="tbg-results-dashboard-btn">Back to the menu</button>`,
         });
-        background.show("score", root, { seats: goalPanels(redScore, blueScore) });
-        // Not the button: a player may still be pressing Space to kick.
-        root.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
-
+        root.querySelector("#tbg-results-again-btn")?.addEventListener("click", () => {
+            if (this.isLeaving) return;
+            this.isLeaving = true;
+            this.onPlayAgain();
+        });
         const back = root.querySelector<HTMLButtonElement>("#tbg-results-dashboard-btn");
         const signOut = root.querySelector<HTMLButtonElement>("#tbg-results-signout");
         back?.addEventListener("click", () => {
@@ -158,6 +181,11 @@ export class MatchResultsUI {
                 this.onSignOut();
             }
         });
+
+        // After the buttons, so they work even if the ball can't be drawn.
+        background.show("score", root, { seats: goalPanels(redScore, blueScore) });
+        // Not the button: a player may still be pressing Space to kick.
+        root.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
     }
 
     private getPlayerMarkup(player: ResultPlayer): string {

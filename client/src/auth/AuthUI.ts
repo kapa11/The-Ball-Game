@@ -274,8 +274,11 @@ export class AuthUI {
                 `
                 <h1>Check your email</h1>
                 <p class="tbg-page-note">If ${escapeHtml(this.pendingEmail)} has an account, we’ve sent it a link.</p>
+                <p class="tbg-page-note">No email? Check spam, or send it again.</p>
+                ${this.getBannersMarkup()}
                 <button type="button" class="tbg-page-main" id="tbg-back-signin">Back to sign in</button>
                 <div class="tbg-page-links">
+                    <button type="button" class="tbg-page-quiet" id="tbg-reset-resend-btn">Send it again</button>
                     <button type="button" class="tbg-page-quiet" id="tbg-request-new-reset">Use a different email</button>
                 </div>
                 `
@@ -400,6 +403,9 @@ export class AuthUI {
         requestNewResetBtn?.addEventListener("click", () => {
             this.switchMode("forgot-password");
         });
+
+        const resetResendBtn = screen.querySelector<HTMLButtonElement>("#tbg-reset-resend-btn");
+        resetResendBtn?.addEventListener("click", () => void this.handleResendReset(resetResendBtn));
 
         signInResendBtn?.addEventListener("click", () => {
             const emailInput = screen.querySelector<HTMLInputElement>("#tbg-email");
@@ -807,6 +813,24 @@ export class AuthUI {
         } catch {
             this.showError(EMAIL_NOT_SENT);
             this.setLoadingState(false);
+        }
+    }
+
+    private async handleResendReset(button: HTMLButtonElement): Promise<void> {
+        this.clearError();
+        this.clearSuccess();
+        button.disabled = true;
+        try {
+            const response = await auth.requestPasswordReset({
+                email: this.pendingEmail,
+                redirectTo: getPasswordResetRedirectUrl(),
+            });
+            if (response.error) this.showError(EMAIL_NOT_SENT);
+            else this.showSuccess("Sent again.");
+        } catch {
+            this.showError(EMAIL_NOT_SENT);
+        } finally {
+            button.disabled = false;
         }
     }
 

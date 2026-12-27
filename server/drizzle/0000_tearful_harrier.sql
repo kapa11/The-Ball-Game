@@ -1,3 +1,6 @@
+-- Stand-in for the old Neon Auth table, so an empty database can be set up. 0002 stops using it.
+CREATE SCHEMA IF NOT EXISTS "neon_auth";--> statement-breakpoint
+CREATE TABLE IF NOT EXISTS "neon_auth"."user" ("id" uuid PRIMARY KEY);--> statement-breakpoint
 CREATE TYPE "public"."match_status" AS ENUM('WAITING', 'PLAYING', 'COMPLETED', 'ABANDONED');--> statement-breakpoint
 CREATE TYPE "public"."team" AS ENUM('RED', 'BLUE');--> statement-breakpoint
 CREATE TABLE "match_players" (

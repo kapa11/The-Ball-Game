@@ -147,6 +147,8 @@ interface ActiveMatch {
     participants: Map<string, MatchParticipant>;
     /** Entities originally spawned as runtime bots (used for persistence/counting only). */
     botIds: Set<string>;
+    /** Human players who permanently left (voluntary Leave Match or expired grace period). */
+    permanentlyDepartedHumanIds: Set<string>;
     /** Explicit authoritative controller ownership per simulation entity. */
     entityControllers: Map<string, EntityController>;
     /** Currently controlled entity ID per connected human participant. */
@@ -398,6 +400,7 @@ export class MatchManager {
             lastProcessedInputTicks: new Map<string, number>(),
             participants: new Map<string, MatchParticipant>(),
             botIds: new Set<string>(),
+            permanentlyDepartedHumanIds: new Set<string>(),
             entityControllers: new Map<string, EntityController>(),
             humanControlledEntity: new Map<string, string>(),
             humanControlEpoch: new Map<string, number>(),
@@ -720,6 +723,7 @@ export class MatchManager {
             existingParticipant.leftAt = null;
             existingParticipant.username = player.username;
             existingParticipant.displayName = player.displayName;
+            match.permanentlyDepartedHumanIds.delete(player.playerId);
 
             this.releaseHumanSwitchReservations(match, player.playerId);
 
@@ -919,7 +923,19 @@ export class MatchManager {
         return added;
     }
 
-    public removePlayer(playerId: string): MatchSummaryPayload | null {
+    /**
+     * Takes a player out of their match. The match ends once no human is connected,
+     * unless `keepMatchOpen` says that someone can still come back to it. The caller
+     * must then abandon the match itself if nobody does.
+     *
+     * When `voluntary` is true, the player has permanently left (not merely dropped
+     * for the reconnect grace window), so their original entity is removed once
+     * released even in bot-enabled matches.
+     */
+    public removePlayer(
+        playerId: string,
+        options: { keepMatchOpen?: boolean; voluntary?: boolean } = {}
+    ): MatchSummaryPayload | null {
         if (isBotPlayerId(playerId)) {
             return null;
         }
@@ -944,6 +960,9 @@ export class MatchManager {
             participant.connected = false;
             participant.leftAt = new Date(this.wallClockNow());
         }
+        if (options.voluntary) {
+            match.permanentlyDepartedHumanIds.add(playerId);
+        }
 
         // Release all switching reservations & invalidate control epoch for this human.
         this.releaseHumanSwitchReservations(match, playerId);
@@ -953,10 +972,7 @@ export class MatchManager {
         );
         match.lastSwitchAtMsByHuman.delete(playerId);
 
-        // If this human was controlling a different entity:
-        // - If that entity belonged to another already-departed human, remove it cleanly
-        //   now that no connected human controls it.
-        // - Otherwise (bot or connected human's entity), return it to AI control cleanly.
+        // Release the entity this human was controlling, if it was not their own.
         const controlledEntityId = match.humanControlledEntity.get(playerId);
         match.humanControlledEntity.delete(playerId);
         if (
@@ -964,22 +980,17 @@ export class MatchManager {
             controlledEntityId !== playerId &&
             match.game.players.has(controlledEntityId)
         ) {
-            if (this.isDepartedHumanOriginalEntity(match, controlledEntityId)) {
-                this.removeEntityFromMatch(match, controlledEntityId);
-            } else {
-                this.assignEntityToAi(match, controlledEntityId);
-                this.resetEntityInputTracking(match, controlledEntityId);
-            }
+            this.releaseEntity(match, controlledEntityId);
         }
 
-        // Follow the existing disconnect lifecycle policy for the human's original entity,
-        // unless another connected human teammate is actively controlling it.
+        // Release the human's original entity too, unless another connected human
+        // teammate is actively controlling it.
         const origController = match.entityControllers.get(playerId);
         const controlledByAnotherHuman =
             origController?.type === "HUMAN" &&
             origController.humanPlayerId !== playerId;
-        if (!controlledByAnotherHuman) {
-            this.removeEntityFromMatch(match, playerId);
+        if (!controlledByAnotherHuman && match.game.players.has(playerId)) {
+            this.releaseEntity(match, playerId);
         }
 
         const summaryAfterLeave = this.toSummary(match);
@@ -994,12 +1005,15 @@ export class MatchManager {
         // Match abandonment depends strictly on connected human participants,
         // never on runtime bot entities.
         if (
-            (match.status === "PLAYING" || match.status === "WAITING") &&
+            (match.status === "WAITING" ||
+                (match.status === "PLAYING" && !options.keepMatchOpen)) &&
             this.countConnectedHumans(match) === 0
         ) {
             const reason =
                 match.status === "PLAYING"
-                    ? "All players disconnected"
+                    ? options.voluntary
+                        ? "All players left"
+                        : "All players disconnected"
                     : "All players left before match started";
             return this.abandonMatch(matchId, reason);
         }
@@ -1382,10 +1396,14 @@ export class MatchManager {
             emittedSnapshot = this.buildMatchSnapshot(match, stepServerTimeMs);
             this.emitMatchSnapshot(match, emittedSnapshot);
             this.completeMatch(match.id);
-        } else if ((wasPlaying && hadKick) || goalScored) {
-            // Immediately broadcast kick (during PLAYING only) and goal events,
-            // bypassing the periodic tick cadence. Uses the current simulation tick
-            // without incrementing it.
+        } else if (
+            (wasPlaying && hadKick) ||
+            goalScored ||
+            (wasPlaying && currentPhase === GameState.RESETTING)
+        ) {
+            // Immediately broadcast kick (during PLAYING only), goal events, and
+            // direct PLAYING -> RESETTING transitions (e.g. stuck-ball kickoff reset)
+            // so 30 Hz clients never miss a 1-tick RESETTING phase before kickoff teleport.
             emittedSnapshot = this.buildMatchSnapshot(match, stepServerTimeMs);
             this.emitMatchSnapshot(match, emittedSnapshot);
         }
@@ -1618,6 +1636,65 @@ export class MatchManager {
             controllerId: `ai:${entityId}`,
         });
         match.aiControlledEntityIds.add(entityId);
+    }
+
+    /**
+     * Marks a previously disconnected human as permanently departed (e.g. after
+     * their reconnect grace window expires) so their original entity is removed
+     * once no connected human teammate controls it.
+     */
+    public markPlayerPermanentlyDeparted(
+        playerId: string,
+        matchId?: string | null
+    ): void {
+        if (isBotPlayerId(playerId)) {
+            return;
+        }
+
+        const resolvedMatchId =
+            matchId ?? this.playerToMatchId.get(playerId) ?? null;
+        if (!resolvedMatchId) {
+            return;
+        }
+
+        const match = this.activeMatches.get(resolvedMatchId);
+        if (!match) {
+            return;
+        }
+
+        const participant = match.participants.get(playerId);
+        if (!participant || participant.isBot || participant.connected) {
+            return;
+        }
+
+        match.permanentlyDepartedHumanIds.add(playerId);
+
+        const controller = match.entityControllers.get(playerId);
+        const controlledByAnotherHuman =
+            controller?.type === "HUMAN" &&
+            controller.humanPlayerId !== playerId;
+        if (!controlledByAnotherHuman && match.game.players.has(playerId)) {
+            this.removeEntityFromMatch(match, playerId);
+        }
+    }
+
+    /**
+     * Gives up human control of an entity. The computer takes over for bot entities
+     * and for temporarily disconnected humans in bot-enabled matches (so their team
+     * stays at full strength during reconnect). A departed human's own entity is
+     * removed when bots are disabled OR when that human permanently left.
+     */
+    private releaseEntity(match: ActiveMatch, entityId: string): void {
+        if (
+            this.isDepartedHumanOriginalEntity(match, entityId) &&
+            (!match.settings.fillWithBots ||
+                match.permanentlyDepartedHumanIds.has(entityId))
+        ) {
+            this.removeEntityFromMatch(match, entityId);
+            return;
+        }
+        this.assignEntityToAi(match, entityId);
+        this.resetEntityInputTracking(match, entityId);
     }
 
     private isDepartedHumanOriginalEntity(
@@ -1939,15 +2016,8 @@ export class MatchManager {
         }
 
         // Step 6 & 7: Atomically exchange controller assignments & update aiControlledEntityIds.
-        // If the released entity belonged to an already-departed human who is no longer
-        // connected, remove it cleanly rather than leaving a permanent AI ghost on pitch.
         this.assignEntityToHuman(match, targetEntityId, humanPlayerId);
-        if (this.isDepartedHumanOriginalEntity(match, currentEntityId)) {
-            this.removeEntityFromMatch(match, currentEntityId);
-        } else {
-            this.assignEntityToAi(match, currentEntityId);
-            this.resetEntityInputTracking(match, currentEntityId);
-        }
+        this.releaseEntity(match, currentEntityId);
 
         const nextEpoch = (match.humanControlEpoch.get(humanPlayerId) ?? 0) + 1;
         match.humanControlEpoch.set(humanPlayerId, nextEpoch);
@@ -1996,6 +2066,13 @@ export class MatchManager {
                     match.lastProcessedInputTicks.get(player.id) ?? 0,
             })),
         };
+    }
+
+    /** Ends every match, so that each one is saved before the server stops. */
+    public abandonAllMatches(reason: string): void {
+        for (const matchId of Array.from(this.activeMatches.keys())) {
+            this.abandonMatch(matchId, reason);
+        }
     }
 
     public shutdown(): void {

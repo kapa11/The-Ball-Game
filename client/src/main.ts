@@ -3,9 +3,9 @@ import "@fontsource/chakra-petch/500.css";
 import "@fontsource/chakra-petch/700.css";
 import "@fontsource/orbitron/400.css";
 import "./style.css";
-import { Application } from "pixi.js";
 import { Field } from "../../shared/game/objects/Field.ts";
 import { GameClient } from "./GameClient";
+import { runEveryFrame } from "./frameLoop";
 import { auth } from "./auth/auth";
 import {
     AuthUI,
@@ -22,6 +22,8 @@ import { getMyProfile, ProfileApiError } from "./api/profile";
 import { DashboardUI } from "./dashboard/DashboardUI";
 import { RoomLobbyUI } from "./lobby/RoomLobbyUI";
 import { MatchDetailUI } from "./matches/MatchDetailUI";
+import { showGoal } from "./matches/goalMessage";
+import { watchMatchConnection } from "./matches/matchConnection";
 import { showMatchEnd } from "./matches/matchEnd";
 import {
     loadMatchResult,
@@ -31,7 +33,8 @@ import {
 import { DRAW_SECONDS, WIN_SECONDS } from "./render/match/crowdSettings";
 import { SocketClient } from "./network/SocketClient";
 import type { HistoryPlace } from "./matches/MatchHistoryPanel";
-import { TEAM_NAMES, type RoomSessionState } from "./rooms/roomTypes";
+import { describeRoomError } from "./rooms/roomErrors";
+import { playerLabel, TEAM_NAMES, type RoomSessionState } from "./rooms/roomTypes";
 import { background } from "./scene/background";
 import { watchKeyboard } from "./ui/focus";
 import { frame } from "./ui/page";
@@ -51,11 +54,11 @@ function formatMatchClock(remainingSeconds: number): string {
     return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
 }
 
-async function startGame(
+function startGame(
     user: AuthenticatedUser,
     room: RoomSessionState,
     matchId: string
-): Promise<void> {
+): void {
     if (gameStarted) return;
     closeScreen();
     gameStarted = true;
@@ -71,11 +74,13 @@ async function startGame(
 
     let tornDown = false;
     let isLeaving = false;
-    let app: Application | null = null;
     let gameClient: GameClient | null = null;
+    let stopFrames: (() => void) | null = null;
     /** Between the end of the match and the results. */
     let stopEnding: (() => void) | null = null;
     let ballHigh = false;
+    let stopGoal: (() => void) | null = null;
+    let stopWatching: (() => void) | null = null;
 
     // Plain text over the crowd, above the pitch: the room, the score and clock, and the ways out.
     const topBar = document.createElement("div");
@@ -160,10 +165,6 @@ async function startGame(
         }
     };
 
-    const onTick = (ticker: { deltaMS: number }) => {
-        gameClient?.update(ticker.deltaMS / 1000);
-    };
-
     const teardownGame = () => {
         if (tornDown) return;
         tornDown = true;
@@ -172,19 +173,14 @@ async function startGame(
             hudNoticeTimer = null;
         }
         stopEnding?.();
+        stopGoal?.();
+        stopWatching?.();
 
-        if (app) {
-            app.ticker.remove(onTick);
-        }
+        stopFrames?.();
 
         if (gameClient) {
             gameClient.destroy();
             gameClient = null;
-        }
-
-        if (app) {
-            app.destroy(true, { children: true });
-            app = null;
         }
 
         topBar.remove();
@@ -192,6 +188,36 @@ async function startGame(
         gameStarted = false;
     };
     closeScreen = teardownGame;
+
+    stopWatching = watchMatchConnection(gameViewport, {
+        socketClient,
+        matchId,
+        onEnded: () => {
+            if (isLeaving) return;
+            // The saved result has the authoritative outcome and score; mark status
+            // uncertain so an offline abandonment isn't mislabeled if DB loading lags.
+            const last = {
+                matchId,
+                status: "COMPLETED" as const,
+                uncertainStatus: true,
+                redScore: lastRenderedRed,
+                blueScore: lastRenderedBlue,
+                players: room.players,
+            };
+            teardownGame();
+            showMatchResults(user, last);
+        },
+        onNewMatch: (nextRoom, nextMatchId) => {
+            if (isLeaving) return;
+            teardownGame();
+            startGame(user, nextRoom, nextMatchId);
+        },
+        onMenu: () => {
+            if (isLeaving) return;
+            teardownGame();
+            showDashboard(user, undefined, socketClient.leaveRoom().catch(() => {}));
+        },
+    });
 
     leaveBtn?.addEventListener("click", async () => {
         if (isLeaving || tornDown) return;
@@ -218,9 +244,7 @@ async function startGame(
             leaveBtn.disabled = false;
             leaveBtn.textContent = "Leave match";
             showHudError(
-                err instanceof Error
-                    ? err.message
-                    : "Unable to leave match. Please try again."
+                describeRoomError(err, {}, "You couldn’t leave the match. Please try again.")
             );
         }
     });
@@ -245,34 +269,16 @@ async function startGame(
         }
     });
 
-    // Initialize PixiJS sized to the full-viewport match container.
-    const pixiApp = new Application();
-
-    await pixiApp.init({
-        resizeTo: gameViewport,
-        backgroundColor: 0x070b09,
-        antialias: true,
-        autoDensity: true,
-        resolution: Math.min(window.devicePixelRatio || 1, 2),
-    });
-
-    // If the player left or signed out while PixiJS was initializing, clean up immediately.
-    if (tornDown) {
-        pixiApp.destroy(true, { children: true });
-        return;
-    }
-
-    app = pixiApp;
-    gameViewport.appendChild(app.canvas);
-
-    gameClient = new GameClient(app, gameViewport, socketClient, matchId, {
+    gameClient = new GameClient(gameViewport, socketClient, matchId, {
         onControlChanged: (info) => {
             if (tornDown || !controlLabelEl) return;
             if (!showBotSwitchHint && !info.isBotEntity) {
                 controlLabelEl.hidden = true;
                 return;
             }
-            const who = info.isBotEntity ? info.controlledDisplayName : "You";
+            const who = info.isBotEntity
+                ? playerLabel({ displayName: info.controlledDisplayName, isBot: true })
+                : "You";
             controlLabelEl.textContent = `${who} · [Q] Switch`;
             controlLabelEl.hidden = false;
             if (hudErrorEl) {
@@ -285,6 +291,11 @@ async function startGame(
                 return;
             }
             showHudError(info.error, 2_000);
+        },
+        onDrawingFailed: () => {
+            if (tornDown) return;
+            // Longer than the wait before it tries again, so it stays until that works.
+            showHudError("The match can't be drawn. Trying again...", 5_000);
         },
         onSnapshot: (snapshot) => {
             if (tornDown) return;
@@ -324,8 +335,15 @@ async function startGame(
                 }
             }
         },
+        onGoal: (team) => {
+            stopGoal?.();
+            stopGoal = showGoal(gameViewport, team);
+        },
         onMatchEnded: (info) => {
             if (tornDown) return;
+            stopGoal?.();
+            // From here on nothing needs the connection.
+            stopWatching?.();
             const openResults = (result?: ReturnType<typeof loadMatchResult>) => {
                 teardownGame();
                 showMatchResults(user, { ...info, players: room.players }, result);
@@ -349,7 +367,7 @@ async function startGame(
             const stopListening = socketClient.onMatchStarting((next) => {
                 if (next.matchId === info.matchId || isLeaving) return;
                 teardownGame();
-                void startGame(user, next.room, next.matchId);
+                startGame(user, next.room, next.matchId);
             });
             stopEnding = () => {
                 stopWords();
@@ -359,7 +377,7 @@ async function startGame(
         },
     });
 
-    app.ticker.add(onTick);
+    stopFrames = runEveryFrame((dt) => gameClient?.update(dt));
 }
 
 function showAuthScreen(
@@ -409,8 +427,15 @@ function showProfileSetup(context: ProfileSetupContext): void {
     profileSetupUI.mount();
 }
 
-/** The main menu, or match history when the player is coming back from a match's details. */
-function showDashboard(user: AuthenticatedUser, history?: HistoryPlace): void {
+/**
+ * The main menu, or match history when the player is coming back from a match's details.
+ * `leaving` is a room that the player is still leaving, which must not open again meanwhile.
+ */
+function showDashboard(
+    user: AuthenticatedUser,
+    history?: HistoryPlace,
+    leaving?: Promise<void>
+): void {
     closeScreen();
     appContainer.innerHTML = "";
 
@@ -419,8 +444,10 @@ function showDashboard(user: AuthenticatedUser, history?: HistoryPlace): void {
 
     let unsubRestoredRoom: (() => void) | null = null;
     let unsubRestoredMatch: (() => void) | null = null;
+    let closed = false;
 
     const cleanupDashboardListeners = () => {
+        closed = true;
         if (unsubRestoredRoom) {
             unsubRestoredRoom();
             unsubRestoredRoom = null;
@@ -433,12 +460,14 @@ function showDashboard(user: AuthenticatedUser, history?: HistoryPlace): void {
 
     const dashboardUI = new DashboardUI(appContainer, user, {
         onCreateRoom: async (input) => {
+            if (leaving) await leaving;
             const roomState = await socketClient.createRoom(input);
             cleanupDashboardListeners();
             dashboardUI.destroy();
             showRoomLobby(user, roomState);
         },
         onJoinRoom: async (input) => {
+            if (leaving) await leaving;
             const roomState = await socketClient.joinRoom(input);
             cleanupDashboardListeners();
             dashboardUI.destroy();
@@ -463,26 +492,31 @@ function showDashboard(user: AuthenticatedUser, history?: HistoryPlace): void {
     };
 
     // Restore lobby or active match automatically if reconnecting within the grace window.
-    unsubRestoredRoom = socketClient.onRoomState((roomState) => {
-        if (dashboardUI.signingOut) return;
-        if (roomState.status === "IN_MATCH" && roomState.matchId) {
+    const watchForRoom = () => {
+        if (closed) return;
+        unsubRestoredRoom = socketClient.onRoomState((roomState) => {
+            if (dashboardUI.signingOut) return;
+            if (roomState.status === "IN_MATCH" && roomState.matchId) {
+                cleanupDashboardListeners();
+                dashboardUI.destroy();
+                startGame(user, roomState, roomState.matchId);
+                return;
+            }
+
             cleanupDashboardListeners();
             dashboardUI.destroy();
-            void startGame(user, roomState, roomState.matchId);
-            return;
-        }
+            showRoomLobby(user, roomState);
+        });
 
-        cleanupDashboardListeners();
-        dashboardUI.destroy();
-        showRoomLobby(user, roomState);
-    });
-
-    unsubRestoredMatch = socketClient.onMatchStarting(({ room, matchId }) => {
-        if (dashboardUI.signingOut) return;
-        cleanupDashboardListeners();
-        dashboardUI.destroy();
-        void startGame(user, room, matchId);
-    });
+        unsubRestoredMatch = socketClient.onMatchStarting(({ room, matchId }) => {
+            if (dashboardUI.signingOut) return;
+            cleanupDashboardListeners();
+            dashboardUI.destroy();
+            startGame(user, room, matchId);
+        });
+    };
+    if (leaving) void leaving.then(watchForRoom);
+    else watchForRoom();
 
     dashboardUI.mount(history);
 }
@@ -502,7 +536,7 @@ function showRoomLobby(
         {
             onMatchStarting: (roomState, matchId) => {
                 lobbyUI.destroy();
-                void startGame(user, roomState, matchId);
+                startGame(user, roomState, matchId);
             },
             onLeaveMatch: () => {
                 lobbyUI.destroy();
@@ -527,15 +561,50 @@ function showMatchResults(
     closeScreen();
     appContainer.innerHTML = "";
 
-    let isLeaving = false;
-    const resultsUI = new MatchResultsUI(appContainer, user, info, {
-        onReturnToDashboard: async () => {
-            if (isLeaving) return;
-            isLeaving = true;
-            // If the player is still in the post-match room lobby, leave cleanly so they land on Dashboard.
-            await socketClient.leaveRoom(3_000).catch(() => {});
-            resultsUI.destroy();
-            showDashboard(user);
+    const fallbackWithRoom: MatchResultsFallback = {
+        ...info,
+        canPlayAgain:
+            info.canPlayAgain ??
+            (info.reason !== "Server restarted" &&
+                socketClient.getRoom() !== null),
+    };
+
+    const resultsUI = new MatchResultsUI(appContainer, user, fallbackWithRoom, {
+        onPlayAgain: () => {
+            const room = socketClient.getRoom();
+            if (!room) {
+                // The menu opens the room by itself if the connection comes back with it.
+                showDashboard(user);
+                return;
+            }
+            // The same room and teams, and ready, so the host can start as soon as everyone is back.
+            showRoomLobby(user, room);
+            if (room.status === "LOBBY") {
+                void socketClient.setReady(true).catch(() => {});
+            } else {
+                // If matchCompleted arrived slightly before room:state returned the room to LOBBY,
+                // wait for that transition before marking ready.
+                const prevClose = closeScreen;
+                let unsubReadyWait: (() => void) | null = null;
+                unsubReadyWait = socketClient.onRoomState((nextRoom) => {
+                    if (nextRoom.roomId !== room.roomId || nextRoom.status !== "LOBBY") {
+                        return;
+                    }
+                    unsubReadyWait?.();
+                    unsubReadyWait = null;
+                    void socketClient.setReady(true).catch(() => {});
+                });
+                closeScreen = () => {
+                    unsubReadyWait?.();
+                    unsubReadyWait = null;
+                    prevClose();
+                };
+            }
+        },
+        onReturnToDashboard: () => {
+            // The match is over, so the menu opens at once. The room is left behind it, however
+            // long the server takes to answer.
+            showDashboard(user, undefined, socketClient.leaveRoom().catch(() => {}));
         },
         onSignOut: async () => {
             await socketClient.leaveRoom(3_000).catch(() => {});

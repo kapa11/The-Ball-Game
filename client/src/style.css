@@ -144,6 +144,8 @@ body {
 .tbg-hud-control {
   color: var(--soft);
   font-size: 0.9rem;
+  /* On the same line as the buttons beside it. */
+  line-height: 2.75rem;
   white-space: nowrap;
 }
 
@@ -223,9 +225,11 @@ body {
   white-space: nowrap;
 }
 
-/* Who won, over the pitch, away from the ball. */
-.tbg-match-end {
+/* Words over the pitch: a goal, who won, and a lost connection. */
+.tbg-match-words {
   position: absolute;
+  /* Over the drawing, which can arrive later. */
+  z-index: 1;
   top: 30.5%;
   left: 50%;
   translate: -50% -50%;
@@ -240,29 +244,132 @@ body {
   pointer-events: none;
 }
 
+.tbg-match-words strong {
+  font-size: clamp(2.4rem, 7vw, 5.5rem);
+  font-weight: 700;
+  line-height: 1.05;
+}
+
+.tbg-match-words[data-team="red"] strong {
+  color: var(--orange);
+}
+
+.tbg-match-words[data-team="blue"] strong {
+  color: var(--blue);
+}
+
+/* The ball is in the top half. */
 .tbg-match-end[data-low] {
   top: 69.5%;
 }
 
 .tbg-match-end strong {
-  font-size: clamp(2.4rem, 7vw, 5.5rem);
-  font-weight: 700;
-  line-height: 1.05;
   animation: tbg-match-end 0.7s 0.35s ease-out backwards;
-}
-
-.tbg-match-end[data-team="red"] strong {
-  color: var(--orange);
-}
-
-.tbg-match-end[data-team="blue"] strong {
-  color: var(--blue);
 }
 
 @keyframes tbg-match-end {
   from {
     opacity: 0;
   }
+}
+
+/* A goal is smaller than the end of the match, and leaves by itself. */
+.tbg-match-goal strong {
+  font-size: clamp(1.9rem, 4.6vw, 3.6rem);
+  animation: tbg-match-goal var(--shown) ease-out both;
+}
+
+@keyframes tbg-match-goal {
+  0%,
+  100% {
+    opacity: 0;
+  }
+
+  18%,
+  72% {
+    opacity: 1;
+  }
+}
+
+.tbg-match-connection {
+  display: grid;
+  justify-items: center;
+  gap: 0.4rem;
+  width: min(92vw, 44rem);
+  font-size: clamp(1.15rem, 2vw, 1.5rem);
+  font-weight: 500;
+  text-align: center;
+  white-space: normal;
+  text-wrap: balance;
+}
+
+.tbg-match-connection[hidden],
+.tbg-match-connection [hidden] {
+  display: none;
+}
+
+.tbg-match-connection button {
+  min-height: 2.75rem;
+  padding: 0 1rem;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--accent);
+  text-shadow: inherit;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.tbg-match-connection button:hover {
+  color: #fff;
+}
+
+/* The players' names. The size follows the pitch, see PlayerNames.ts. */
+.tbg-match-names {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  font: 500 12px/1.2 "Chakra Petch", "Segoe UI", sans-serif;
+  font-size-adjust: 0.49;
+  pointer-events: none;
+}
+
+.tbg-match-names span {
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: 11em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-shadow:
+    0 0 2px #030504,
+    0 0 5px #030504;
+  opacity: 0.85;
+  transition: opacity 0.2s;
+}
+
+.tbg-match-names [data-team="red"] {
+  color: var(--orange);
+}
+
+.tbg-match-names [data-team="blue"] {
+  color: var(--blue);
+}
+
+.tbg-match-names span[data-own] {
+  color: #f2fbff;
+  opacity: 0.95;
+}
+
+/* The backup drawing has green grass, where the team colours are hard to read. */
+canvas:not(.tbg-match-scene) ~ .tbg-match-names span {
+  color: #f2fbff;
+  opacity: 1;
+}
+
+.tbg-game-viewport .tbg-match-names span[data-faded] {
+  opacity: 0.14;
 }
 
 @media (max-width: 60rem) {
@@ -1242,7 +1349,7 @@ html[data-keys] .tbg-page button[aria-disabled="true"]:focus-visible {
 }
 
 .tbg-page--results .tbg-page-low {
-  min-height: 3rem;
+  min-height: 5.6rem;
 }
 
 /* A match from the history. The ball is where it was there. */
