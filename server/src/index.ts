@@ -14,6 +14,7 @@ import { createServer, type IncomingMessage } from "node:http";
 import {
     ALLOWED_ORIGIN,
     handleCors,
+    isAllowedSocketOrigin,
     parseRequestUrl,
     sendJson,
 } from "./api/http.ts";
@@ -164,7 +165,11 @@ const io = new Server<
     cors: {
         origin: ALLOWED_ORIGIN,
         credentials: true,
-    }
+    },
+    // CORS does not apply to WebSocket upgrades, so check the origin here too.
+    allowRequest: (req, callback) => {
+        callback(null, isAllowedSocketOrigin(req.headers.origin));
+    },
 });
 
 function extractSocketToken(

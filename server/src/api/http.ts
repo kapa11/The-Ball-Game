@@ -16,6 +16,14 @@ export function parseRequestUrl(rawUrl: string | undefined): URL | null {
     }
 }
 
+/**
+ * Browsers always send an Origin on WebSocket connections, so only non-browser
+ * clients, which carry no player cookies, connect without one.
+ */
+export function isAllowedSocketOrigin(origin: string | undefined): boolean {
+    return !origin || origin === ALLOWED_ORIGIN;
+}
+
 export function sendJson(
     res: ServerResponse,
     status: number,
