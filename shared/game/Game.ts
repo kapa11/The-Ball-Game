@@ -34,6 +34,17 @@ export class Game {
     /** Decides who touches the ball last each step; see nextContactOrderReversed(). */
     private contactOrderState = 1;
 
+    /** Where the ball was when it last got away, and how long play has been held up there. */
+    private stuckAnchor: Vector2 | null = null;
+    private stuckSeconds = 0;
+
+    /** Play restarts from kick-off once the ball has been held up this long. */
+    static readonly STUCK_BALL_SECONDS = 15;
+    /** The ball counts as held up while it stays this close to one spot... */
+    static readonly STUCK_BALL_RADIUS = 50;
+    /** ...with a player at most this far from it. A ball left alone is not stuck. */
+    static readonly STUCK_PLAYER_DISTANCE = 60;
+
     static readonly PLAYER_BALL_RESTITUTION = 0.2;
     static readonly WALL_RESTITUTION = 0.6;
     static readonly PLAYER_WALL_RESTITUTION = 0.25;
@@ -223,6 +234,29 @@ export class Game {
         this.ball.velocity = new Vector2();
     }
 
+    /**
+     * True once players have held the ball up in one place for STUCK_BALL_SECONDS.
+     * Whatever caused it, a restart then guarantees that a match can't stay stuck.
+     */
+    private isBallStuck(dt: number): boolean {
+        const ball = this.ball.physicsPosition;
+        if (
+            this.stuckAnchor === null ||
+            ball.sub(this.stuckAnchor).length() > Game.STUCK_BALL_RADIUS
+        ) {
+            this.stuckAnchor = ball;
+            this.stuckSeconds = 0;
+            return false;
+        }
+        for (const { body } of this.players.values()) {
+            if (body.physicsPosition.sub(ball).length() <= Game.STUCK_PLAYER_DISTANCE) {
+                this.stuckSeconds += dt;
+                break;
+            }
+        }
+        return this.stuckSeconds >= Game.STUCK_BALL_SECONDS;
+    }
+
     private containBallInsidePitchOrGoal(): void {
         const { x, y } = this.ball.physicsPosition;
         if (!Number.isFinite(x) || !Number.isFinite(y)) {
@@ -289,6 +323,7 @@ export class Game {
 
         // Reset ball
         this.resetBallToCenter();
+        this.stuckAnchor = null;
 
         // Reset players in deterministic per-team formations (1v1 stays centered).
         this.positionTeamForKickoff("RED");
@@ -432,6 +467,9 @@ export class Game {
                 // Fail-safe recovery: if the ball ever ends up outside the playable
                 // pitch and goal pockets without scoring, return it to center spot.
                 this.resetBallToCenter();
+            } else if (this.isBallStuck(dt)) {
+                // Everyone goes back to kick-off, as after a goal but with no score.
+                this.matchState.state = GameState.RESETTING;
             }
 
             if (this.matchState.matchTime >= this.matchDuration) {

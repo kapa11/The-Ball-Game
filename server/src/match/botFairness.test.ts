@@ -67,7 +67,7 @@ describe("Bot matches stay fair and keep moving", () => {
                 const result = playBotMatch(maxPlayers, 120, shift);
                 assert.equal(result.ballLeftPitch, false);
                 assert.ok(
-                    result.longestStuckSeconds < 20,
+                    result.longestStuckSeconds < Game.STUCK_BALL_SECONDS + 1,
                     `Ball stuck for ${result.longestStuckSeconds.toFixed(1)}s (match ${shift})`
                 );
             }
@@ -143,5 +143,39 @@ describe("Bot matches stay fair and keep moving", () => {
         );
         const drawnFromCentre = new Vector2(drawn.x, drawn.y).sub(centre).length();
         assert.ok(Math.abs(drawnFromCentre - (r - Ball.BALL_RADIUS)) < 1e-6);
+    });
+
+    it("restarts from kick-off when players hold the ball up in one place", () => {
+        const game = new Game();
+        game.addPlayer("red", "RED");
+        game.addPlayer("blue", "BLUE");
+        const spot = new Vector2(400, 300);
+        const holdBall = (seconds: number, playerDistance: number) => {
+            for (let step = 0; step < seconds / DT; step++) {
+                if (game.matchState.state !== GameState.PLAYING) return;
+                game.ball.physicsPosition = spot;
+                game.ball.velocity = new Vector2();
+                game.players.get("red")!.body.physicsPosition = spot.add(
+                    new Vector2(-playerDistance, 0)
+                );
+                game.step(DT, new Map());
+            }
+        };
+
+        holdBall(60, 200);
+        assert.equal(game.matchState.state, GameState.PLAYING, "a ball left alone stays");
+        holdBall(Game.STUCK_BALL_SECONDS - 1, 30);
+        assert.equal(game.matchState.state, GameState.PLAYING);
+        holdBall(2, 30);
+        assert.equal(game.matchState.state, GameState.RESETTING);
+
+        game.step(DT, new Map());
+        assert.equal(game.matchState.state, GameState.PLAYING);
+        assert.equal(
+            game.ball.physicsPosition.x,
+            Field.WORLD_MARGIN_X + Field.PITCH_WIDTH / 2
+        );
+        assert.ok(game.players.get("red")!.body.physicsPosition.x < 300);
+        assert.equal(game.matchState.scoreLeft + game.matchState.scoreRight, 0);
     });
 });
