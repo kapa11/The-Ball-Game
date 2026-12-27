@@ -311,8 +311,12 @@ const roomManager = new RoomManager({
         onRoomUpdated: (room) => {
             io.to(roomChannel(room.roomId)).emit("room:state", room);
         },
-        onRoomDeleted: (roomId) => {
+        onRoomDeleted: (roomId, matchId) => {
             console.log(`Room deleted: ${roomId}`);
+            if (matchId) {
+                // Nobody is left who could come back to the match.
+                matchManager.abandonMatch(matchId, "All players disconnected");
+            }
             io.in(roomChannel(roomId)).socketsLeave(roomChannel(roomId));
         },
     },
@@ -458,8 +462,10 @@ io.on("connection", async (socket) => {
             ack,
             {
                 getActiveMatchId: (id) => matchManager.getPlayerMatchId(id),
-                onLeaveMatch: (id) => {
-                    matchManager.removePlayer(id);
+                onLeaveMatch: (id, matchId) => {
+                    matchManager.removePlayer(id, {
+                        keepMatchOpen: roomManager.hasRoomForMatch(matchId),
+                    });
                 },
             }
         );
@@ -685,7 +691,12 @@ io.on("connection", async (socket) => {
         console.log(`Reason: ${reason}`);
 
         roomSocketCoordinator.handleDisconnect(socket, playerId, (id) => {
-            matchManager.removePlayer(id);
+            // The room holds this player's place for a while, so the match waits too.
+            const matchId = matchManager.getPlayerMatchId(id);
+            matchManager.removePlayer(id, {
+                keepMatchOpen:
+                    matchId !== null && roomManager.hasRoomForMatch(matchId),
+            });
         });
     });
 

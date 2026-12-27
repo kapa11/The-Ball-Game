@@ -76,7 +76,8 @@ interface PrivateRoom {
 
 export interface RoomLifecycleHooks {
     onRoomUpdated?: (room: RoomStatePayload) => void;
-    onRoomDeleted?: (roomId: string) => void;
+    /** `matchId` is the match the room was still playing, if any. */
+    onRoomDeleted?: (roomId: string, matchId: string | null) => void;
 }
 
 export interface RoomManagerOptions {
@@ -791,6 +792,11 @@ export class RoomManager {
         return state;
     }
 
+    /** True while a room, and so a player who may still come back, holds the match. */
+    public hasRoomForMatch(matchId: string): boolean {
+        return this.matchIdToRoomId.has(matchId);
+    }
+
     public getPlayerRoom(playerId: string): RoomStatePayload | null {
         const roomId = this.playerToRoomId.get(playerId);
         if (!roomId) {
@@ -900,7 +906,7 @@ export class RoomManager {
 
         this.rooms.delete(room.roomId);
         this.roomNameToId.delete(room.normalizedName);
-        this.hooks.onRoomDeleted?.(room.roomId);
+        this.hooks.onRoomDeleted?.(room.roomId, room.matchId);
     }
 
     private reassignHost(room: PrivateRoom): void {

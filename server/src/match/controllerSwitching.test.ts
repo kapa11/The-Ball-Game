@@ -439,8 +439,9 @@ describe("Phase 3 — Human/Bot Controller Switching & Invariants", () => {
         assert.equal(snapAfterDisc.aiControlledEntityIds.has("bot:red:1"), true);
         // No stale human ownership or reservations remain for h1
         assert.equal(snapAfterDisc.humanControlledEntity.has(h1.playerId), false);
-        // h1's original entity followed existing disconnect policy (removed)
-        assert.equal(getGame(mm, created.matchId).players.has(h1.playerId), false);
+        // h1's original entity stays on the pitch, played by the computer
+        assert.equal(getGame(mm, created.matchId).players.has(h1.playerId), true);
+        assert.equal(snapAfterDisc.aiControlledEntityIds.has(h1.playerId), true);
         assertOwnershipInvariants(mm, created.matchId);
 
         // Stale input from disconnected h1 is rejected

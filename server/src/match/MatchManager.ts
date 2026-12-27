@@ -919,7 +919,15 @@ export class MatchManager {
         return added;
     }
 
-    public removePlayer(playerId: string): MatchSummaryPayload | null {
+    /**
+     * Takes a player out of their match. The match ends once no human is connected,
+     * unless `keepMatchOpen` says that someone can still come back to it. The caller
+     * must then abandon the match itself if nobody does.
+     */
+    public removePlayer(
+        playerId: string,
+        options: { keepMatchOpen?: boolean } = {}
+    ): MatchSummaryPayload | null {
         if (isBotPlayerId(playerId)) {
             return null;
         }
@@ -953,10 +961,7 @@ export class MatchManager {
         );
         match.lastSwitchAtMsByHuman.delete(playerId);
 
-        // If this human was controlling a different entity:
-        // - If that entity belonged to another already-departed human, remove it cleanly
-        //   now that no connected human controls it.
-        // - Otherwise (bot or connected human's entity), return it to AI control cleanly.
+        // Release the entity this human was controlling, if it was not their own.
         const controlledEntityId = match.humanControlledEntity.get(playerId);
         match.humanControlledEntity.delete(playerId);
         if (
@@ -964,22 +969,17 @@ export class MatchManager {
             controlledEntityId !== playerId &&
             match.game.players.has(controlledEntityId)
         ) {
-            if (this.isDepartedHumanOriginalEntity(match, controlledEntityId)) {
-                this.removeEntityFromMatch(match, controlledEntityId);
-            } else {
-                this.assignEntityToAi(match, controlledEntityId);
-                this.resetEntityInputTracking(match, controlledEntityId);
-            }
+            this.releaseEntity(match, controlledEntityId);
         }
 
-        // Follow the existing disconnect lifecycle policy for the human's original entity,
-        // unless another connected human teammate is actively controlling it.
+        // Release the human's original entity too, unless another connected human
+        // teammate is actively controlling it.
         const origController = match.entityControllers.get(playerId);
         const controlledByAnotherHuman =
             origController?.type === "HUMAN" &&
             origController.humanPlayerId !== playerId;
-        if (!controlledByAnotherHuman) {
-            this.removeEntityFromMatch(match, playerId);
+        if (!controlledByAnotherHuman && match.game.players.has(playerId)) {
+            this.releaseEntity(match, playerId);
         }
 
         const summaryAfterLeave = this.toSummary(match);
@@ -994,7 +994,8 @@ export class MatchManager {
         // Match abandonment depends strictly on connected human participants,
         // never on runtime bot entities.
         if (
-            (match.status === "PLAYING" || match.status === "WAITING") &&
+            (match.status === "WAITING" ||
+                (match.status === "PLAYING" && !options.keepMatchOpen)) &&
             this.countConnectedHumans(match) === 0
         ) {
             const reason =
@@ -1620,6 +1621,22 @@ export class MatchManager {
         match.aiControlledEntityIds.add(entityId);
     }
 
+    /**
+     * Gives up human control of an entity. The computer takes over, except for a
+     * departed human's own entity in a match without bots, which leaves the pitch.
+     */
+    private releaseEntity(match: ActiveMatch, entityId: string): void {
+        if (
+            !match.settings.fillWithBots &&
+            this.isDepartedHumanOriginalEntity(match, entityId)
+        ) {
+            this.removeEntityFromMatch(match, entityId);
+            return;
+        }
+        this.assignEntityToAi(match, entityId);
+        this.resetEntityInputTracking(match, entityId);
+    }
+
     private isDepartedHumanOriginalEntity(
         match: ActiveMatch,
         entityId: string
@@ -1939,15 +1956,8 @@ export class MatchManager {
         }
 
         // Step 6 & 7: Atomically exchange controller assignments & update aiControlledEntityIds.
-        // If the released entity belonged to an already-departed human who is no longer
-        // connected, remove it cleanly rather than leaving a permanent AI ghost on pitch.
         this.assignEntityToHuman(match, targetEntityId, humanPlayerId);
-        if (this.isDepartedHumanOriginalEntity(match, currentEntityId)) {
-            this.removeEntityFromMatch(match, currentEntityId);
-        } else {
-            this.assignEntityToAi(match, currentEntityId);
-            this.resetEntityInputTracking(match, currentEntityId);
-        }
+        this.releaseEntity(match, currentEntityId);
 
         const nextEpoch = (match.humanControlEpoch.get(humanPlayerId) ?? 0) + 1;
         match.humanControlEpoch.set(humanPlayerId, nextEpoch);
