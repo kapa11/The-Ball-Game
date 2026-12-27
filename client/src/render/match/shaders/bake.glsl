@@ -19,9 +19,9 @@ void marks(vec2 p) {
   vec2 q = abs(p);
   float touch = box(p, vec2(0), H);
   if (q.y < 60. ) touch = min(length(q - vec2(H.x, 60.)), abs(q.y - H.y));
-  // The corners are cut across, 25 along each wall: Field.CORNER_CUT.
-  vec2 k = H - q;
-  if (min(k.x, k.y) < 40. && max(k.x, k.y) < 60.) touch = min(seg(k, vec2(25, 0), vec2(0, 25)), min(seg(k, vec2(25, 0), vec2(99, 0)), seg(k, vec2(0, 25), vec2(0, 99))));
+  // The corners are rounded, radius 50: Field.CORNER_RADIUS.
+  vec2 k = q - (H - 50.);
+  if (min(k.x, k.y) > 0.) touch = abs(length(k) - 50.);
   float goal = min(seg(q, vec2(525, 60), vec2(575, 60)), seg(q, vec2(575, 60), vec2(575, 0)));
   float mouth = seg(q, vec2(525, 0), vec2(525, 60));
   float mid = seg(q, vec2(0, 91.5), vec2(0, 340));

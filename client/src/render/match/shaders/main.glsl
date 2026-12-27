@@ -19,10 +19,12 @@ uniform float uDusk;
 void main() {
   vec2 p = (gl_FragCoord.xy - uMid) / uZoom, uv = p / vec2(1280, 853.333) + .5; unit = 1. / uZoom;
   vec4 a = texture(uA, uv) * step(abs(p.x), 640.) * step(abs(p.y), 426.); vec3 tr = texture(uTrail, uv).rgb * step(abs(p.x), 640.) * step(abs(p.y), 426.);
-  float near = a.y * a.y, wide = a.z * a.z, on = smoothstep(unit, -unit, max(abs(p.x) - 525., abs(p.y) - 340.));
+  float near = a.y * a.y, wide = a.z * a.z;
+  vec2 k = abs(p) - (vec2(525, 340) - 50.); float wall = length(max(k, 0.)) + min(max(k.x, k.y), 0.) - 50.;   // rounded corners: Field.CORNER_RADIUS
+  float on = smoothstep(unit, -unit, wall);
   vec2 bd = uBall.xy - p; float bl = length(bd);
   // line colour: boundary, markings, or a team's colour round its goal
-  float edge = smoothstep(14., 5., min(abs(abs(p.x) - 525.), abs(abs(p.y) - 340.)));
+  float edge = smoothstep(14., 5., abs(wall));
   float gw = exp(-length(max(abs(vec2(abs(p.x) - 550., p.y)) - vec2(25., 60.), 0.)) / 14.);
   vec3 L = mix(uGlow, uEdge, edge); L = mix(L, team(step(0., p.x)), smoothstep(.15, .6, gw) * smoothstep(519., 529., abs(p.x)));
   float w = uWave.z * exp(-pow((length(p - vec2(uWave.x, 0)) - uWave.y) / 90., 2.));   // a goal: one slow wave in the scorers' colour

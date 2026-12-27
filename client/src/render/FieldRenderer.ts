@@ -26,13 +26,13 @@ export class FieldRenderer extends Graphics {
         const goalBottom = goalTop + Field.GOAL_WIDTH;
 
         const depth = Field.GOAL_DEPTH;
-        const cut = Field.CORNER_CUT;
+        const r = Field.CORNER_RADIUS;
 
         this
-            .moveTo(left + cut, top)
+            .moveTo(left + r, top)
 
-            .lineTo(right - cut, top)
-            .lineTo(right, top + cut)
+            .lineTo(right - r, top)
+            .arc(right - r, top + r, r, -Math.PI / 2, 0)
 
             .lineTo(right, goalTop)
 
@@ -40,11 +40,11 @@ export class FieldRenderer extends Graphics {
             .lineTo(right + depth, goalBottom)
             .lineTo(right, goalBottom)
 
-            .lineTo(right, bottom - cut)
-            .lineTo(right - cut, bottom)
+            .lineTo(right, bottom - r)
+            .arc(right - r, bottom - r, r, 0, Math.PI / 2)
 
-            .lineTo(left + cut, bottom)
-            .lineTo(left, bottom - cut)
+            .lineTo(left + r, bottom)
+            .arc(left + r, bottom - r, r, Math.PI / 2, Math.PI)
 
             .lineTo(left, goalBottom)
 
@@ -52,8 +52,8 @@ export class FieldRenderer extends Graphics {
             .lineTo(left - depth, goalTop)
             .lineTo(left, goalTop)
 
-            .lineTo(left, top + cut)
-            .lineTo(left + cut, top);
+            .lineTo(left, top + r)
+            .arc(left + r, top + r, r, Math.PI, Math.PI * 1.5);
 
         return this;
     }
@@ -72,17 +72,26 @@ export class FieldRenderer extends Graphics {
             x += stripeWidth * 2
         ) {
             this
-                .rect(
-                    x,
-                    Field.WORLD_MARGIN_Y,
-                    stripeWidth,
-                    Field.PITCH_HEIGHT
-                )
+                .traceStripe(x, x + stripeWidth)
                 .fill({
                     color: 0x5b9434,
                     alpha: 1
                 });
         }
+    }
+
+    /** A stripe from top to bottom, with its ends following the rounded corners. */
+    private traceStripe(fromX: number, toX: number): this {
+        const top = Field.WORLD_MARGIN_Y;
+        const bottom = top + Field.PITCH_HEIGHT;
+        const upper: { x: number; y: number }[] = [];
+        const lower: { x: number; y: number }[] = [];
+        for (let x = fromX; x <= toX; x++) {
+            const inset = Field.cornerInset(x);
+            upper.push({ x, y: top + inset });
+            lower.push({ x, y: bottom - inset });
+        }
+        return this.poly([...upper, ...lower.reverse()]);
     }
 
     private drawPitchMarkings() {

@@ -266,13 +266,12 @@ export class Game {
         this.ball.physicsPosition = new Vector2(clampedX, clampedY);
         this.ball.velocity = new Vector2(vx, vy);
 
+        const cornerCentre = Field.cornerCentreFor(this.ball.physicsPosition);
+        const toCentre = cornerCentre?.sub(this.ball.physicsPosition);
         const behindCorner =
-            r - Field.distanceInsideCornerCut(this.ball.physicsPosition);
-        if (!inGoalPocket && behindCorner > 0) {
-            const inward = new Vector2(
-                clampedX < left + Field.PITCH_WIDTH / 2 ? 1 : -1,
-                clampedY < top + Field.PITCH_HEIGHT / 2 ? 1 : -1
-            ).normalize();
+            toCentre === undefined ? 0 : toCentre.length() + r - Field.CORNER_RADIUS;
+        if (toCentre !== undefined && behindCorner > 0) {
+            const inward = toCentre.normalize();
             this.ball.physicsPosition = this.ball.physicsPosition.add(
                 inward.scale(behindCorner)
             );

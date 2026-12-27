@@ -92,11 +92,10 @@ describe("Bot matches stay fair and keep moving", () => {
     it("lets a player push a ball out of the corner along the wall", () => {
         const game = new Game();
         game.addPlayer("p", "RED");
+        // Against the endline, where the corner starts to curve.
         game.ball.physicsPosition = new Vector2(
             Field.WORLD_MARGIN_X + Ball.BALL_RADIUS,
-            Field.WORLD_MARGIN_Y +
-                Field.CORNER_CUT +
-                Ball.BALL_RADIUS * (Math.SQRT2 - 1)
+            Field.WORLD_MARGIN_Y + Field.CORNER_RADIUS
         );
         const ballStart = game.ball.physicsPosition;
         game.players.get("p")!.body.physicsPosition = ballStart.add(new Vector2(6, 30));
@@ -107,7 +106,7 @@ describe("Bot matches stay fair and keep moving", () => {
         assert.ok(game.ball.physicsPosition.x > ballStart.x + STUCK_RADIUS);
     });
 
-    it("brings a ball that got behind a corner diagonal back into play", () => {
+    it("brings a ball that got behind a rounded corner back into play", () => {
         const game = new Game();
         game.ball.physicsPosition = new Vector2(
             Field.WORLD_MARGIN_X + 5,
@@ -116,5 +115,33 @@ describe("Bot matches stay fair and keep moving", () => {
         assert.equal(Field.isPointInsideArena(game.ball.physicsPosition), false);
         game.step(DT, new Map());
         assert.equal(Field.isPointInsideArena(game.ball.physicsPosition), true);
+    });
+
+    it("builds the corner walls along the curve that is drawn", () => {
+        const r = Field.CORNER_RADIUS;
+        const centre = new Vector2(Field.WORLD_MARGIN_X + r, Field.WORLD_MARGIN_Y + r);
+        for (let degrees = 1; degrees < 90; degrees++) {
+            const angle = (degrees / 180) * Math.PI;
+            const outward = new Vector2(-Math.cos(angle), -Math.sin(angle));
+            const game = new Game();
+            game.ball.physicsPosition = centre;
+            game.ball.velocity = outward.scale(Ball.MAX_SPEED);
+            let furthest = 0;
+            for (let step = 0; step < 10; step++) {
+                game.step(DT, new Map());
+                const fromCentre = game.ball.physicsPosition.sub(centre);
+                if (fromCentre.x < 0 && fromCentre.y < 0) {
+                    furthest = Math.max(furthest, fromCentre.length());
+                }
+            }
+            assert.ok(furthest <= r - Ball.BALL_RADIUS + 0.01, `${degrees}: ${furthest}`);
+        }
+        const drawn = Field.clampToRoundedCorner(
+            Field.WORLD_MARGIN_X,
+            Field.WORLD_MARGIN_Y,
+            Ball.BALL_RADIUS
+        );
+        const drawnFromCentre = new Vector2(drawn.x, drawn.y).sub(centre).length();
+        assert.ok(Math.abs(drawnFromCentre - (r - Ball.BALL_RADIUS)) < 1e-6);
     });
 });

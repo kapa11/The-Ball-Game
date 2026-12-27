@@ -120,10 +120,11 @@ function clampEntityPosition(
         };
     }
 
-    return {
-        x: clamp(nextX, pitchLeft, pitchRight),
-        y: clamp(nextY, pitchTop, pitchBottom),
-    };
+    return Field.clampToRoundedCorner(
+        clamp(nextX, pitchLeft, pitchRight),
+        clamp(nextY, pitchTop, pitchBottom),
+        radius
+    );
 }
 
 /**
