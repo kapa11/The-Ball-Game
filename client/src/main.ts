@@ -420,8 +420,15 @@ function showProfileSetup(context: ProfileSetupContext): void {
     profileSetupUI.mount();
 }
 
-/** The main menu, or match history when the player is coming back from a match's details. */
-function showDashboard(user: AuthenticatedUser, history?: HistoryPlace): void {
+/**
+ * The main menu, or match history when the player is coming back from a match's details.
+ * `leaving` is a room that the player is still leaving, which must not open again meanwhile.
+ */
+function showDashboard(
+    user: AuthenticatedUser,
+    history?: HistoryPlace,
+    leaving?: Promise<void>
+): void {
     closeScreen();
     appContainer.innerHTML = "";
 
@@ -430,8 +437,10 @@ function showDashboard(user: AuthenticatedUser, history?: HistoryPlace): void {
 
     let unsubRestoredRoom: (() => void) | null = null;
     let unsubRestoredMatch: (() => void) | null = null;
+    let closed = false;
 
     const cleanupDashboardListeners = () => {
+        closed = true;
         if (unsubRestoredRoom) {
             unsubRestoredRoom();
             unsubRestoredRoom = null;
@@ -474,26 +483,31 @@ function showDashboard(user: AuthenticatedUser, history?: HistoryPlace): void {
     };
 
     // Restore lobby or active match automatically if reconnecting within the grace window.
-    unsubRestoredRoom = socketClient.onRoomState((roomState) => {
-        if (dashboardUI.signingOut) return;
-        if (roomState.status === "IN_MATCH" && roomState.matchId) {
+    const watchForRoom = () => {
+        if (closed) return;
+        unsubRestoredRoom = socketClient.onRoomState((roomState) => {
+            if (dashboardUI.signingOut) return;
+            if (roomState.status === "IN_MATCH" && roomState.matchId) {
+                cleanupDashboardListeners();
+                dashboardUI.destroy();
+                startGame(user, roomState, roomState.matchId);
+                return;
+            }
+
             cleanupDashboardListeners();
             dashboardUI.destroy();
-            startGame(user, roomState, roomState.matchId);
-            return;
-        }
+            showRoomLobby(user, roomState);
+        });
 
-        cleanupDashboardListeners();
-        dashboardUI.destroy();
-        showRoomLobby(user, roomState);
-    });
-
-    unsubRestoredMatch = socketClient.onMatchStarting(({ room, matchId }) => {
-        if (dashboardUI.signingOut) return;
-        cleanupDashboardListeners();
-        dashboardUI.destroy();
-        startGame(user, room, matchId);
-    });
+        unsubRestoredMatch = socketClient.onMatchStarting(({ room, matchId }) => {
+            if (dashboardUI.signingOut) return;
+            cleanupDashboardListeners();
+            dashboardUI.destroy();
+            startGame(user, room, matchId);
+        });
+    };
+    if (leaving) void leaving.then(watchForRoom);
+    else watchForRoom();
 
     dashboardUI.mount(history);
 }
@@ -538,10 +552,8 @@ function showMatchResults(
     closeScreen();
     appContainer.innerHTML = "";
 
-    let isLeaving = false;
     const resultsUI = new MatchResultsUI(appContainer, user, info, {
         onPlayAgain: () => {
-            if (isLeaving) return;
             const room = socketClient.getRoom();
             if (!room) {
                 // The menu opens the room by itself if the connection comes back with it.
@@ -552,13 +564,10 @@ function showMatchResults(
             showRoomLobby(user, room);
             void socketClient.setReady(true).catch(() => {});
         },
-        onReturnToDashboard: async () => {
-            if (isLeaving) return;
-            isLeaving = true;
-            // If the player is still in the post-match room lobby, leave cleanly so they land on Dashboard.
-            await socketClient.leaveRoom(3_000).catch(() => {});
-            resultsUI.destroy();
-            showDashboard(user);
+        onReturnToDashboard: () => {
+            // The match is over, so the menu opens at once. The room is left behind it, however
+            // long the server takes to answer.
+            showDashboard(user, undefined, socketClient.leaveRoom().catch(() => {}));
         },
         onSignOut: async () => {
             await socketClient.leaveRoom(3_000).catch(() => {});

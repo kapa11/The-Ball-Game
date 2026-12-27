@@ -147,10 +147,6 @@ export class MatchResultsUI {
                 </div>
             `,
         });
-        background.show("score", root, { seats: goalPanels(redScore, blueScore) });
-        // Not the button: a player may still be pressing Space to kick.
-        root.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
-
         root.querySelector("#tbg-results-again-btn")?.addEventListener("click", () => {
             if (this.isLeaving) return;
             this.isLeaving = true;
@@ -173,6 +169,11 @@ export class MatchResultsUI {
                 this.onSignOut();
             }
         });
+
+        // After the buttons, so they work even if the ball can't be drawn.
+        background.show("score", root, { seats: goalPanels(redScore, blueScore) });
+        // Not the button: a player may still be pressing Space to kick.
+        root.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
     }
 
     private getPlayerMarkup(player: ResultPlayer): string {
