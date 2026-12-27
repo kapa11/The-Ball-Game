@@ -8,6 +8,7 @@ import {
     createBetterAuthInstance,
     createSessionValidator,
     resolveBetterAuthConfig,
+    resolveTrustedProxies,
     type SessionLookupFn,
 } from "./authCore.ts";
 import { createMatchesRequestHandler } from "../api/matches.ts";
@@ -101,6 +102,68 @@ describe("Better Auth sign-in limit", () => {
             statuses.push(response.status);
         }
         assert.deepEqual(statuses.map((s) => s === 429), [false, false, false, true, true]);
+    });
+
+    it("resolves client IPs across multi-hop proxy chains independently without collapsing into a shared bucket", async () => {
+        assert.deepEqual(resolveTrustedProxies({}), ["127.0.0.1/8", "::1"]);
+        assert.deepEqual(
+            resolveTrustedProxies({ TRUSTED_PROXIES: "10.0.0.0/8, 172.16.0.1" }),
+            ["127.0.0.1/8", "::1", "10.0.0.0/8", "172.16.0.1"]
+        );
+
+        const auth = createBetterAuthInstance(
+            {} as Parameters<typeof createBetterAuthInstance>[0],
+            {
+                BETTER_AUTH_SECRET: VALID_TEST_SECRET,
+                TRUSTED_PROXIES: "10.0.0.0/8",
+            }
+        );
+
+        // Exhaust limit for client A behind a proxy chain (spoofed leftmost IP must not bypass limit).
+        const clientAStatuses: number[] = [];
+        for (let i = 0; i < 4; i++) {
+            const response = await auth.handler(
+                new Request("http://localhost:3000/api/auth/sign-in/email", {
+                    method: "POST",
+                    headers: {
+                        "content-type": "application/json",
+                        "x-forwarded-for": `198.51.100.${i + 1}, 203.0.113.11, 10.0.0.5`,
+                    },
+                    body: JSON.stringify({ email: "nobody", password: "wrong" }),
+                })
+            );
+            clientAStatuses.push(response.status);
+        }
+        assert.deepEqual(
+            clientAStatuses.map((s) => s === 429),
+            [false, false, false, true]
+        );
+
+        // Client B behind the same proxy chain must NOT be blocked by Client A's limit.
+        const clientBResponse = await auth.handler(
+            new Request("http://localhost:3000/api/auth/sign-in/email", {
+                method: "POST",
+                headers: {
+                    "content-type": "application/json",
+                    "x-forwarded-for": "203.0.113.12, 10.0.0.5",
+                },
+                body: JSON.stringify({ email: "nobody", password: "wrong" }),
+            })
+        );
+        assert.notEqual(clientBResponse.status, 429);
+
+        // Direct requests using x-real-ip also resolve independently.
+        const directResponse = await auth.handler(
+            new Request("http://localhost:3000/api/auth/sign-in/email", {
+                method: "POST",
+                headers: {
+                    "content-type": "application/json",
+                    "x-real-ip": "203.0.113.13",
+                },
+                body: JSON.stringify({ email: "nobody", password: "wrong" }),
+            })
+        );
+        assert.notEqual(directResponse.status, 429);
     });
 });
 

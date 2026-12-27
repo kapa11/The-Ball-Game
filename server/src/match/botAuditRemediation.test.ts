@@ -441,6 +441,46 @@ describe("Audit Remediation — Minor Findings #1, #2, #3, #5", () => {
         assert.equal(snapAfterBoth.aiControlledEntityIds.has(h2.playerId), true);
     });
 
+    it("Minor #1 (voluntary leave): removes an adopted human's original entity once the adopting teammate switches away", () => {
+        const mm = new MatchManager({ autoTick: false, switchCooldownMs: 0 });
+        const h1 = makeHuman(1);
+        const h2 = makeHuman(2);
+        const created = mm.createMatch({ fillWithBots: true });
+        mm.addPlayer(created.matchId, h1, "RED");
+        mm.addPlayer(created.matchId, h2, "RED");
+        mm.fillRemainingSlotsWithBots(created.matchId, 6);
+        mm.startMatch(created.matchId);
+
+        const g = getGame(mm, created.matchId);
+        // h1 switches to bot:red:1, then h2 adopts h1's original entity.
+        assert.equal(mm.switchPlayerControl(h1.playerId).ok, true);
+        g.ball.physicsPosition = new Vector2(PITCH_MIN_X + 200, PITCH_MIN_Y + 200);
+        g.players.get(h1.playerId)!.body.physicsPosition = new Vector2(
+            PITCH_MIN_X + 210,
+            PITCH_MIN_Y + 200
+        );
+        for (const [id, p] of g.players) {
+            if (p.team === "RED" && id !== h1.playerId) {
+                p.body.physicsPosition = new Vector2(PITCH_MIN_X + 60, PITCH_MIN_Y + 60);
+            }
+        }
+        const adopt = mm.switchPlayerControl(h2.playerId);
+        assert.equal(adopt.ok, true);
+        if (adopt.ok) assert.equal(adopt.controlledEntityId, h1.playerId);
+
+        // h1 voluntarily leaves: entity stays while h2 actively controls it.
+        mm.removePlayer(h1.playerId, { voluntary: true });
+        assert.equal(g.players.has(h1.playerId), true);
+
+        // Once h2 switches away, h1's permanently departed entity is cleanly removed.
+        const switchAway = mm.switchPlayerControl(h2.playerId);
+        assert.equal(switchAway.ok, true);
+        assert.equal(g.players.has(h1.playerId), false);
+        const ctrlSnap = mm.getMatchControlSnapshot(created.matchId)!;
+        assert.equal(ctrlSnap.entityControllers.has(h1.playerId), false);
+        assert.equal(ctrlSnap.aiControlledEntityIds.has(h1.playerId), false);
+    });
+
     it("Minor #2: urgentDanger triggers role allocation only on rising edge of entering danger zone", () => {
         const bm = new BotManager({
             reactionDelayTicks: 0,

@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import { Game } from "../../../shared/game/Game.ts";
 import { GameState } from "../../../shared/game/game/GameState.ts";
 import type { PlayerInputs } from "../../../shared/game/game/PlayerData.ts";
+import type { SimulationSnapshot } from "../../../shared/game/game/SimulationSnapshot.ts";
 import { Vector2 } from "../../../shared/game/math/Vector2.ts";
 import { Ball } from "../../../shared/game/objects/Ball.ts";
 import { Field } from "../../../shared/game/objects/Field.ts";
@@ -145,28 +146,46 @@ describe("Bot matches stay fair and keep moving", () => {
         assert.ok(Math.abs(drawnFromCentre - (r - Ball.BALL_RADIUS)) < 1e-6);
     });
 
-    it("restarts from kick-off when players hold the ball up in one place", () => {
+    it("restarts from kick-off when multiple players hold the ball up in one place, not for a single player", () => {
         const game = new Game();
         game.addPlayer("red", "RED");
         game.addPlayer("blue", "BLUE");
         const spot = new Vector2(400, 300);
-        const holdBall = (seconds: number, playerDistance: number) => {
+        const holdBall = (
+            seconds: number,
+            redDistance: number,
+            blueDistance: number
+        ) => {
             for (let step = 0; step < seconds / DT; step++) {
                 if (game.matchState.state !== GameState.PLAYING) return;
                 game.ball.physicsPosition = spot;
                 game.ball.velocity = new Vector2();
                 game.players.get("red")!.body.physicsPosition = spot.add(
-                    new Vector2(-playerDistance, 0)
+                    new Vector2(-redDistance, 0)
+                );
+                game.players.get("blue")!.body.physicsPosition = spot.add(
+                    new Vector2(blueDistance, 0)
                 );
                 game.step(DT, new Map());
             }
         };
 
-        holdBall(60, 200);
+        holdBall(60, 200, 200);
         assert.equal(game.matchState.state, GameState.PLAYING, "a ball left alone stays");
-        holdBall(Game.STUCK_BALL_SECONDS - 1, 30);
+
+        // A single player shielding or dribbling near the ball must not trigger a reset.
+        holdBall(Game.STUCK_BALL_SECONDS + 5, 30, 200);
+        assert.equal(game.matchState.state, GameState.PLAYING, "single player alone must not trigger reset");
+
+        // Backing off resets the stuck timer so intermittent play does not accumulate.
+        holdBall(Game.STUCK_BALL_SECONDS - 1, 30, 30);
         assert.equal(game.matchState.state, GameState.PLAYING);
-        holdBall(2, 30);
+        holdBall(0.2, 200, 200);
+        holdBall(Game.STUCK_BALL_SECONDS - 1, 30, 30);
+        assert.equal(game.matchState.state, GameState.PLAYING, "timer must reset once congestion clears");
+
+        // Continuous multi-player stalemate resets cleanly to kickoff.
+        holdBall(2, 30, 30);
         assert.equal(game.matchState.state, GameState.RESETTING);
 
         game.step(DT, new Map());
@@ -177,5 +196,58 @@ describe("Bot matches stay fair and keep moving", () => {
         );
         assert.ok(game.players.get("red")!.body.physicsPosition.x < 300);
         assert.equal(game.matchState.scoreLeft + game.matchState.scoreRight, 0);
+    });
+
+    it("broadcasts an immediate RESETTING snapshot on stuck-ball kickoff restarts even on non-periodic 30Hz ticks", () => {
+        const emitted: SimulationSnapshot[] = [];
+        let clockMs = 0;
+        const manager = new MatchManager({
+            autoTick: false,
+            broadcastEveryNTicks: 2,
+            now: () => clockMs,
+            hooks: {
+                onMatchSnapshot: (_matchId, snapshot) => {
+                    emitted.push(snapshot);
+                },
+            },
+        });
+        const { matchId } = manager.createMatch({ durationSeconds: 300, goalLimit: 5 });
+        manager.addPlayer(
+            matchId,
+            { playerId: "p1", userId: "u1", username: "p1", displayName: "P1" },
+            "RED"
+        );
+        manager.addPlayer(
+            matchId,
+            { playerId: "p2", userId: "u2", username: "p2", displayName: "P2" },
+            "BLUE"
+        );
+        manager.startMatch(matchId);
+
+        const match = (manager as any).activeMatches.get(matchId);
+        const game: Game = match.game;
+        const spot = new Vector2(400, 300);
+        const totalSteps = Math.ceil((Game.STUCK_BALL_SECONDS + 0.5) / DT);
+        // Run one extra tick offset so the RESETTING trigger falls on an odd (non-periodic) tick.
+        clockMs += 1000 / 60;
+        manager.tickMatch(matchId, DT);
+
+        for (let step = 0; step < totalSteps; step++) {
+            game.ball.physicsPosition = spot;
+            game.ball.velocity = new Vector2();
+            game.players.get("p1")!.body.physicsPosition = spot.add(new Vector2(-25, 0));
+            game.players.get("p2")!.body.physicsPosition = spot.add(new Vector2(25, 0));
+            clockMs += 1000 / 60;
+            manager.tickMatch(matchId, DT);
+            if (emitted.some((snap) => snap.phase === GameState.RESETTING)) {
+                break;
+            }
+        }
+
+        const resettingSnap = emitted.find((snap) => snap.phase === GameState.RESETTING);
+        assert.ok(
+            resettingSnap,
+            "MatchManager must immediately broadcast the 1-tick RESETTING snapshot on stuck-ball restart"
+        );
     });
 });

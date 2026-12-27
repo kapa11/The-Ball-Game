@@ -42,6 +42,17 @@ export async function handleAuthRequest(
     }
 
     try {
+        // When running directly without a reverse proxy (e.g. local dev with NODE_ENV unset),
+        // populate x-real-ip from the TCP socket so Better Auth rate-limiting never collapses
+        // unrelated clients into its global "no-trusted-ip" bucket.
+        if (
+            !req.headers["x-forwarded-for"] &&
+            !req.headers["x-real-ip"] &&
+            req.socket?.remoteAddress
+        ) {
+            req.headers["x-real-ip"] = req.socket.remoteAddress;
+        }
+
         if (!defaultNodeHandler) {
             defaultNodeHandler = toNodeHandler(getAuth());
         }

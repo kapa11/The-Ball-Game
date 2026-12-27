@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { RoomManager } from "../room/RoomManager.ts";
-import { MatchManager, type AuthenticatedPlayerIdentity } from "./MatchManager.ts";
+import {
+    RoomSocketCoordinator,
+    type ManagedRoomSocket,
+} from "../room/RoomSocketCoordinator.ts";
+import {
+    MatchManager,
+    type AuthenticatedPlayerIdentity,
+    type MatchArchiveRecord,
+} from "./MatchManager.ts";
 import { MatchPersistenceService } from "./MatchPersistenceService.ts";
 
 const DT = 1 / 60;
@@ -19,9 +27,21 @@ function makeHuman(n: number): AuthenticatedPlayerIdentity {
 async function startRoomMatch(humanCount: number, fillWithBots: boolean) {
     const timers: (() => void)[] = [];
     const abandoned: string[] = [];
+    const abandonedDetails: { matchId: string; reason: string; archive: MatchArchiveRecord }[] = [];
+    const leftEvents: string[] = [];
     const matches = new MatchManager({
         autoTick: false,
-        hooks: { onMatchAbandoned: (summary) => abandoned.push(summary.matchId) },
+        switchCooldownMs: 0,
+        hooks: {
+            onPlayerLeft: (_matchId, participant) => {
+                leftEvents.push(participant.playerId);
+            },
+            onMatchAbandoned: (summary, reason, archive) => {
+                abandoned.push(summary.matchId);
+                abandonedDetails.push({ matchId: summary.matchId, reason, archive });
+                rooms.handleMatchEnded(summary.matchId);
+            },
+        },
     });
     const rooms = new RoomManager({
         scheduler: {
@@ -36,6 +56,9 @@ async function startRoomMatch(humanCount: number, fillWithBots: boolean) {
         hooks: {
             onRoomDeleted: (_roomId, matchId) => {
                 if (matchId) matches.abandonMatch(matchId, "All players disconnected");
+            },
+            onPlayerGraceExpired: (playerId, matchId) => {
+                matches.markPlayerPermanentlyDeparted(playerId, matchId);
             },
         },
     });
@@ -54,9 +77,12 @@ async function startRoomMatch(humanCount: number, fillWithBots: boolean) {
 
     return {
         matches,
+        rooms,
         matchId,
         humans,
         abandoned,
+        abandonedDetails,
+        leftEvents,
         drop: (human: AuthenticatedPlayerIdentity) => {
             rooms.handlePlayerDisconnect(human.playerId);
             matches.removePlayer(human.playerId, {
@@ -64,10 +90,15 @@ async function startRoomMatch(humanCount: number, fillWithBots: boolean) {
             });
         },
         leave: (human: AuthenticatedPlayerIdentity) => {
-            rooms.leaveRoom(human.playerId);
+            const keepMatchOpen = rooms.hasOtherMembersInMatch(
+                matchId,
+                human.playerId
+            );
             matches.removePlayer(human.playerId, {
-                keepMatchOpen: rooms.hasRoomForMatch(matchId),
+                keepMatchOpen,
+                voluntary: true,
             });
+            rooms.leaveRoom(human.playerId);
         },
         comeBack: (human: AuthenticatedPlayerIdentity) => {
             rooms.reconnectPlayer(human);
@@ -108,6 +139,121 @@ describe("Leaving and coming back to a match", () => {
         const t = await startRoomMatch(1, true);
         t.leave(t.humans[0]);
         assert.deepEqual(t.abandoned, [t.matchId]);
+        assert.deepEqual(t.leftEvents, [t.humans[0].playerId]);
+        assert.equal(t.abandonedDetails[0].reason, "All players left");
+        const archivedHuman = t.abandonedDetails[0].archive.participants.find(
+            (p) => p.playerId === t.humans[0].playerId
+        );
+        assert.ok(archivedHuman?.leftAt instanceof Date);
+    });
+
+    it("records voluntary leave reason and leftAt via RoomSocketCoordinator before deleting empty room", async () => {
+        const abandonedDetails: { matchId: string; reason: string; archive: MatchArchiveRecord }[] = [];
+        const leftEvents: string[] = [];
+        const matches = new MatchManager({
+            autoTick: false,
+            hooks: {
+                onPlayerLeft: (_matchId, participant) => {
+                    leftEvents.push(participant.playerId);
+                },
+                onMatchAbandoned: (summary, reason, archive) => {
+                    abandonedDetails.push({ matchId: summary.matchId, reason, archive });
+                    rooms.handleMatchEnded(summary.matchId);
+                },
+            },
+        });
+        const rooms = new RoomManager({
+            hooks: {
+                onRoomDeleted: (_roomId, matchId) => {
+                    if (matchId) matches.abandonMatch(matchId, "All players disconnected");
+                },
+            },
+        });
+        const coordinator = new RoomSocketCoordinator(rooms);
+        const human = makeHuman(1);
+        const socket: ManagedRoomSocket = {
+            id: "sock-1",
+            connected: true,
+            join: () => {},
+            leave: () => {},
+            emit: () => {},
+            disconnect: () => {},
+        };
+
+        await coordinator.handleConnection(socket, human);
+        await coordinator.handleCreateRoom(socket, human, {
+            roomName: "SoloLeave",
+            password: "secret",
+            maxPlayers: 2,
+        });
+        const room = rooms.getPlayerRoom(human.playerId)!;
+        const { matchId } = matches.createMatch({ fillWithBots: true });
+        matches.addPlayer(matchId, human, "RED");
+        matches.fillRemainingSlotsWithBots(matchId, 2);
+        rooms.markMatchStarted(room.roomId, matchId);
+        matches.startMatch(matchId);
+
+        let ackRes: unknown = null;
+        await coordinator.handleLeaveRoom(
+            socket,
+            human,
+            (res: unknown) => {
+                ackRes = res;
+            },
+            {
+                getActiveMatchId: (id) => matches.getPlayerMatchId(id),
+                onLeaveMatch: (id, _matchId, { keepMatchOpen }) => {
+                    matches.removePlayer(id, { keepMatchOpen, voluntary: true });
+                },
+            }
+        );
+
+        assert.deepEqual(ackRes, { ok: true });
+        assert.deepEqual(leftEvents, [human.playerId]);
+        assert.equal(abandonedDetails.length, 1);
+        assert.equal(abandonedDetails[0].reason, "All players left");
+        const archived = abandonedDetails[0].archive.participants.find(
+            (p) => p.playerId === human.playerId
+        );
+        assert.ok(archived?.leftAt instanceof Date);
+    });
+
+    it("removes a voluntarily departed human's entity even in bot matches, and removes a dropped human's entity once grace expires", async () => {
+        const t = await startRoomMatch(2, true);
+        const [h1, h2] = t.humans;
+
+        // Voluntary leave removes h2's entity cleanly instead of leaving an AI-controlled human ghost.
+        t.leave(h2);
+        assert.equal(t.matches.getEntityCount(t.matchId), 5);
+        assert.equal(
+            t.matches
+                .getMatchControlSnapshot(t.matchId)!
+                .aiControlledEntityIds.has(h2.playerId),
+            false
+        );
+
+        // Now test grace expiry in a fresh 2-human bot match.
+        const t2 = await startRoomMatch(2, true);
+        const [dropped] = t2.humans;
+        t2.drop(dropped);
+        // During grace window, AI temporarily covers for the disconnected player.
+        assert.equal(t2.matches.getEntityCount(t2.matchId), 6);
+        assert.equal(
+            t2.matches
+                .getMatchControlSnapshot(t2.matchId)!
+                .aiControlledEntityIds.has(dropped.playerId),
+            true
+        );
+
+        // Once grace expires permanently while another human remains, remove the ghost entity.
+        t2.runOutGracePeriods();
+        assert.equal(t2.matches.getEntityCount(t2.matchId), 5);
+        assert.equal(
+            t2.matches
+                .getMatchControlSnapshot(t2.matchId)!
+                .aiControlledEntityIds.has(dropped.playerId),
+            false
+        );
     });
 
     it("still waits for a dropped player after the last connected one leaves", async () => {

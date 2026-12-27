@@ -53,6 +53,7 @@ const MIDDLE_Y = Field.WORLD_MARGIN_Y + HY;
 const SIZES_MATCH =
     Field.PITCH_WIDTH === 1050 &&
     Field.PITCH_HEIGHT === 680 &&
+    Field.CORNER_RADIUS === 50 &&
     Field.GOAL_OPENING === 120 &&
     Field.GOAL_DEPTH === 50 &&
     Field.PENALTY_AREA_DEPTH === 165 &&

@@ -194,10 +194,12 @@ function startGame(
         matchId,
         onEnded: () => {
             if (isLeaving) return;
-            // The saved result has the real score. This is only for when it can't be loaded.
+            // The saved result has the authoritative outcome and score; mark status
+            // uncertain so an offline abandonment isn't mislabeled if DB loading lags.
             const last = {
                 matchId,
                 status: "COMPLETED" as const,
+                uncertainStatus: true,
                 redScore: lastRenderedRed,
                 blueScore: lastRenderedBlue,
                 players: room.players,
@@ -205,10 +207,15 @@ function startGame(
             teardownGame();
             showMatchResults(user, last);
         },
+        onNewMatch: (nextRoom, nextMatchId) => {
+            if (isLeaving) return;
+            teardownGame();
+            startGame(user, nextRoom, nextMatchId);
+        },
         onMenu: () => {
             if (isLeaving) return;
             teardownGame();
-            showDashboard(user);
+            showDashboard(user, undefined, socketClient.leaveRoom().catch(() => {}));
         },
     });
 
@@ -453,12 +460,14 @@ function showDashboard(
 
     const dashboardUI = new DashboardUI(appContainer, user, {
         onCreateRoom: async (input) => {
+            if (leaving) await leaving;
             const roomState = await socketClient.createRoom(input);
             cleanupDashboardListeners();
             dashboardUI.destroy();
             showRoomLobby(user, roomState);
         },
         onJoinRoom: async (input) => {
+            if (leaving) await leaving;
             const roomState = await socketClient.joinRoom(input);
             cleanupDashboardListeners();
             dashboardUI.destroy();
@@ -552,7 +561,15 @@ function showMatchResults(
     closeScreen();
     appContainer.innerHTML = "";
 
-    const resultsUI = new MatchResultsUI(appContainer, user, info, {
+    const fallbackWithRoom: MatchResultsFallback = {
+        ...info,
+        canPlayAgain:
+            info.canPlayAgain ??
+            (info.reason !== "Server restarted" &&
+                socketClient.getRoom() !== null),
+    };
+
+    const resultsUI = new MatchResultsUI(appContainer, user, fallbackWithRoom, {
         onPlayAgain: () => {
             const room = socketClient.getRoom();
             if (!room) {
@@ -562,7 +579,27 @@ function showMatchResults(
             }
             // The same room and teams, and ready, so the host can start as soon as everyone is back.
             showRoomLobby(user, room);
-            void socketClient.setReady(true).catch(() => {});
+            if (room.status === "LOBBY") {
+                void socketClient.setReady(true).catch(() => {});
+            } else {
+                // If matchCompleted arrived slightly before room:state returned the room to LOBBY,
+                // wait for that transition before marking ready.
+                const prevClose = closeScreen;
+                let unsubReadyWait: (() => void) | null = null;
+                unsubReadyWait = socketClient.onRoomState((nextRoom) => {
+                    if (nextRoom.roomId !== room.roomId || nextRoom.status !== "LOBBY") {
+                        return;
+                    }
+                    unsubReadyWait?.();
+                    unsubReadyWait = null;
+                    void socketClient.setReady(true).catch(() => {});
+                });
+                closeScreen = () => {
+                    unsubReadyWait?.();
+                    unsubReadyWait = null;
+                    prevClose();
+                };
+            }
         },
         onReturnToDashboard: () => {
             // The match is over, so the menu opens at once. The room is left behind it, however

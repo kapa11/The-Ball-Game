@@ -79,6 +79,8 @@ export interface RoomLifecycleHooks {
     onRoomUpdated?: (room: RoomStatePayload) => void;
     /** `matchId` is the match the room was still playing, if any. */
     onRoomDeleted?: (roomId: string, matchId: string | null) => void;
+    /** Fires when a disconnected member's grace period expires while the room still has other members. */
+    onPlayerGraceExpired?: (playerId: string, matchId: string | null) => void;
 }
 
 export interface RoomManagerOptions {
@@ -812,6 +814,27 @@ export class RoomManager {
         return this.matchIdToRoomId.has(matchId);
     }
 
+    /** True when another member (connected or in reconnect grace) remains in the room for `matchId`. */
+    public hasOtherMembersInMatch(
+        matchId: string,
+        excludingPlayerId: string
+    ): boolean {
+        const roomId = this.matchIdToRoomId.get(matchId);
+        if (!roomId) {
+            return false;
+        }
+        const room = this.rooms.get(roomId);
+        if (!room) {
+            return false;
+        }
+        for (const memberId of room.members.keys()) {
+            if (memberId !== excludingPlayerId) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public getPlayerRoom(playerId: string): RoomStatePayload | null {
         const roomId = this.playerToRoomId.get(playerId);
         if (!roomId) {
@@ -878,6 +901,7 @@ export class RoomManager {
         }
 
         const state = this.toPayload(room);
+        this.hooks.onPlayerGraceExpired?.(playerId, room.matchId);
         this.hooks.onRoomUpdated?.(state);
     }
 

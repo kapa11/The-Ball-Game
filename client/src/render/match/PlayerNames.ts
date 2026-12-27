@@ -60,6 +60,17 @@ export class PlayerNames {
         this.labels.clear();
     }
 
+    /** Updates one player's name (e.g. after reconnecting with an updated display name). */
+    setPlayer(player: { playerId: string; displayName: string; isBot?: boolean }): void {
+        const nextName = playerLabel(player);
+        this.names.set(player.playerId, nextName);
+        const existing = this.labels.get(player.playerId);
+        if (existing && existing.element.textContent !== nextName) {
+            existing.element.textContent = nextName;
+            existing.width = existing.element.offsetWidth;
+        }
+    }
+
     /**
      * `zoom` is how many pixels a pitch unit takes, or null while nothing draws the match.
      * Without a snapshot everything stays as it was.

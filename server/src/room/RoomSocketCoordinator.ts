@@ -40,7 +40,11 @@ export interface RestoredRoomConnection {
 
 export interface RoomLeaveMatchHooks {
     getActiveMatchId?: (playerId: string) => string | null;
-    onLeaveMatch?: (playerId: string, matchId: string) => void;
+    onLeaveMatch?: (
+        playerId: string,
+        matchId: string,
+        options: { keepMatchOpen: boolean }
+    ) => void;
 }
 
 /**
@@ -437,12 +441,24 @@ export class RoomSocketCoordinator {
             return;
         }
 
-        if (ownership) {
-            this.roomManager.leaveRoom(playerId, ownership);
+        const ownershipStillValid =
+            !ownership || this.roomManager.isOwnedBy(ownership);
+
+        // Process voluntary match departure BEFORE deleting an empty room so the
+        // player's leftAt timestamp, onPlayerLeft event, and "All players left"
+        // abandonment reason are recorded before room cleanup runs.
+        if (activeMatchId && ownershipStillValid) {
+            const keepMatchOpen = this.roomManager.hasOtherMembersInMatch(
+                activeMatchId,
+                playerId
+            );
+            matchHooks?.onLeaveMatch?.(playerId, activeMatchId, {
+                keepMatchOpen,
+            });
         }
 
-        if (activeMatchId) {
-            matchHooks?.onLeaveMatch?.(playerId, activeMatchId);
+        if (ownership) {
+            this.roomManager.leaveRoom(playerId, ownership);
         }
 
         safeAck<SimpleActionAck>(ack, { ok: true });

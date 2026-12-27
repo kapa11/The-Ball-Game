@@ -134,26 +134,28 @@ export class Field {
         const leftGoalBack = left - Field.GOAL_DEPTH;
         const rightGoalBack = right + Field.GOAL_DEPTH;
 
+        const r = Field.CORNER_RADIUS;
+
         // Top
         boundary.addShape(
             new LineSegment(
-                new Vector2(left, top),
-                new Vector2(right, top)
+                new Vector2(left + r, top),
+                new Vector2(right - r, top)
             )
         );
 
         // Bottom
         boundary.addShape(
             new LineSegment(
-                new Vector2(left, bottom),
-                new Vector2(right, bottom)
+                new Vector2(left + r, bottom),
+                new Vector2(right - r, bottom)
             )
         );
 
         // Left upper
         boundary.addShape(
             new LineSegment(
-                new Vector2(left, top),
+                new Vector2(left, top + r),
                 new Vector2(left, goalTop)
             )
         );
@@ -162,7 +164,7 @@ export class Field {
         boundary.addShape(
             new LineSegment(
                 new Vector2(left, goalBottom),
-                new Vector2(left, bottom)
+                new Vector2(left, bottom - r)
             )
         );
 
@@ -193,7 +195,7 @@ export class Field {
         // Right upper
         boundary.addShape(
             new LineSegment(
-                new Vector2(right, top),
+                new Vector2(right, top + r),
                 new Vector2(right, goalTop)
             )
         );
@@ -202,7 +204,7 @@ export class Field {
         boundary.addShape(
             new LineSegment(
                 new Vector2(right, goalBottom),
-                new Vector2(right, bottom)
+                new Vector2(right, bottom - r)
             )
         );
 
@@ -232,7 +234,6 @@ export class Field {
 
         // Rounded corners. In a square corner the ball rests where no player can get
         // behind it, and every kick bounces straight back, so play got stuck there.
-        const r = Field.CORNER_RADIUS;
         for (const [centreX, outwardX] of [[left + r, -1], [right - r, 1]]) {
             for (const [centreY, outwardY] of [[top + r, -1], [bottom - r, 1]]) {
                 const pointAt = (step: number): Vector2 => {

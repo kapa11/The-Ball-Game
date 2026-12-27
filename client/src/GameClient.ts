@@ -342,6 +342,13 @@ export class GameClient {
                 });
             }),
             this.socketClient.onPlayerJoined((data) => {
+                if (typeof data.displayName === "string" && data.displayName.length > 0) {
+                    this.names.setPlayer({
+                        playerId: data.playerId,
+                        displayName: data.displayName,
+                        isBot: data.isBot,
+                    });
+                }
                 console.log("Player joined:", data.playerId);
             }),
             this.socketClient.onPlayerLeft((data) => {

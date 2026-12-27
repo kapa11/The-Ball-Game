@@ -1,4 +1,4 @@
-import { and, eq, inArray, lt, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 import { MAX_MATCH_DURATION_SECONDS } from "../../../shared/protocol.ts";
 import type { Team } from "../../../shared/game/game/PlayerData.ts";
 import {
@@ -150,27 +150,46 @@ export class DrizzleMatchPersistenceStore implements MatchPersistenceStore {
     /**
      * Closes matches that a crash or a forced stop left as PLAYING. Only touches
      * matches too old to be running, as another server may share the database. Nobody
-     * recorded when they ended, so they get their start time.
+     * recorded when they ended, so they get their start time, and any still-open
+     * participant rows are closed to match.
      */
     public async abandonStaleMatches(now: Date = new Date()): Promise<number> {
         const dbClient = await this.getDb();
-        const closed = await dbClient
-            .update(matches)
-            .set({
-                status: "ABANDONED",
-                endedAt: sql`coalesce(${matches.startedAt}, ${matches.createdAt})`,
-            })
-            .where(
-                and(
-                    inArray(matches.status, ["WAITING", "PLAYING"]),
-                    lt(
-                        sql`coalesce(${matches.startedAt}, ${matches.createdAt})`,
-                        new Date(now.getTime() - LONGEST_POSSIBLE_MATCH_MS)
+        return dbClient.transaction(async (tx) => {
+            const closed = await tx
+                .update(matches)
+                .set({
+                    status: "ABANDONED",
+                    endedAt: sql`coalesce(${matches.startedAt}, ${matches.createdAt})`,
+                })
+                .where(
+                    and(
+                        inArray(matches.status, ["WAITING", "PLAYING"]),
+                        lt(
+                            sql`coalesce(${matches.startedAt}, ${matches.createdAt})`,
+                            new Date(now.getTime() - LONGEST_POSSIBLE_MATCH_MS)
+                        )
                     )
                 )
-            )
-            .returning({ id: matches.id });
-        return closed.length;
+                .returning({ id: matches.id, endedAt: matches.endedAt });
+
+            for (const row of closed) {
+                if (!row.endedAt) continue;
+                await tx
+                    .update(matchPlayers)
+                    .set({
+                        leftAt: sql`greatest(${matchPlayers.joinedAt}, ${row.endedAt})`,
+                    })
+                    .where(
+                        and(
+                            eq(matchPlayers.matchId, row.id),
+                            isNull(matchPlayers.leftAt)
+                        )
+                    );
+            }
+
+            return closed.length;
+        });
     }
 
     public async writeMatchFinalized(

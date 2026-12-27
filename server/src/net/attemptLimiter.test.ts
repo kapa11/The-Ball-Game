@@ -14,6 +14,18 @@ describe("AttemptLimiter", () => {
         now = 1_000;
         assert.equal(limiter.tryAttempt("a"), true);
     });
+
+    it("caps tracked keys at maxEntries by evicting the oldest entry", () => {
+        let now = 0;
+        const limiter = new AttemptLimiter(2, 60_000, () => now, 3);
+        assert.equal(limiter.tryAttempt("k1"), true);
+        assert.equal(limiter.tryAttempt("k2"), true);
+        assert.equal(limiter.tryAttempt("k3"), true);
+        assert.equal(limiter.size(), 3);
+
+        assert.equal(limiter.tryAttempt("k4"), true);
+        assert.equal(limiter.size(), 3);
+    });
 });
 
 describe("createMessageLimiter", () => {

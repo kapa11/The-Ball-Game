@@ -235,11 +235,29 @@ export class Game {
     }
 
     /**
-     * True once players have held the ball up in one place for STUCK_BALL_SECONDS.
-     * Whatever caused it, a restart then guarantees that a match can't stay stuck.
+     * True once multiple players have continuously held the ball up in one place
+     * for STUCK_BALL_SECONDS. Requires at least two nearby players so a single
+     * player dribbling or shielding the ball cannot trigger a kickoff reset, and
+     * resets immediately if congestion clears.
      */
     private isBallStuck(dt: number): boolean {
         const ball = this.ball.physicsPosition;
+        let nearbyPlayers = 0;
+        for (const { body } of this.players.values()) {
+            if (body.physicsPosition.sub(ball).length() <= Game.STUCK_PLAYER_DISTANCE) {
+                nearbyPlayers += 1;
+                if (nearbyPlayers >= 2) {
+                    break;
+                }
+            }
+        }
+
+        if (nearbyPlayers < 2) {
+            this.stuckAnchor = null;
+            this.stuckSeconds = 0;
+            return false;
+        }
+
         if (
             this.stuckAnchor === null ||
             ball.sub(this.stuckAnchor).length() > Game.STUCK_BALL_RADIUS
@@ -248,12 +266,8 @@ export class Game {
             this.stuckSeconds = 0;
             return false;
         }
-        for (const { body } of this.players.values()) {
-            if (body.physicsPosition.sub(ball).length() <= Game.STUCK_PLAYER_DISTANCE) {
-                this.stuckSeconds += dt;
-                break;
-            }
-        }
+
+        this.stuckSeconds += dt;
         return this.stuckSeconds >= Game.STUCK_BALL_SECONDS;
     }
 
@@ -324,6 +338,7 @@ export class Game {
         // Reset ball
         this.resetBallToCenter();
         this.stuckAnchor = null;
+        this.stuckSeconds = 0;
 
         // Reset players in deterministic per-team formations (1v1 stays centered).
         this.positionTeamForKickoff("RED");

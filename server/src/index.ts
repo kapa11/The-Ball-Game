@@ -197,6 +197,11 @@ function extractSocketToken(
 }
 
 io.use(async (socket, next) => {
+    if (shuttingDown) {
+        next(new Error("Server is restarting"));
+        return;
+    }
+
     try {
         const token = extractSocketToken(
             socket.handshake.auth as Record<string, unknown> | undefined,
@@ -312,6 +317,9 @@ const BROADCAST_EVERY_N_TICKS = TICK_RATE / BROADCAST_RATE_HZ;
 
 const STALE_MATCH_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 const SHUTDOWN_SAVE_TIMEOUT_MS = 5_000;
+const SHUTDOWN_FORCE_EXIT_TIMEOUT_MS = 3_000;
+
+let shuttingDown = false;
 
 const roomManager = new RoomManager({
     hooks: {
@@ -325,6 +333,12 @@ const roomManager = new RoomManager({
                 matchManager.abandonMatch(matchId, "All players disconnected");
             }
             io.in(roomChannel(roomId)).socketsLeave(roomChannel(roomId));
+        },
+        onPlayerGraceExpired: (expiredPlayerId, matchId) => {
+            matchManager.markPlayerPermanentlyDeparted(
+                expiredPlayerId,
+                matchId
+            );
         },
     },
 });
@@ -352,7 +366,11 @@ async function closeStaleMatches(): Promise<void> {
 }
 void closeStaleMatches();
 // Again later, for matches that were too recent to close at startup.
-setInterval(() => void closeStaleMatches(), STALE_MATCH_CHECK_INTERVAL_MS).unref();
+const staleMatchTimer = setInterval(
+    () => void closeStaleMatches(),
+    STALE_MATCH_CHECK_INTERVAL_MS
+);
+staleMatchTimer.unref();
 
 const matchManager = new MatchManager({
     tickRate: TICK_RATE,
@@ -370,6 +388,8 @@ const matchManager = new MatchManager({
                 matchId,
                 playerId: participant.playerId,
                 team: participant.team,
+                displayName: participant.displayName,
+                isBot: participant.isBot === true,
             });
             if (!participant.isBot && summary.status === "PLAYING") {
                 void matchPersistence.recordParticipantRejoined(
@@ -457,15 +477,31 @@ io.on("connection", async (socket) => {
         username: authenticatedPlayer.username,
     });
 
-    // Drop messages from a client that floods the server.
+    // Drop messages from a client that floods the server, answering any ACK so
+    // legitimate emitWithAck callers fail fast instead of hanging until timeout.
     const allowMessage = createMessageLimiter();
-    socket.use((_event, next) => {
-        if (allowMessage()) next();
+    socket.use((event, next) => {
+        if (allowMessage()) {
+            next();
+            return;
+        }
+        const maybeAck = event.length > 1 ? event[event.length - 1] : undefined;
+        safeAck<SimpleActionAck>(maybeAck, {
+            ok: false,
+            error: "Too many requests. Please slow down.",
+        });
     });
 
     // Register socket listeners synchronously before handleConnection() yields
     // on any async adapter join so disconnects/events during reconnect are never missed.
     socket.on("room:create", async (payload: unknown, ack?: unknown) => {
+        if (shuttingDown) {
+            safeAck<RoomActionAck>(ack, {
+                ok: false,
+                error: "Server is restarting",
+            });
+            return;
+        }
         await roomSocketCoordinator.handleCreateRoom(
             socket,
             authenticatedPlayer,
@@ -475,6 +511,13 @@ io.on("connection", async (socket) => {
     });
 
     socket.on("room:join", async (payload: unknown, ack?: unknown) => {
+        if (shuttingDown) {
+            safeAck<RoomActionAck>(ack, {
+                ok: false,
+                error: "Server is restarting",
+            });
+            return;
+        }
         await roomSocketCoordinator.handleJoinRoom(
             socket,
             authenticatedPlayer,
@@ -490,9 +533,10 @@ io.on("connection", async (socket) => {
             ack,
             {
                 getActiveMatchId: (id) => matchManager.getPlayerMatchId(id),
-                onLeaveMatch: (id, matchId) => {
+                onLeaveMatch: (id, _matchId, { keepMatchOpen }) => {
                     matchManager.removePlayer(id, {
-                        keepMatchOpen: roomManager.hasRoomForMatch(matchId),
+                        keepMatchOpen,
+                        voluntary: true,
                     });
                 },
             }
@@ -584,6 +628,13 @@ io.on("connection", async (socket) => {
     });
 
     socket.on("room:startMatch", async (ack?: unknown) => {
+        if (shuttingDown) {
+            safeAck<SimpleActionAck>(ack, {
+                ok: false,
+                error: "Server is restarting",
+            });
+            return;
+        }
         if (!roomSocketCoordinator.isActiveSocket(socket, playerId)) {
             safeAck<SimpleActionAck>(ack, { ok: false, error: "Stale connection" });
             return;
@@ -789,13 +840,12 @@ io.on("connection", async (socket) => {
     }
 });
 
-let shuttingDown = false;
-
 async function handleShutdown(signal: string): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
 
     console.log(`Received ${signal}; shutting down server cleanly...`);
+    clearInterval(staleMatchTimer);
     serverPerfMonitor.stop();
     matchPersistence.stopBackgroundRetry();
     matchManager.abandonAllMatches("Server restarted");
@@ -805,8 +855,17 @@ async function handleShutdown(signal: string): Promise<void> {
     matchManager.shutdown();
     roomManager.shutdown();
 
+    const forceExitTimer = setTimeout(() => {
+        void pool.end().finally(() => {
+            process.exit(0);
+        });
+    }, SHUTDOWN_FORCE_EXIT_TIMEOUT_MS);
+    forceExitTimer.unref();
+
     io.close(() => {
+        httpServer.closeAllConnections?.();
         httpServer.close(() => {
+            clearTimeout(forceExitTimer);
             void pool.end().finally(() => {
                 process.exit(0);
             });

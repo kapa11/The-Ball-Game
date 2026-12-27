@@ -338,7 +338,13 @@ export class SocketClient {
     }
 
     public onPlayerJoined(
-        listener: (data: { matchId?: string; playerId: string; team?: string }) => void
+        listener: (data: {
+            matchId?: string;
+            playerId: string;
+            team?: string;
+            displayName?: string;
+            isBot?: boolean;
+        }) => void
     ): () => void {
         const socket = this.connect();
         socket.on("playerJoined", listener);

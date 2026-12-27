@@ -1,5 +1,6 @@
 import type { SocketClient } from "../network/SocketClient";
 import { OTHER_TAB, SESSION_EXPIRED } from "../rooms/roomErrors";
+import type { RoomSessionState } from "../rooms/roomTypes";
 
 const LOST = "Connection lost. Reconnecting...";
 const QUIET = "The game isn’t responding. Waiting for it...";
@@ -17,6 +18,8 @@ interface MatchConnection {
     matchId: string;
     /** The match ended while the player was away. */
     onEnded: () => void;
+    /** A different match is already running in the same room. */
+    onNewMatch?: (room: RoomSessionState, matchId: string) => void;
     /** The player wants to go back to the menu, because the match is gone. */
     onMenu: () => void;
 }
@@ -27,7 +30,7 @@ interface MatchConnection {
  */
 export function watchMatchConnection(
     host: HTMLElement,
-    { socketClient, matchId, onEnded, onMenu }: MatchConnection
+    { socketClient, matchId, onEnded, onNewMatch, onMenu }: MatchConnection
 ): () => void {
     const socket = socketClient.getSocket();
     const box = document.createElement("div");
@@ -96,8 +99,13 @@ export function watchMatchConnection(
             if (!box.hidden) say(null);
         }),
         socketClient.onRoomState((room) => {
+            if (!away || room.matchId === matchId) return;
+            if (room.status === "IN_MATCH" && room.matchId && onNewMatch) {
+                onNewMatch(room, room.matchId);
+                return;
+            }
             // The room comes back without the match when it ended in the meantime.
-            if (away && room.matchId !== matchId) onEnded();
+            onEnded();
         }),
     ];
     socket.on("connect", onConnect);

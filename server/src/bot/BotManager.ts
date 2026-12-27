@@ -194,10 +194,12 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 function clampToPlayablePitch(v: Vector2): Vector2 {
-    return new Vector2(
+    const clamped = Field.clampToRoundedCorner(
         clamp(v.x, PLAYER_MIN_X, PLAYER_MAX_X),
-        clamp(v.y, PLAYER_MIN_Y, PLAYER_MAX_Y)
+        clamp(v.y, PLAYER_MIN_Y, PLAYER_MAX_Y),
+        Player.PLAYER_RADIUS
     );
+    return new Vector2(clamped.x, clamped.y);
 }
 
 function createNeutralInput(): PlayerInput {
