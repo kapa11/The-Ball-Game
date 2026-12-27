@@ -14,6 +14,7 @@ import {
     type RoomStatePayload,
     type RoomStatus,
 } from "../../../shared/protocol.ts";
+import { AttemptLimiter } from "../net/attemptLimiter.ts";
 import type { AuthenticatedPlayerIdentity } from "../match/MatchManager.ts";
 
 export interface MembershipOwnership {
@@ -103,6 +104,8 @@ const MIN_PASSWORD_LENGTH = 3;
 const MAX_PASSWORD_LENGTH = 32;
 const DEFAULT_MIN_PLAYERS_TO_START = 2;
 const DEFAULT_RECONNECT_GRACE_MS = 30_000;
+const MAX_WRONG_PASSWORDS = 10;
+const WRONG_PASSWORD_WINDOW_MS = 60_000;
 
 function hashPassword(password: string, salt: Buffer): Promise<Buffer> {
     return new Promise((resolve, reject) => {
@@ -165,6 +168,10 @@ export class RoomManager {
     private readonly roomNameToId = new Map<string, string>();
     private readonly playerToRoomId = new Map<string, string>();
     private readonly matchIdToRoomId = new Map<string, string>();
+    private readonly passwordAttempts = new AttemptLimiter(
+        MAX_WRONG_PASSWORDS,
+        WRONG_PASSWORD_WINDOW_MS
+    );
     private nextOwnershipToken = 0;
 
     private readonly minPlayersToStart: number;
@@ -314,11 +321,19 @@ export class RoomManager {
             throw new Error("You are already in another room");
         }
 
+        // Counted before checking, so guesses sent all at once are limited too.
+        if (!this.passwordAttempts.tryAttempt(player.playerId)) {
+            throw new Error("Too many wrong passwords. Please wait a minute.");
+        }
+
         const isValidPassword = await this.passwordHasher.verify(
             password,
             room.passwordSalt,
             room.passwordHash
         );
+        if (isValidPassword) {
+            this.passwordAttempts.giveBack(player.playerId);
+        }
 
         // Abort before mutating membership or firing onRoomUpdated if the caller became stale while verifying.
         if (options?.shouldCommit && !options.shouldCommit()) {

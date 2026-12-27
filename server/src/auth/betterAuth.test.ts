@@ -79,6 +79,31 @@ describe("Better Auth Configuration", () => {
     });
 });
 
+describe("Better Auth sign-in limit", () => {
+    it("refuses repeated sign-in attempts whatever NODE_ENV says", async () => {
+        const auth = createBetterAuthInstance(
+            {} as Parameters<typeof createBetterAuthInstance>[0],
+            { BETTER_AUTH_SECRET: VALID_TEST_SECRET }
+        );
+        const statuses: number[] = [];
+        for (let i = 0; i < 5; i++) {
+            const response = await auth.handler(
+                new Request("http://localhost:3000/api/auth/sign-in/email", {
+                    method: "POST",
+                    headers: {
+                        "content-type": "application/json",
+                        "x-forwarded-for": "203.0.113.7",
+                    },
+                    // Not a valid address, so an allowed attempt ends before the database.
+                    body: JSON.stringify({ email: "nobody", password: "wrong" }),
+                })
+            );
+            statuses.push(response.status);
+        }
+        assert.deepEqual(statuses.map((s) => s === 429), [false, false, false, true, true]);
+    });
+});
+
 describe("Better Auth Session Validation & Compatibility", () => {
     it("returns null immediately for missing or empty credentials without calling lookup", async () => {
         let called = false;

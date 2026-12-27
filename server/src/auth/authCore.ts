@@ -182,6 +182,9 @@ export function createBetterAuthInstance(
                 });
             },
         },
+        // Better Auth's own limits, such as 3 sign-in attempts in 10 seconds from one
+        // address. By default they apply only when NODE_ENV is "production".
+        rateLimit: { enabled: true },
         plugins: [bearer()],
         advanced: {
             useSecureCookies: config.isHttps,

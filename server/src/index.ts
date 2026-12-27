@@ -36,6 +36,7 @@ import {
 import { registerMatchSocketHandlers } from "./match/matchSocketHandlers.ts";
 import { DrizzleMatchPersistenceStore } from "./db/matchRepository.ts";
 import { MatchPersistenceService } from "./match/MatchPersistenceService.ts";
+import { createMessageLimiter } from "./net/attemptLimiter.ts";
 import {
     isTransientNetworkOrDnsError,
     withTransientDbRetry,
@@ -433,6 +434,12 @@ io.on("connection", async (socket) => {
         socketId: socket.id,
         playerId,
         username: authenticatedPlayer.username,
+    });
+
+    // Drop messages from a client that floods the server.
+    const allowMessage = createMessageLimiter();
+    socket.use((_event, next) => {
+        if (allowMessage()) next();
     });
 
     // Register socket listeners synchronously before handleConnection() yields
