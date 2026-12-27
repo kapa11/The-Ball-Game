@@ -10,7 +10,7 @@ export class CollisionSystem {
     /**
      * Maximum distance the ball may advance in a single continuous sub-step
      * (75% of Ball.BALL_RADIUS = 7.5 units, i.e. 450 u/s at 60 Hz) so normal
-     * single kicks (400 u/s) execute in one exact step while stacked/high-speed
+     * single kicks (360 u/s) execute in one exact step while stacked/high-speed
      * shots automatically sub-step and can never cross a wall segment (10 units).
      */
     static readonly MAX_BALL_SUBSTEP_DISTANCE = Ball.BALL_RADIUS * 0.75;

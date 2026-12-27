@@ -5,6 +5,12 @@ import { Player } from "../../../../shared/game/objects/Player.ts";
 import { Crowd } from "./Crowd";
 import { goalSize, matchMood } from "./crowdMood";
 import { CROWD, crowdDefines, ROWS, SEATS } from "./crowdSettings";
+import {
+    isSoftwareWebGLRenderer,
+    RenderQualityController,
+} from "./RenderQualityController";
+import { TRAIL_HEIGHT, TRAIL_WIDTH, TrailBuffer } from "./TrailBuffer";
+import type { ClientRenderStatsSnapshot } from "../../network/ClientFramePerfMonitor";
 import bakeShader from "./shaders/bake.glsl?raw";
 import crowdShader from "./shaders/crowd.glsl?raw";
 import floorShader from "./shaders/floor.glsl?raw";
@@ -75,10 +81,34 @@ const VIEW_HEIGHT = 980;
 /** Without its graphics for this long, in seconds, the scene says it isn't ok. */
 const LOST_FOR = 1;
 
-const TRAIL_WIDTH = 320;
-const TRAIL_HEIGHT = 213;
 const CYAN = [0.1, 0.8, 1];
 const WHITE = [0.66, 0.82, 0.88];
+
+let warnedSoftwareRenderer = false;
+
+function readWebGLRenderer(gl: WebGL2RenderingContext | null): string | null {
+    if (!gl) return null;
+    try {
+        const debugInfo = gl.getExtension("WEBGL_debug_renderer_info");
+        if (debugInfo) {
+            const unmasked = gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL);
+            if (typeof unmasked === "string" && unmasked.trim().length > 0) {
+                return unmasked.trim();
+            }
+        }
+    } catch {
+        // Fall through to standard RENDERER parameter when extension is restricted.
+    }
+    try {
+        const renderer = gl.getParameter(gl.RENDERER);
+        if (typeof renderer === "string" && renderer.trim().length > 0) {
+            return renderer.trim();
+        }
+    } catch {
+        // Ignore inaccessible WebGL parameters.
+    }
+    return null;
+}
 
 const VERTEX =
     "#version 300 es\nout vec2 uv;void main(){vec2 p=vec2(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.);uv=p*.5+.5;gl_Position=vec4(p,0,1);}";
@@ -115,7 +145,9 @@ export class MatchScene {
     private lostSince = 0;
 
     private readonly crowd = new Crowd();
+    private forceCrowdUpload = true;
     private readonly men = new Map<string, Man>();
+    private readonly activeIds = new Set<string>();
     private readonly ball: Mover = { x: 0, y: 0, vx: 0, vy: 0 };
     private hasSynced = false;
     private isPlaying = false;
@@ -127,17 +159,23 @@ export class MatchScene {
     private finished = false;
     private readonly wave = { x: 0, r: 0, s: 0, team: 0 };
 
-    private readonly trail = new Float32Array(TRAIL_WIDTH * TRAIL_HEIGHT * 3);
-    private readonly trailBytes = new Uint8Array(TRAIL_WIDTH * TRAIL_HEIGHT * 4);
+    private readonly trailBuffer = new TrailBuffer();
     private readonly menData = new Float32Array(MEN * 4);
     private readonly faceData = new Float32Array(MEN * 2);
 
-    /** The share of the full resolution that is drawn. It drops on slow graphics. */
-    private quality = 1;
+    /** Adaptive resolution controller that drops on slow GPU frames and recovers cleanly. */
+    private readonly qualityController = new RenderQualityController();
     private lastFrame = 0;
-    private slow = 0;
-    /** Seconds since the start. The first frames are always slow. */
-    private running = 0;
+    private contextLostCount = 0;
+    private readonly glRenderer: string | null;
+    private readonly isSoftwareRenderer: boolean;
+    private cssWidth = 0;
+    private cssHeight = 0;
+    private readonly resizeObserver: ResizeObserver | null = null;
+    private readonly onWindowResize = () => {
+        this.cssWidth = this.canvas.clientWidth;
+        this.cssHeight = this.canvas.clientHeight;
+    };
 
     constructor(viewport: HTMLElement) {
         this.canvas.className = "tbg-match-scene";
@@ -150,6 +188,14 @@ export class MatchScene {
                   powerPreference: "high-performance",
               })
             : null;
+        this.glRenderer = readWebGLRenderer(this.gl);
+        this.isSoftwareRenderer = isSoftwareWebGLRenderer(this.glRenderer);
+        if (this.isSoftwareRenderer && !warnedSoftwareRenderer) {
+            warnedSoftwareRenderer = true;
+            console.warn(
+                `[MatchScene] Software WebGL renderer detected (${this.glRenderer}). Enable browser graphics/hardware acceleration for smooth performance.`
+            );
+        }
         if (!SIZES_MATCH) {
             console.error("MatchScene: the sizes in Field.ts have changed and its shaders haven't.");
         }
@@ -161,6 +207,22 @@ export class MatchScene {
         this.canvas.addEventListener("webglcontextlost", this.onLost);
         this.canvas.addEventListener("webglcontextrestored", this.onRestored);
         viewport.appendChild(this.canvas);
+        this.cssWidth = this.canvas.clientWidth;
+        this.cssHeight = this.canvas.clientHeight;
+        if (typeof ResizeObserver !== "undefined") {
+            this.resizeObserver = new ResizeObserver((entries) => {
+                const rect = entries[0]?.contentRect;
+                if (rect && rect.width > 0 && rect.height > 0) {
+                    this.cssWidth = rect.width;
+                    this.cssHeight = rect.height;
+                } else {
+                    this.cssWidth = this.canvas.clientWidth;
+                    this.cssHeight = this.canvas.clientHeight;
+                }
+            });
+            this.resizeObserver.observe(this.canvas);
+        }
+        window.addEventListener("resize", this.onWindowResize);
     }
 
     get ok(): boolean {
@@ -168,10 +230,30 @@ export class MatchScene {
         return this.gl !== null && !this.broken;
     }
 
+    /** Read-only rendering telemetry for opt-in client performance instrumentation. */
+    getRenderStats(): ClientRenderStatsSnapshot {
+        const dpr =
+            typeof devicePixelRatio === "number" &&
+            Number.isFinite(devicePixelRatio) &&
+            devicePixelRatio > 0
+                ? devicePixelRatio
+                : 1;
+        return {
+            quality: this.qualityController.value,
+            canvasWidth: this.canvas.width,
+            canvasHeight: this.canvas.height,
+            devicePixelRatio: dpr,
+            contextLostCount: this.contextLostCount,
+            glRenderer: this.glRenderer,
+            isSoftwareRenderer: this.isSoftwareRenderer,
+        };
+    }
+
     /** How many pixels a pitch unit takes. The middle of the pitch is the middle of the canvas. */
     get zoom(): number {
-        const { clientWidth, clientHeight } = this.canvas;
-        return Math.min(clientWidth / VIEW_WIDTH, clientHeight / VIEW_HEIGHT);
+        const w = this.cssWidth || this.canvas.clientWidth;
+        const h = this.cssHeight || this.canvas.clientHeight;
+        return Math.min(w / VIEW_WIDTH, h / VIEW_HEIGHT);
     }
 
     /** Hidden while something else draws the match. */
@@ -207,7 +289,7 @@ export class MatchScene {
 
         if (still) {
             this.wave.s = 0;
-            this.trail.fill(0);
+            this.trailBuffer.clear();
             this.crowd.celebrate(step, true);
         } else {
             this.time += step;
@@ -221,11 +303,14 @@ export class MatchScene {
     }
 
     destroy(): void {
+        this.resizeObserver?.disconnect();
+        window.removeEventListener("resize", this.onWindowResize);
         this.canvas.removeEventListener("webglcontextlost", this.onLost);
         this.canvas.removeEventListener("webglcontextrestored", this.onRestored);
         this.canvas.remove();
         this.free();
         this.men.clear();
+        this.activeIds.clear();
         this.hasSynced = false;
         this.isPlaying = false;
     }
@@ -249,7 +334,8 @@ export class MatchScene {
         this.ball.vx = snapshot.ball.vx;
         this.ball.vy = -snapshot.ball.vy;
 
-        const here = new Set<string>();
+        const here = this.activeIds;
+        here.clear();
         for (const player of snapshot.players) {
             here.add(player.id);
             const nextX = player.x - MIDDLE_X;
@@ -281,7 +367,7 @@ export class MatchScene {
         for (const id of this.men.keys()) {
             if (!here.has(id)) this.men.delete(id);
         }
-        if (jumped) this.trail.fill(0);
+        if (jumped) this.trailBuffer.clear();
     }
 
     /** Turns a player to where they run. Standing still, they keep looking the same way. */
@@ -312,38 +398,29 @@ export class MatchScene {
 
     // ---------- where the ball and players have been ----------
 
-    private dab(x: number, y: number, r: number, channel: number, v: number): void {
-        const cx = (x / 1280 + 0.5) * TRAIL_WIDTH;
-        const cy = (y / 853.333 + 0.5) * TRAIL_HEIGHT;
-        const size = r / 4;
-        const right = Math.min(TRAIL_WIDTH - 1, cx + size);
-        const top = Math.min(TRAIL_HEIGHT - 1, cy + size);
-        for (let j = Math.max(0, Math.floor(cy - size)); j <= top; j++) {
-            for (let i = Math.max(0, Math.floor(cx - size)); i <= right; i++) {
-                const q = 1 - Math.hypot(i + 0.5 - cx, j + 0.5 - cy) / size;
-                const k = (j * TRAIL_WIDTH + i) * 3 + channel;
-                if (q > 0) this.trail[k] = Math.max(this.trail[k], v * Math.min(1, q * 1.6));
-            }
-        }
-    }
-
     private leave(dt: number, from: Point): void {
-        const { trail, ball } = this;
-        const ballFade = Math.exp(-dt * 2.6);
-        const menFade = Math.exp(-dt * 2.2);
-        for (let i = 0; i < trail.length; i += 3) {
-            trail[i] *= ballFade;
-            trail[i + 1] *= menFade;
-            trail[i + 2] *= menFade;
-        }
+        const { trailBuffer, ball } = this;
+        trailBuffer.fade(dt);
         if (Math.hypot(ball.x - from.x, ball.y - from.y) < JUMP) {
             const v = Math.min(1, Math.hypot(ball.vx, ball.vy) / 200);
             for (let k = 0; k <= 3; k++) {
-                this.dab(from.x + ((ball.x - from.x) * k) / 3, from.y + ((ball.y - from.y) * k) / 3, 9, 0, v);
+                trailBuffer.dab(
+                    from.x + ((ball.x - from.x) * k) / 3,
+                    from.y + ((ball.y - from.y) * k) / 3,
+                    9,
+                    0,
+                    v
+                );
             }
         }
         for (const man of this.men.values()) {
-            this.dab(man.x, man.y, 20, 1 + man.team, Math.min(1, Math.hypot(man.vx, man.vy) / 200) * 0.8);
+            trailBuffer.dab(
+                man.x,
+                man.y,
+                20,
+                1 + man.team,
+                Math.min(1, Math.hypot(man.vx, man.vy) / 200) * 0.8
+            );
         }
     }
 
@@ -424,6 +501,8 @@ export class MatchScene {
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
             this.graphics = { frame, lines, trail, crowd };
+            this.trailBuffer.markAllDirty();
+            this.forceCrowdUpload = true;
         } catch (error) {
             console.error("MatchScene can't draw here:", error);
             this.broken = true;
@@ -432,6 +511,7 @@ export class MatchScene {
 
     private readonly onLost = (event: Event): void => {
         event.preventDefault();
+        this.contextLostCount += 1;
         this.graphics = null;
         this.lostSince = performance.now();
     };
@@ -452,26 +532,26 @@ export class MatchScene {
         gl?.getExtension("WEBGL_lose_context")?.loseContext();
     }
 
-    /** Draws at a lower resolution if frames take longer than about 26 ms, to keep it smooth. */
+    /** Adjusts resolution down on slow frames and recovers back up once frames stay smooth. */
     private watchSpeed(): void {
         const now = performance.now();
+        if (this.lastFrame === 0) {
+            this.lastFrame = now;
+            return;
+        }
         const gap = (now - this.lastFrame) / 1000;
         this.lastFrame = now;
-        if (gap >= 0.3) return;
-        this.running += gap;
-        this.slow = this.slow * 0.95 + gap * 0.05;
-        if (this.slow > 0.026 && this.quality > 0.55 && this.running > 2) {
-            this.quality -= 0.12;
-            this.slow = 0.016;
-        }
+        this.qualityController.recordGapSec(gap);
     }
 
     private size(): void {
         const { canvas } = this;
-        const box = canvas.getBoundingClientRect();
-        const scale = Math.min(devicePixelRatio || 1, 2) * this.quality;
-        const w = Math.max(2, Math.round(box.width * scale));
-        const h = Math.max(2, Math.round(box.height * scale));
+        const cssW = this.cssWidth || canvas.clientWidth;
+        const cssH = this.cssHeight || canvas.clientHeight;
+        if (cssW <= 0 || cssH <= 0) return;
+        const scale = Math.min(devicePixelRatio || 1, 2) * this.qualityController.value;
+        const w = Math.max(2, Math.round(cssW * scale));
+        const h = Math.max(2, Math.round(cssH * scale));
         if (canvas.width !== w || canvas.height !== h) {
             canvas.width = w;
             canvas.height = h;
@@ -479,7 +559,7 @@ export class MatchScene {
     }
 
     private draw(playerId: string | null): void {
-        const { gl, graphics, canvas, ball, wave, trail, trailBytes, menData, faceData } = this;
+        const { gl, graphics, canvas, ball, wave, trailBuffer, menData, faceData } = this;
         if (!gl || !graphics || gl.isContextLost()) return;
         this.size();
         const { at, id } = graphics.frame;
@@ -487,27 +567,60 @@ export class MatchScene {
         gl.useProgram(id);
         gl.viewport(0, 0, width, height);
 
-        for (let i = 0; i < TRAIL_WIDTH * TRAIL_HEIGHT; i++) {
-            for (let k = 0; k < 3; k++) trailBytes[i * 4 + k] = trail[i * 3 + k] * 255;
-        }
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, graphics.lines);
         gl.activeTexture(gl.TEXTURE1);
         gl.bindTexture(gl.TEXTURE_2D, graphics.trail);
-        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, TRAIL_WIDTH, TRAIL_HEIGHT, gl.RGBA, gl.UNSIGNED_BYTE, trailBytes);
+        const dirtyTrail = trailBuffer.consumeDirtyRange();
+        if (dirtyTrail !== null) {
+            const dirtyHeight = dirtyTrail.maxRow - dirtyTrail.minRow + 1;
+            const byteOffset = dirtyTrail.minRow * TRAIL_WIDTH * 4;
+            gl.texSubImage2D(
+                gl.TEXTURE_2D,
+                0,
+                0,
+                dirtyTrail.minRow,
+                TRAIL_WIDTH,
+                dirtyHeight,
+                gl.RGBA,
+                gl.UNSIGNED_BYTE,
+                trailBuffer.bytes.subarray(byteOffset, byteOffset + dirtyHeight * TRAIL_WIDTH * 4)
+            );
+        }
         gl.activeTexture(gl.TEXTURE2);
         gl.bindTexture(gl.TEXTURE_2D, graphics.crowd);
-        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, SEATS, ROWS, gl.RGBA, gl.UNSIGNED_BYTE, this.crowd.bytes);
+        if (this.crowd.dirty || this.forceCrowdUpload) {
+            gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, SEATS, ROWS, gl.RGBA, gl.UNSIGNED_BYTE, this.crowd.bytes);
+            this.crowd.dirty = false;
+            this.forceCrowdUpload = false;
+        }
         gl.uniform1i(at("uA"), 0);
         gl.uniform1i(at("uTrail"), 1);
         gl.uniform1i(at("uCrowd"), 2);
 
-        const men = [...this.men];
-        for (let i = 0; i < MEN; i++) {
-            const [key, man] = men[i] ?? [];
-            const length = man ? Math.hypot(man.face.x, man.face.y) || 1 : 1;
-            menData.set(man ? [man.x, man.y, man.team, key === playerId ? 1 : 0] : [FAR_AWAY, 0, 0, 0], i * 4);
-            faceData.set(man ? [man.face.x / length, man.face.y / length] : [1, 0], i * 2);
+        let i = 0;
+        for (const [key, man] of this.men) {
+            if (i >= MEN) break;
+            const length = Math.hypot(man.face.x, man.face.y) || 1;
+            const mOffset = i * 4;
+            menData[mOffset] = man.x;
+            menData[mOffset + 1] = man.y;
+            menData[mOffset + 2] = man.team;
+            menData[mOffset + 3] = key === playerId ? 1 : 0;
+            const fOffset = i * 2;
+            faceData[fOffset] = man.face.x / length;
+            faceData[fOffset + 1] = man.face.y / length;
+            i++;
+        }
+        for (; i < MEN; i++) {
+            const mOffset = i * 4;
+            menData[mOffset] = FAR_AWAY;
+            menData[mOffset + 1] = 0;
+            menData[mOffset + 2] = 0;
+            menData[mOffset + 3] = 0;
+            const fOffset = i * 2;
+            faceData[fOffset] = 1;
+            faceData[fOffset + 1] = 0;
         }
         gl.uniform2f(at("uMid"), width / 2, height / 2);
         gl.uniform1f(at("uZoom"), Math.min(width / VIEW_WIDTH, height / VIEW_HEIGHT));

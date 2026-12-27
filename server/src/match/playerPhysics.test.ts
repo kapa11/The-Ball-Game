@@ -1,8 +1,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { Game } from "../../../shared/game/Game.ts";
+import { Ball } from "../../../shared/game/objects/Ball.ts";
 import { Field } from "../../../shared/game/objects/Field.ts";
 import { Player } from "../../../shared/game/objects/Player.ts";
+import { CollisionSystem } from "../../../shared/game/physics/CollisionSystem.ts";
 import { Vector2 } from "../../../shared/game/math/Vector2.ts";
 import type { PlayerInputs } from "../../../shared/game/game/PlayerData.ts";
 import type { PlayerInput } from "../../../shared/protocol.ts";
@@ -218,5 +220,74 @@ describe("Player Physics, Goal Accessibility & Wall Bouncing", () => {
         assert.equal(snap.phase, "GOAL_SCORED");
         assert.equal(snap.score.left, 1);
         assert.equal(snap.score.right, 0);
+    });
+
+    it("enforces conservative physics tuning constants and deterministic movement/ball envelopes", () => {
+        // Authoritative shared physics constants
+        assert.equal(Player.MAX_SPEED, 190);
+        assert.equal(Player.ACCELERATION, 780);
+        assert.equal(Player.DECELERATION, 1000);
+        assert.equal(Player.KICK_IMPULSE, 360);
+        assert.equal(Ball.DECELERATION, 100);
+        assert.equal(Ball.MAX_SPEED, 660);
+        assert.equal(Game.WALL_RESTITUTION, 0.55);
+
+        const dt = 1 / 60;
+
+        // 1. Time to reach max speed (~0.25 s = 15 ticks at 60 Hz)
+        const p = new Player();
+        let ticksToMax = 0;
+        while (p.velocity.length() < Player.MAX_SPEED - 1e-6 && ticksToMax < 120) {
+            p.update(dt, { ...NEUTRAL, right: true });
+            ticksToMax += 1;
+        }
+        assert.equal(ticksToMax, 15);
+        assert.ok(Math.abs(p.velocity.length() - 190) < 1e-6);
+
+        // 2. Time to stop from max speed (~0.20 s = 12 ticks at 60 Hz)
+        let ticksToStop = 0;
+        while (p.velocity.length() > 1e-6 && ticksToStop < 120) {
+            p.update(dt, NEUTRAL);
+            ticksToStop += 1;
+        }
+        assert.equal(ticksToStop, 12);
+        assert.equal(p.velocity.length(), 0);
+
+        // 3. Stationary kick impulse = 360 u/s, unobstructed roll ~645 u (~61% of pitch)
+        const ball = new Ball();
+        const kicker = new Player();
+        kicker.physicsPosition = new Vector2(0, 0);
+        ball.physicsPosition = new Vector2(
+            Player.PLAYER_RADIUS + Ball.BALL_RADIUS + 2,
+            0
+        );
+        CollisionSystem.applyKick(kicker, ball, Player.KICK_IMPULSE);
+        assert.ok(Math.abs(ball.velocity.length() - 360) < 1e-6);
+
+        const startX = ball.physicsPosition.x;
+        let rollTicks = 0;
+        while (ball.velocity.length() > 1e-6 && rollTicks < 1000) {
+            ball.update(dt);
+            rollTicks += 1;
+        }
+        const rollDistance = ball.physicsPosition.x - startX;
+        assert.equal(rollTicks, 216); // 3.60 s
+        assert.ok(
+            rollDistance > 630 && rollDistance < 660,
+            `Expected stationary kick roll ~645 u, got ${rollDistance.toFixed(1)}`
+        );
+
+        // 4. Wall restitution reduces rebound speed to ~55%
+        const wallGame = new Game();
+        wallGame.ball.physicsPosition = new Vector2(
+            right - Ball.BALL_RADIUS - 2,
+            top + 100
+        );
+        wallGame.ball.velocity = new Vector2(Player.KICK_IMPULSE, 0);
+        wallGame.step(dt, new Map());
+        assert.ok(
+            wallGame.ball.velocity.x < -190 && wallGame.ball.velocity.x > -205,
+            `Expected ~55% wall rebound (-197 u/s), got ${wallGame.ball.velocity.x.toFixed(1)}`
+        );
     });
 });

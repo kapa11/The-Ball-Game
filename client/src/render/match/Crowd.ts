@@ -1,4 +1,4 @@
-import { CROWD, ROWS, SEATS, SEAT_SPACING as SP, SECOND_END_ROW } from "./crowdSettings";
+import { CROWD, ROWS, SEATS, SEAT_SPACING as SP, SECOND_END_ROW } from "./crowdSettings.ts";
 
 /*
   The crowd: Conway's Game of Life, wrapped once round the ground, one cell for each seat.
@@ -19,9 +19,13 @@ const HX = 525;
 const COUNT = SEATS * ROWS;
 /** A quarter of the way round the ground. */
 const QL = 922.9115;
+const INV_BALL_REACH_SQ = 1 / (CROWD.ballReach * CROWD.ballReach);
 
-const clamp01 = (v: number): number => Math.max(0, Math.min(1, v));
-const smooth = (v: number): number => clamp01(v) ** 2 * (3 - 2 * clamp01(v));
+const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
+const smooth = (v: number): number => {
+    const c = clamp01(v);
+    return c * c * (3 - 2 * c);
+};
 
 /** Where each column of seats meets the pitch, and how far round it is from the middle of the right-hand end. */
 const PLACES = Array.from({ length: SEATS }, (_, i) => {
@@ -41,23 +45,38 @@ const PLACES = Array.from({ length: SEATS }, (_, i) => {
         x = 465 - (s - 457.911);
         y = 378;
     }
+    const px = quarter === 0 || quarter === 3 ? x : -x;
+    const py = quarter < 2 ? y : -y;
     return {
-        x: quarter === 0 || quarter === 3 ? x : -x,
-        y: quarter < 2 ? y : -y,
+        x: px,
+        y: py,
         round: Math.min(t, 4 * QL - t),
+        behind: clamp01((Math.abs(px) - 380) / 180),
+        signX: Math.sign(px),
+        colOffset: (i + 0.5) * SP,
     };
 });
 
 /** How lively each row is. The third tier is calmer the further back it goes, then still. */
-const LIVELY = Array.from({ length: ROWS }, (_, r) => {
+const LIVELY = Float32Array.from({ length: ROWS }, (_, r) => {
     const deep = r + 0.5 - SECOND_END_ROW;
     return deep < 0 ? 1 : CROWD.thirdMove * (1 - smooth(deep / CROWD.thirdStillRow));
 });
 
+/** Number of front rows that animate during play (rows beyond this have LIVELY === 0). */
+const ACTIVE_ROWS = (() => {
+    let r = 0;
+    while (r < ROWS && LIVELY[r] > 0) r++;
+    return r;
+})();
+
 export class Crowd {
     /** For the texture: light, side (0 orange, 1 blue), how far leaning in, and joy. */
     readonly bytes = new Uint8Array(COUNT * 4);
+    /** True whenever `bytes` has changed since the last GPU upload. */
+    dirty = true;
 
+    private readonly rng: () => number;
     private alive = new Uint8Array(COUNT);
     private next = new Uint8Array(COUNT);
     private readonly owner = new Uint8Array(COUNT);
@@ -65,7 +84,10 @@ export class Crowd {
     private readonly side = new Float32Array(COUNT);
     private readonly rise = new Float32Array(COUNT);
     private readonly joys = new Float32Array(COUNT);
-    private readonly random = Float32Array.from({ length: COUNT }, Math.random);
+    private readonly random: Float32Array;
+    private readonly bobPhase = new Float32Array(COUNT);
+    private readonly moodRand = new Float32Array(COUNT);
+    private readonly colourRand = new Float32Array(COUNT);
 
     private time = 0;
     private clock = 0;
@@ -84,16 +106,23 @@ export class Crowd {
     /** The end of the match. No winner is a draw. */
     private readonly end = { on: false, t: 0, winner: null as 0 | 1 | null, byGoal: false, party: 0 };
 
-    constructor() {
+    constructor(rng: () => number = Math.random) {
+        this.rng = rng;
+        this.random = Float32Array.from({ length: COUNT }, () => rng());
         for (let i = 0; i < COUNT; i++) {
-            this.alive[i] = Math.random() < 0.3 ? 1 : 0;
+            this.alive[i] = rng() < 0.3 ? 1 : 0;
+            const col = i % SEATS;
             // Blue on the right, orange on the left, mixed along the sides.
-            const blue = PLACES[i % SEATS].x / 420 + (this.random[i] - 0.5) * 1.5 > 0;
+            const blue = PLACES[col].x / 420 + (this.random[i] - 0.5) * 1.5 > 0;
             this.owner[i] = this.side[i] = blue ? 1 : 0;
             // What the still rows at the back stay as.
             this.life[i] = this.random[(i * 7) % COUNT] * 0.75;
+            this.bobPhase[i] = this.random[i] * 6.3 + col * 0.12;
+            this.moodRand[i] = this.random[(i * 5) % COUNT];
+            this.colourRand[i] = this.random[(i * 13) % COUNT];
         }
-        // Let it settle, so that the match doesn't open on noise.
+        // Populate static back rows once, then settle so the match doesn't open on noise.
+        this.writeAll();
         const ball = { x: 0, y: 0, vx: 0, vy: 0 };
         for (let i = 0; i < 120; i++) this.update(0.05, ball, false);
     }
@@ -121,7 +150,7 @@ export class Crowd {
     }
 
     update(dt: number, ball: CrowdBall, playing: boolean): void {
-        const { cheer, random, close: near } = this;
+        const { cheer, close: near } = this;
         this.time += dt;
         if (this.end.on) {
             this.celebrate(dt, false);
@@ -148,7 +177,7 @@ export class Crowd {
         this.tense +=
             ((shot ? Math.sign(ball.vx) : 0) - this.tense) * (1 - Math.exp(-dt * (shot ? 5 : 1.1)));
         this.wave += dt;
-        if (this.wave > 8 && !cheer.on && !shot && Math.random() < dt * CROWD.waveChance * (1 + mood)) this.wave = 0;
+        if (this.wave > 8 && !cheer.on && !shot && this.rng() < dt * CROWD.waveChance * (1 + mood)) this.wave = 0;
         if (cheer.on) this.wave = 9;
 
         const up = 1 - Math.exp(-dt * CROWD.lightUp);
@@ -158,19 +187,35 @@ export class Crowd {
         near.t += dt;
         const gasped = near.rise * clamp01(near.t * 3) * smooth(1 - (near.t - 0.6) / (CROWD.closeSeconds - 0.6));
         const goalSeconds = CROWD.goalSeconds + CROWD.bigGoalSeconds * cheer.size;
+        const timePhase = this.time * 3.6;
+        const waveActive = this.wave < 8;
+        const waveHead = (this.wave / 7.5) * 4 * QL;
+        const waveEnv = waveActive ? Math.min(1, this.wave * 2) * Math.min(1, (8 - this.wave) * 2) : 0;
+        const moodUpScaled = CROWD.moodUp * mood;
+        const {
+            alive,
+            owner,
+            life,
+            side,
+            rise,
+            joys,
+            bytes,
+            bobPhase,
+            moodRand,
+            colourRand,
+        } = this;
+
         for (let c = 0; c < SEATS; c++) {
             const place = PLACES[c];
-            const close = Math.exp(-((this.gap(c, ball) / CROWD.ballReach) ** 2));
-            const behind = clamp01((Math.abs(place.x) - 380) / 180);
+            const dx = place.x - ball.x;
+            const dy = place.y - ball.y;
+            const close = Math.exp(-(dx * dx + dy * dy) * INV_BALL_REACH_SQ);
             const gasp =
-                Math.max(0, this.tense * Math.sign(place.x), near.end * place.x > 0 ? gasped : 0) * behind;
+                Math.max(0, this.tense * place.signX, near.end * place.x > 0 ? gasped : 0) * place.behind;
             let passing = 0;
-            if (this.wave < 8) {
-                const away = (this.wave / 7.5) * 4 * QL - (c + 0.5) * SP;
-                passing =
-                    Math.exp(-((away / 120) ** 2)) *
-                    Math.min(1, this.wave * 2) *
-                    Math.min(1, (8 - this.wave) * 2);
+            if (waveActive) {
+                const away = waveHead - place.colOffset;
+                passing = Math.exp(-((away * away) / 14400)) * waveEnv;
             }
             let joy = 0;
             let roll = 0;
@@ -182,39 +227,58 @@ export class Crowd {
                 const beat = 0.5 + 0.5 * Math.cos(((far - cheer.t * 620) / (2 * QL)) * Math.PI * 4);
                 roll = joy * cheer.size * CROWD.bigGoalRoll * beat * beat;
             }
-            for (let r = 0; r < ROWS; r++) {
+            const passingLean = passing * 0.85;
+            const aliveLightScale = 0.72 + 0.28 * close;
+            const aliveLeanScale = 0.5 + 0.5 * close;
+            const closeLight = close * CROWD.ballLight;
+            const closeLean = close * CROWD.ballLean;
+
+            for (let r = 0; r < ACTIVE_ROWS; r++) {
                 const lively = LIVELY[r];
-                if (lively <= 0) break;
                 const k = r * SEATS + c;
-                const bob = 0.5 + 0.5 * Math.sin(this.time * 3.6 + random[k] * 6.3 + c * 0.12);
+                const bob = 0.5 + 0.5 * Math.sin(timePhase + bobPhase[k]);
                 // The more it matters, the more fans are on their feet.
-                const up_ = mood * clamp01((CROWD.moodUp * mood - random[(k * 5) % COUNT]) * 8 + 1);
+                const up_ = mood * clamp01((moodUpScaled - moodRand[k]) * 8 + 1);
+                const aliveVal = alive[k];
                 const want = Math.max(
-                    this.alive[k] * (0.72 + 0.28 * close),
+                    aliveVal * aliveLightScale,
                     joy * (CROWD.goalLight + 0.48 * bob),
                     passing * (CROWD.waveLight + 0.3 * bob),
                     gasp * (CROWD.shotLight + 0.4 * bob),
-                    close * CROWD.ballLight * bob,
+                    closeLight * bob,
                     up_ * (CROWD.moodLight + 0.25 * bob),
                     roll
                 );
                 const lean = Math.max(
-                    this.alive[k] * (0.5 + 0.5 * close),
-                    0.08 + close * CROWD.ballLean * bob,
+                    aliveVal * aliveLeanScale,
+                    0.08 + closeLean * bob,
                     joy * (0.45 + 0.55 * bob),
-                    passing * 0.85,
+                    passingLean,
                     gasp * (0.55 + 0.45 * bob),
                     up_ * CROWD.moodLean * bob,
                     roll
                 );
-                this.joys[k] += (joy - this.joys[k]) * up * lively;
-                this.life[k] += (want - this.life[k]) * (want > this.life[k] ? up : down) * lively;
-                this.rise[k] += (lean * lively - this.rise[k]) * (lean > this.rise[k] ? up : down);
-                const turned = joy > 0.25 && cheer.t < CROWD.goalColour + CROWD.goalColourBack * random[(k * 13) % COUNT];
-                this.side[k] += ((turned ? cheer.team : this.owner[k]) - this.side[k]) * turn * lively;
+                const nextJoy = joys[k] + (joy - joys[k]) * up * lively;
+                const prevLife = life[k];
+                const nextLife = prevLife + (want - prevLife) * (want > prevLife ? up : down) * lively;
+                const prevRise = rise[k];
+                const nextRise = prevRise + (lean * lively - prevRise) * (lean > prevRise ? up : down);
+                const turned = joy > 0.25 && cheer.t < CROWD.goalColour + CROWD.goalColourBack * colourRand[k];
+                const nextSide = side[k] + ((turned ? cheer.team : owner[k]) - side[k]) * turn * lively;
+
+                joys[k] = nextJoy;
+                life[k] = nextLife;
+                rise[k] = nextRise;
+                side[k] = nextSide;
+
+                const o = k * 4;
+                bytes[o] = nextLife * 255;
+                bytes[o + 1] = nextSide * 255;
+                bytes[o + 2] = nextRise * 255;
+                bytes[o + 3] = nextJoy * 255;
             }
         }
-        this.write();
+        this.dirty = true;
     }
 
     /** Remembers shots at a goal, and notices when one comes to nothing close to the line. */
@@ -246,16 +310,18 @@ export class Crowd {
 
     /** The end of the match. Still is for reduced motion: only the colours change, once. */
     celebrate(dt: number, still: boolean): void {
-        const { end, owner, random } = this;
+        const { end, owner, random, life, side, rise, joys, bytes } = this;
         if (!end.on) return;
         end.t += dt;
         const { winner, byGoal, t } = end;
         end.party = still ? 0 : smooth(t / 1.5) * (winner === null ? 0.35 : 1);
         const turn = 1 - Math.exp(-dt * 3.5);
+        const riseRate = 1 - Math.exp(-dt * 9);
         for (let c = 0; c < SEATS; c++) {
             const far = (winner === 0 ? PLACES[c].round : 2 * QL - PLACES[c].round) / (2 * QL);
             const angle = ((c + 0.5) / SEATS) * CROWD.winWaves - t * CROWD.winWaveSpeed;
             const beat = 0.5 + 0.5 * Math.sin(angle * Math.PI * 2);
+            const beatPow = beat ** 1.5;
             for (let r = 0; r < ROWS; r++) {
                 const k = r * SEATS + c;
                 const lively = still ? 0 : LIVELY[r];
@@ -265,18 +331,29 @@ export class Crowd {
                 const here = smooth((t - wait) / 0.7);
                 const lost = winner !== null && owner[k] !== winner;
                 const stays = lost && random[(k * 11) % COUNT] < CROWD.winStay;
-                const bob = still ? 0.5 : beat ** 1.5 * (0.75 + 0.25 * random[k]);
+                const bob = still ? 0.5 : beatPow * (0.75 + 0.25 * random[k]);
                 const joining = stays ? 0 : here * (winner === null ? 0.6 : 1);
                 const want = Math.max(joining * (CROWD.winLight + 0.35 * bob), lost ? 0.04 : 0.35);
                 const lean = joining * bob * lively;
-                this.joys[k] += (joining - this.joys[k]) * turn * change;
-                this.life[k] += (want - this.life[k]) * turn * change;
-                this.rise[k] += (lean - this.rise[k]) * (1 - Math.exp(-dt * 9));
-                const side = winner === null || stays || here < 0.3 ? owner[k] : winner;
-                this.side[k] += (side - this.side[k]) * turn * change;
+                const nextJoy = joys[k] + (joining - joys[k]) * turn * change;
+                const nextLife = life[k] + (want - life[k]) * turn * change;
+                const nextRise = rise[k] + (lean - rise[k]) * riseRate;
+                const targetSide = winner === null || stays || here < 0.3 ? owner[k] : winner;
+                const nextSide = side[k] + (targetSide - side[k]) * turn * change;
+
+                joys[k] = nextJoy;
+                life[k] = nextLife;
+                rise[k] = nextRise;
+                side[k] = nextSide;
+
+                const o = k * 4;
+                bytes[o] = nextLife * 255;
+                bytes[o + 1] = nextSide * 255;
+                bytes[o + 2] = nextRise * 255;
+                bytes[o + 3] = nextJoy * 255;
             }
         }
-        this.write();
+        this.dirty = true;
     }
 
     private gap(c: number, ball: CrowdBall): number {
@@ -307,7 +384,7 @@ export class Crowd {
                 next[k] = n === 3 || (n === 2 && alive[k]) ? 1 : 0;
                 // Newborns join their parents' side, and the front line follows the attack.
                 if (next[k] && !alive[k]) owner[k] = blue >= 2 ? 1 : 0;
-                if (Math.random() < 0.16) {
+                if (this.rng() < 0.16) {
                     owner[k] = PLACES[c].x / 620 + this.push + (random[k] - 0.5) * 0.34 > 0 ? 1 : 0;
                 }
             }
@@ -318,23 +395,23 @@ export class Crowd {
         // Life settles into still shapes, so a few fans always start something new, mostly near the ball.
         const starts = CROWD.starts + near * CROWD.startsNearGoal + this.mood * CROWD.moodStarts;
         for (let j = 0; j < starts; j++) {
-            let c = Math.floor(Math.random() * SEATS);
-            if (Math.random() < 0.35 + near * 0.3) {
+            let c = Math.floor(this.rng() * SEATS);
+            if (this.rng() < 0.35 + near * 0.3) {
                 for (let q = 0; q < 6; q++) {
-                    const d = Math.floor(Math.random() * SEATS);
+                    const d = Math.floor(this.rng() * SEATS);
                     if (this.gap(d, ball) < this.gap(c, ball)) c = d;
                 }
             }
-            const r = Math.floor(Math.random() ** 1.5 * (ROWS - 3));
+            const r = Math.floor(this.rng() ** 1.5 * (ROWS - 3));
             for (let y = 0; y < 3; y++) {
                 for (let x = 0; x < 4; x++) {
-                    if (Math.random() < 0.5) this.alive[(r + y) * SEATS + ((c + x) % SEATS)] = 1;
+                    if (this.rng() < 0.5) this.alive[(r + y) * SEATS + ((c + x) % SEATS)] = 1;
                 }
             }
         }
     }
 
-    private write(): void {
+    private writeAll(): void {
         const { bytes, life, side, rise, joys } = this;
         for (let i = 0; i < COUNT; i++) {
             bytes[i * 4] = life[i] * 255;
@@ -342,5 +419,6 @@ export class Crowd {
             bytes[i * 4 + 2] = rise[i] * 255;
             bytes[i * 4 + 3] = joys[i] * 255;
         }
+        this.dirty = true;
     }
 }

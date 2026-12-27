@@ -164,7 +164,9 @@ class Background {
         window.addEventListener("pointerup", this.onPointerEnd);
         window.addEventListener("pointercancel", this.onPointerEnd);
         document.documentElement.addEventListener("pointerleave", () => scene.pointerOut());
-        window.addEventListener("keydown", () => scene.wake());
+        window.addEventListener("keydown", () => {
+            if (this.showing) scene.wake();
+        });
     }
 
     private update(): void {

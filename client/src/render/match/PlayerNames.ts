@@ -3,7 +3,7 @@ import type { SimulationSnapshot } from "../../../../shared/game/game/Simulation
 import { Ball } from "../../../../shared/game/objects/Ball.ts";
 import { Field } from "../../../../shared/game/objects/Field.ts";
 import { Player } from "../../../../shared/game/objects/Player.ts";
-import { playerLabel } from "../../rooms/roomTypes";
+import { playerLabel } from "../../rooms/roomTypes.ts";
 
 const MIDDLE_X = Field.WORLD_MARGIN_X + Field.PITCH_WIDTH / 2;
 const MIDDLE_Y = Field.WORLD_MARGIN_Y + Field.PITCH_HEIGHT / 2;
@@ -18,6 +18,10 @@ const LARGEST = 22;
 interface Label {
     element: HTMLElement;
     width: number;
+    lastLeft: number;
+    lastTop: number;
+    lastFaded: boolean | null;
+    lastOwn: boolean | null;
 }
 
 interface Box {
@@ -25,6 +29,13 @@ interface Box {
     right: number;
     top: number;
     bottom: number;
+}
+
+interface ProjectedPlayer {
+    id: string;
+    team: "RED" | "BLUE";
+    x: number;
+    y: number;
 }
 
 const meets = (a: Box, b: Box): boolean =>
@@ -44,13 +55,42 @@ export class PlayerNames {
     private readonly layer = document.createElement("div");
     private readonly names = new Map<string, string>();
     private readonly labels = new Map<string, Label>();
+    private readonly resizeObserver: ResizeObserver | null = null;
+    private readonly here = new Set<string>();
+    private readonly taken: Box[] = [];
+    private readonly men: ProjectedPlayer[] = [];
+    private viewportWidth = 0;
+    private viewportHeight = 0;
     private size = 0;
+
+    private readonly onWindowResize = (): void => {
+        this.viewportWidth = this.viewport.clientWidth;
+        this.viewportHeight = this.viewport.clientHeight;
+    };
 
     constructor(viewport: HTMLElement) {
         this.viewport = viewport;
         this.layer.className = "tbg-match-names";
         this.layer.setAttribute("aria-hidden", "true");
         viewport.appendChild(this.layer);
+        this.viewportWidth = viewport.clientWidth;
+        this.viewportHeight = viewport.clientHeight;
+        if (typeof ResizeObserver !== "undefined") {
+            this.resizeObserver = new ResizeObserver((entries) => {
+                const rect = entries[0]?.contentRect;
+                if (rect && rect.width > 0 && rect.height > 0) {
+                    this.viewportWidth = rect.width;
+                    this.viewportHeight = rect.height;
+                } else {
+                    this.viewportWidth = this.viewport.clientWidth;
+                    this.viewportHeight = this.viewport.clientHeight;
+                }
+            });
+            this.resizeObserver.observe(viewport);
+        }
+        if (typeof window !== "undefined") {
+            window.addEventListener("resize", this.onWindowResize);
+        }
     }
 
     setPlayers(players: MatchParticipantPayload[]): void {
@@ -68,6 +108,8 @@ export class PlayerNames {
         if (existing && existing.element.textContent !== nextName) {
             existing.element.textContent = nextName;
             existing.width = existing.element.offsetWidth;
+            existing.lastLeft = NaN;
+            existing.lastTop = NaN;
         }
     }
 
@@ -80,39 +122,89 @@ export class PlayerNames {
         if (snapshot === null || zoom === null) return;
         this.resize(zoom);
 
-        const middleX = this.viewport.clientWidth / 2;
-        const middleY = this.viewport.clientHeight / 2;
-        const at = (thing: { x: number; y: number }) => ({
-            x: middleX + (thing.x - MIDDLE_X) * zoom,
-            y: middleY + (thing.y - MIDDLE_Y) * zoom,
-        });
-        const ball = at(snapshot.ball);
-        const men = snapshot.players.map((player) => ({ id: player.id, team: player.team, ...at(player) }));
-        const taken: Box[] = [];
-        const here = new Set<string>();
+        if (this.viewportWidth === 0 || this.viewportHeight === 0) {
+            this.viewportWidth = this.viewport.clientWidth;
+            this.viewportHeight = this.viewport.clientHeight;
+        }
+        const middleX = this.viewportWidth / 2;
+        const middleY = this.viewportHeight / 2;
+        const ballX = middleX + (snapshot.ball.x - MIDDLE_X) * zoom;
+        const ballY = middleY + (snapshot.ball.y - MIDDLE_Y) * zoom;
+        const ballAvoidRadius = (Ball.BALL_RADIUS + 4) * zoom;
+        const playerAvoidRadius = Player.PLAYER_RADIUS * zoom;
+
+        const { men, taken, here } = this;
+        men.length = 0;
+        taken.length = 0;
+        here.clear();
+
+        for (let i = 0; i < snapshot.players.length; i++) {
+            const player = snapshot.players[i];
+            men.push({
+                id: player.id,
+                team: player.team,
+                x: middleX + (player.x - MIDDLE_X) * zoom,
+                y: middleY + (player.y - MIDDLE_Y) * zoom,
+            });
+        }
 
         // The own player's name first, so it is the one that stays when two meet.
         men.sort((a, b) => Number(b.id === controlledId) - Number(a.id === controlledId));
-        for (const man of men) {
+        for (let i = 0; i < men.length; i++) {
+            const man = men[i];
             const label = this.getLabel(man.id, man.team);
             if (!label) continue;
             here.add(man.id);
+            if (label.width === 0) {
+                label.width = label.element.offsetWidth;
+            }
             const { element, width } = label;
+            const left = man.x - width / 2;
             const top = man.y + BELOW * zoom;
-            const box = {
-                left: man.x - width / 2,
+            const box: Box = {
+                left,
                 right: man.x + width / 2,
                 top,
                 bottom: top + this.size * 1.2,
             };
-            const inTheWay =
-                covers(box, ball.x, ball.y, (Ball.BALL_RADIUS + 4) * zoom) ||
-                men.some((other) => other !== man && covers(box, other.x, other.y, Player.PLAYER_RADIUS * zoom)) ||
-                taken.some((other) => meets(box, other));
+            let inTheWay = covers(box, ballX, ballY, ballAvoidRadius);
+            if (!inTheWay) {
+                for (let j = 0; j < men.length; j++) {
+                    if (j !== i && covers(box, men[j].x, men[j].y, playerAvoidRadius)) {
+                        inTheWay = true;
+                        break;
+                    }
+                }
+            }
+            if (!inTheWay) {
+                for (let j = 0; j < taken.length; j++) {
+                    if (meets(box, taken[j])) {
+                        inTheWay = true;
+                        break;
+                    }
+                }
+            }
             if (!inTheWay) taken.push(box);
-            element.style.transform = `translate(${box.left.toFixed(1)}px, ${top.toFixed(1)}px)`;
-            element.toggleAttribute("data-faded", inTheWay);
-            element.toggleAttribute("data-own", man.id === controlledId);
+
+            if (
+                !Number.isFinite(label.lastLeft) ||
+                !Number.isFinite(label.lastTop) ||
+                Math.abs(left - label.lastLeft) >= 0.05 ||
+                Math.abs(top - label.lastTop) >= 0.05
+            ) {
+                label.lastLeft = left;
+                label.lastTop = top;
+                element.style.transform = `translate(${left.toFixed(1)}px, ${top.toFixed(1)}px)`;
+            }
+            if (label.lastFaded !== inTheWay) {
+                label.lastFaded = inTheWay;
+                element.toggleAttribute("data-faded", inTheWay);
+            }
+            const isOwn = man.id === controlledId;
+            if (label.lastOwn !== isOwn) {
+                label.lastOwn = isOwn;
+                element.toggleAttribute("data-own", isOwn);
+            }
         }
         for (const [id, { element }] of this.labels) {
             if (here.has(id)) continue;
@@ -122,20 +214,38 @@ export class PlayerNames {
     }
 
     destroy(): void {
+        this.resizeObserver?.disconnect();
+        if (typeof window !== "undefined") {
+            window.removeEventListener("resize", this.onWindowResize);
+        }
         this.layer.remove();
         this.labels.clear();
+        this.names.clear();
     }
 
     private getLabel(id: string, team: "RED" | "BLUE"): Label | null {
         const found = this.labels.get(id);
-        if (found) return found;
+        if (found) {
+            const teamAttr = team.toLowerCase();
+            if (found.element.dataset.team !== teamAttr) {
+                found.element.dataset.team = teamAttr;
+            }
+            return found;
+        }
         const name = this.names.get(id);
         if (name === undefined) return null;
         const element = document.createElement("span");
         element.textContent = name;
         element.dataset.team = team.toLowerCase();
         this.layer.appendChild(element);
-        const label = { element, width: element.offsetWidth };
+        const label: Label = {
+            element,
+            width: element.offsetWidth,
+            lastLeft: NaN,
+            lastTop: NaN,
+            lastFaded: null,
+            lastOwn: null,
+        };
         this.labels.set(id, label);
         return label;
     }

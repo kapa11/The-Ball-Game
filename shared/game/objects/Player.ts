@@ -4,16 +4,16 @@ import { PhysicsBody } from "../physics/PhysicsBody.ts";
 
 export class Player extends PhysicsBody {
 
-    static readonly ACCELERATION = 900;
-    static readonly MAX_SPEED = 200;
-    static readonly DECELERATION = 1200;
+    static readonly ACCELERATION = 780;
+    static readonly MAX_SPEED = 190;
+    static readonly DECELERATION = 1000;
     static readonly PLAYER_RADIUS = 15;
     static readonly MASS = 80;
 
     readonly radius = Player.PLAYER_RADIUS;
     readonly mass = Player.MASS;
 
-    static readonly KICK_IMPULSE = 400;
+    static readonly KICK_IMPULSE = 360;
     static readonly KICK_RANGE = 5;
 
     acceleration = new Vector2();

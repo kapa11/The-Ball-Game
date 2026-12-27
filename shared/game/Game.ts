@@ -46,7 +46,7 @@ export class Game {
     static readonly STUCK_PLAYER_DISTANCE = 60;
 
     static readonly PLAYER_BALL_RESTITUTION = 0.2;
-    static readonly WALL_RESTITUTION = 0.6;
+    static readonly WALL_RESTITUTION = 0.55;
     static readonly PLAYER_WALL_RESTITUTION = 0.25;
 
     static readonly MATCH_DURATION = DEFAULT_MATCH_DURATION_SECONDS; // seconds (5 min default)

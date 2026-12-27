@@ -5,7 +5,7 @@ export class Ball extends PhysicsBody{
 
     static readonly BALL_RADIUS = 10;
     static readonly MASS = 1;
-    static readonly MAX_SPEED = 750;
+    static readonly MAX_SPEED = 660;
 
     readonly radius = Ball.BALL_RADIUS;
     readonly mass = Ball.MASS;
@@ -13,7 +13,7 @@ export class Ball extends PhysicsBody{
         super();
     }
     //static readonly FRICTION = 0.4; if keeping exponential decel
-    static readonly DECELERATION = 60;
+    static readonly DECELERATION = 100;
     static readonly EPSILON = 0.5;
 
     clampSpeed(): void {

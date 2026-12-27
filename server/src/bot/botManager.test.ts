@@ -1039,3 +1039,490 @@ describe("Phase 2 Refinement — Single-Bot, Multi-Bot Rotation, Decisive Shooti
         assert.notEqual(states[0].role, "PRESS_ATTACK");
     });
 });
+
+describe("P0 — Human Priority Passivity & Bot Stall Prevention", () => {
+    const NEUTRAL_INPUT: PlayerInput = {
+        up: false,
+        down: false,
+        left: false,
+        right: false,
+        kick: false,
+    };
+
+    it("2v2 with one human and one bot per team does not stall when both humans stand idle near a stationary midfield ball", () => {
+        for (const humanOffset of [150, 40]) {
+            const bm = new BotManager({ reactionDelayTicks: 0 });
+            const game = new Game();
+            const hRed = makeHuman(21).playerId;
+            const hBlue = makeHuman(22).playerId;
+            game.addPlayer(hRed, "RED");
+            game.addPlayer("bot:red:1", "RED");
+            game.addPlayer(hBlue, "BLUE");
+            game.addPlayer("bot:blue:1", "BLUE");
+
+            const startBall = new Vector2(CENTER_X, CENTER_Y);
+            game.ball.physicsPosition = new Vector2(startBall.x, startBall.y);
+            game.ball.velocity = new Vector2(0, 0);
+
+            // Both humans stand completely stationary within humanPriorityRadius.
+            game.players.get(hRed)!.body.physicsPosition = new Vector2(
+                CENTER_X - humanOffset,
+                CENTER_Y - 25
+            );
+            game.players.get(hBlue)!.body.physicsPosition = new Vector2(
+                CENTER_X + humanOffset,
+                CENTER_Y + 25
+            );
+            game.players.get("bot:red:1")!.body.physicsPosition = new Vector2(
+                PITCH_MIN_X + 180,
+                CENTER_Y
+            );
+            game.players.get("bot:blue:1")!.body.physicsPosition = new Vector2(
+                PITCH_MAX_X - 180,
+                CENTER_Y
+            );
+
+            const aiIds = new Set(["bot:red:1", "bot:blue:1"]);
+            const inputs: PlayerInputs = new Map([
+                [hRed, { ...NEUTRAL_INPUT }],
+                [hBlue, { ...NEUTRAL_INPUT }],
+            ]);
+
+            let sawRedAttack = false;
+            let sawBlueAttack = false;
+            let maxBallDisplacement = 0;
+
+            for (let tick = 0; tick < 300; tick++) {
+                bm.updateMatchBots(
+                    `2v2-idle-${humanOffset}`,
+                    game,
+                    aiIds,
+                    inputs,
+                    tick,
+                    1 / 60
+                );
+                const states = bm.getMatchBotStates(`2v2-idle-${humanOffset}`);
+                if (
+                    states.some(
+                        (s) => s.team === "RED" && s.role === "PRESS_ATTACK"
+                    )
+                ) {
+                    sawRedAttack = true;
+                }
+                if (
+                    states.some(
+                        (s) => s.team === "BLUE" && s.role === "PRESS_ATTACK"
+                    )
+                ) {
+                    sawBlueAttack = true;
+                }
+                game.step(1 / 60, inputs);
+                maxBallDisplacement = Math.max(
+                    maxBallDisplacement,
+                    game.ball.physicsPosition.sub(startBall).length()
+                );
+            }
+
+            assert.ok(
+                sawRedAttack && sawBlueAttack,
+                `Expected both 2v2 bots to assume PRESS_ATTACK (offset=${humanOffset})`
+            );
+            assert.ok(
+                maxBallDisplacement > 25,
+                `Expected 2v2 bots to strike the stationary ball without human nudge (offset=${humanOffset}, disp=${maxBallDisplacement.toFixed(1)})`
+            );
+            assert.equal(
+                bm.getStallDiagnostics(`2v2-idle-${humanOffset}`).length,
+                0,
+                `Expected zero stall diagnostic events in 2v2 (offset=${humanOffset})`
+            );
+        }
+    });
+
+    it("3v3 with one human and two bots per team does not stall when humans stand idle near a stationary midfield ball", () => {
+        for (const humanOffset of [160, 40]) {
+            const bm = new BotManager({ reactionDelayTicks: 0 });
+            const game = new Game();
+            const hRed = makeHuman(31).playerId;
+            const hBlue = makeHuman(32).playerId;
+            game.addPlayer(hRed, "RED");
+            game.addPlayer("bot:red:1", "RED");
+            game.addPlayer("bot:red:2", "RED");
+            game.addPlayer(hBlue, "BLUE");
+            game.addPlayer("bot:blue:1", "BLUE");
+            game.addPlayer("bot:blue:2", "BLUE");
+
+            const startBall = new Vector2(CENTER_X, CENTER_Y);
+            game.ball.physicsPosition = new Vector2(startBall.x, startBall.y);
+            game.ball.velocity = new Vector2(0, 0);
+
+            game.players.get(hRed)!.body.physicsPosition = new Vector2(
+                CENTER_X - humanOffset,
+                CENTER_Y - 25
+            );
+            game.players.get(hBlue)!.body.physicsPosition = new Vector2(
+                CENTER_X + humanOffset,
+                CENTER_Y + 25
+            );
+            game.players.get("bot:red:1")!.body.physicsPosition = new Vector2(
+                PITCH_MIN_X + 140,
+                CENTER_Y - 70
+            );
+            game.players.get("bot:red:2")!.body.physicsPosition = new Vector2(
+                CENTER_X - 240,
+                CENTER_Y + 80
+            );
+            game.players.get("bot:blue:1")!.body.physicsPosition = new Vector2(
+                PITCH_MAX_X - 140,
+                CENTER_Y + 70
+            );
+            game.players.get("bot:blue:2")!.body.physicsPosition = new Vector2(
+                CENTER_X + 240,
+                CENTER_Y - 80
+            );
+
+            const aiIds = new Set([
+                "bot:red:1",
+                "bot:red:2",
+                "bot:blue:1",
+                "bot:blue:2",
+            ]);
+            const inputs: PlayerInputs = new Map([
+                [hRed, { ...NEUTRAL_INPUT }],
+                [hBlue, { ...NEUTRAL_INPUT }],
+            ]);
+
+            let sawRedAttackAndDefense = false;
+            let sawBlueAttackAndDefense = false;
+            let maxBallDisplacement = 0;
+
+            for (let tick = 0; tick < 300; tick++) {
+                bm.updateMatchBots(
+                    `3v3-idle-${humanOffset}`,
+                    game,
+                    aiIds,
+                    inputs,
+                    tick,
+                    1 / 60
+                );
+                const states = bm.getMatchBotStates(`3v3-idle-${humanOffset}`);
+                const redRoles = new Set(
+                    states.filter((s) => s.team === "RED").map((s) => s.role)
+                );
+                const blueRoles = new Set(
+                    states.filter((s) => s.team === "BLUE").map((s) => s.role)
+                );
+                if (
+                    redRoles.has("PRESS_ATTACK") &&
+                    redRoles.has("GOALKEEPER_SWEEPER")
+                ) {
+                    sawRedAttackAndDefense = true;
+                }
+                if (
+                    blueRoles.has("PRESS_ATTACK") &&
+                    blueRoles.has("GOALKEEPER_SWEEPER")
+                ) {
+                    sawBlueAttackAndDefense = true;
+                }
+                game.step(1 / 60, inputs);
+                maxBallDisplacement = Math.max(
+                    maxBallDisplacement,
+                    game.ball.physicsPosition.sub(startBall).length()
+                );
+            }
+
+            assert.ok(
+                sawRedAttackAndDefense && sawBlueAttackAndDefense,
+                `Expected 3v3 teams to allocate both PRESS_ATTACK and GOALKEEPER_SWEEPER (offset=${humanOffset})`
+            );
+            assert.ok(
+                maxBallDisplacement > 25,
+                `Expected 3v3 bots to strike the stationary ball without human nudge (offset=${humanOffset}, disp=${maxBallDisplacement.toFixed(1)})`
+            );
+        }
+    });
+
+    it("does not indefinitely suppress defensive CLEAR_BALL when a human stands stationary in the danger zone (2v2 & 3v3)", () => {
+        for (const botCount of [1, 2] as const) {
+            const bm = new BotManager({ reactionDelayTicks: 0 });
+            const game = new Game();
+            const hRed = makeHuman(40 + botCount).playerId;
+            game.addPlayer(hRed, "RED");
+            game.addPlayer("bot:red:1", "RED");
+            if (botCount === 2) {
+                game.addPlayer("bot:red:2", "RED");
+            }
+
+            // Ball resting inside RED defensive danger zone (~130 u from RED goal).
+            const dangerBall = new Vector2(PITCH_MIN_X + 130, CENTER_Y);
+            game.ball.physicsPosition = new Vector2(dangerBall.x, dangerBall.y);
+            game.ball.velocity = new Vector2(0, 0);
+
+            // Stationary human standing right next to the danger-zone ball (closer than bots).
+            game.players.get(hRed)!.body.physicsPosition = new Vector2(
+                PITCH_MIN_X + 125,
+                CENTER_Y - 35
+            );
+            game.players.get("bot:red:1")!.body.physicsPosition = new Vector2(
+                PITCH_MIN_X + 75,
+                CENTER_Y + 30
+            );
+            if (botCount === 2) {
+                game.players.get("bot:red:2")!.body.physicsPosition =
+                    new Vector2(PITCH_MIN_X + 55, CENTER_Y - 45);
+            }
+
+            const aiIds = new Set(
+                botCount === 2 ? ["bot:red:1", "bot:red:2"] : ["bot:red:1"]
+            );
+            const inputs: PlayerInputs = new Map([
+                [hRed, { ...NEUTRAL_INPUT }],
+            ]);
+
+            let sawClearBall = false;
+            let clearedOutOfDanger = false;
+
+            for (let tick = 0; tick < 240; tick++) {
+                bm.updateMatchBots(
+                    `danger-idle-${botCount}`,
+                    game,
+                    aiIds,
+                    inputs,
+                    tick,
+                    1 / 60
+                );
+                const states = bm.getMatchBotStates(`danger-idle-${botCount}`);
+                if (states.some((s) => s.role === "CLEAR_BALL")) {
+                    sawClearBall = true;
+                }
+                game.step(1 / 60, inputs);
+                if (game.ball.physicsPosition.x > PITCH_MIN_X + 260) {
+                    clearedOutOfDanger = true;
+                    break;
+                }
+            }
+
+            assert.ok(
+                sawClearBall,
+                `Expected CLEAR_BALL role to be assigned despite stationary human in danger zone (bots=${botCount})`
+            );
+            assert.ok(
+                clearedOutOfDanger,
+                `Expected bot to clear the ball out of the defensive danger zone (bots=${botCount})`
+            );
+        }
+    });
+
+    it("preserves human attack priority while the human is actively approaching the ball", () => {
+        const bm = new BotManager({ reactionDelayTicks: 0 });
+        const game = new Game();
+        const hRed = makeHuman(51).playerId;
+        game.addPlayer(hRed, "RED");
+        game.addPlayer("bot:red:1", "RED");
+        game.addPlayer("bot:red:2", "RED");
+
+        game.ball.physicsPosition = new Vector2(CENTER_X, CENTER_Y);
+        game.players.get(hRed)!.body.physicsPosition = new Vector2(
+            CENTER_X - 180,
+            CENTER_Y
+        );
+        game.players.get(hRed)!.body.velocity = new Vector2(140, 0);
+        game.players.get("bot:red:1")!.body.physicsPosition = new Vector2(
+            CENTER_X - 120,
+            CENTER_Y + 60
+        );
+        game.players.get("bot:red:2")!.body.physicsPosition = new Vector2(
+            PITCH_MIN_X + 120,
+            CENTER_Y
+        );
+
+        const aiIds = new Set(["bot:red:1", "bot:red:2"]);
+        const inputs: PlayerInputs = new Map();
+
+        for (let tick = 0; tick < 80; tick++) {
+            // Keep human actively approaching within humanPriorityRadius.
+            game.players.get(hRed)!.body.physicsPosition = new Vector2(
+                CENTER_X - 180,
+                CENTER_Y
+            );
+            game.players.get(hRed)!.body.velocity = new Vector2(140, 0);
+            bm.updateMatchBots("active-approach", game, aiIds, inputs, tick, 1 / 60);
+            const states = bm.getMatchBotStates("active-approach");
+            assert.ok(
+                states.every((s) => s.role !== "PRESS_ATTACK"),
+                `Bots must keep yielding PRESS_ATTACK while human actively approaches (tick=${tick})`
+            );
+            assert.ok(states.some((s) => s.role === "GOALKEEPER_SWEEPER"));
+            assert.ok(states.some((s) => s.role === "SUPPORT_SPACING"));
+        }
+    });
+
+    it("immediately drops human attack priority when the human moves away from the ball", () => {
+        const bm = new BotManager({ reactionDelayTicks: 0 });
+        const game = new Game();
+        const hRed = makeHuman(52).playerId;
+        game.addPlayer(hRed, "RED");
+        game.addPlayer("bot:red:1", "RED");
+        game.addPlayer("bot:red:2", "RED");
+
+        game.ball.physicsPosition = new Vector2(CENTER_X, CENTER_Y);
+        // Human is right next to the ball (45 u) but actively moving away from it.
+        game.players.get(hRed)!.body.physicsPosition = new Vector2(
+            CENTER_X - 45,
+            CENTER_Y
+        );
+        game.players.get(hRed)!.body.velocity = new Vector2(-110, 0);
+        game.players.get("bot:red:1")!.body.physicsPosition = new Vector2(
+            CENTER_X - 140,
+            CENTER_Y + 50
+        );
+        game.players.get("bot:red:2")!.body.physicsPosition = new Vector2(
+            PITCH_MIN_X + 120,
+            CENTER_Y
+        );
+
+        const aiIds = new Set(["bot:red:1", "bot:red:2"]);
+        const inputs: PlayerInputs = new Map();
+
+        bm.updateMatchBots("retreat-human", game, aiIds, inputs, 0, 1 / 60);
+        const states = bm.getMatchBotStates("retreat-human");
+        assert.ok(
+            states.some((s) => s.role === "PRESS_ATTACK"),
+            `Expected closest bot to immediately take PRESS_ATTACK when human retreats, got ${states.map((s) => s.role).join(", ")}`
+        );
+    });
+
+    it("recovers from yielded defensive/support parking and strikes the ball without any human nudge once humans stop moving", () => {
+        const bm = new BotManager({
+            reactionDelayTicks: 0,
+            humanPassiveTimeoutTicks: 45,
+        });
+        const game = new Game();
+        const hRed = makeHuman(61).playerId;
+        const hBlue = makeHuman(62).playerId;
+        game.addPlayer(hRed, "RED");
+        game.addPlayer("bot:red:1", "RED");
+        game.addPlayer("bot:red:2", "RED");
+        game.addPlayer(hBlue, "BLUE");
+        game.addPlayer("bot:blue:1", "BLUE");
+        game.addPlayer("bot:blue:2", "BLUE");
+
+        const startBall = new Vector2(CENTER_X, CENTER_Y);
+        game.ball.physicsPosition = new Vector2(startBall.x, startBall.y);
+        game.ball.velocity = new Vector2(0, 0);
+
+        const aiIds = new Set([
+            "bot:red:1",
+            "bot:red:2",
+            "bot:blue:1",
+            "bot:blue:2",
+        ]);
+        const inputs: PlayerInputs = new Map([
+            [hRed, { ...NEUTRAL_INPUT }],
+            [hBlue, { ...NEUTRAL_INPUT }],
+        ]);
+
+        // Phase 1 (ticks 0..149): Both humans actively approach near the ball so all 4 bots
+        // yield PRESS_ATTACK and settle into their parked GOALKEEPER_SWEEPER / SUPPORT_SPACING spots.
+        for (let tick = 0; tick < 150; tick++) {
+            game.players.get(hRed)!.body.physicsPosition = new Vector2(
+                CENTER_X - 50,
+                CENTER_Y - 20
+            );
+            game.players.get(hRed)!.body.velocity = new Vector2(80, 0);
+            game.players.get(hBlue)!.body.physicsPosition = new Vector2(
+                CENTER_X + 50,
+                CENTER_Y + 20
+            );
+            game.players.get(hBlue)!.body.velocity = new Vector2(-80, 0);
+            game.ball.physicsPosition = new Vector2(startBall.x, startBall.y);
+            game.ball.velocity = new Vector2(0, 0);
+
+            bm.updateMatchBots("recover-no-nudge", game, aiIds, inputs, tick, 1 / 60);
+            game.step(1 / 60, inputs);
+        }
+
+        const parkedStates = bm.getMatchBotStates("recover-no-nudge");
+        assert.ok(
+            parkedStates.every((s) => s.role !== "PRESS_ATTACK"),
+            "All bots should have yielded PRESS_ATTACK while humans actively approached"
+        );
+
+        // Phase 2 (ticks 150..420): Humans stop dead (zero velocity, neutral input) and NEVER nudge the ball.
+        game.players.get(hRed)!.body.velocity = new Vector2(0, 0);
+        game.players.get(hBlue)!.body.velocity = new Vector2(0, 0);
+        game.ball.physicsPosition = new Vector2(startBall.x, startBall.y);
+        game.ball.velocity = new Vector2(0, 0);
+
+        let resumedAttackTick: number | null = null;
+        let maxBallDisplacement = 0;
+
+        for (let tick = 150; tick < 420; tick++) {
+            bm.updateMatchBots("recover-no-nudge", game, aiIds, inputs, tick, 1 / 60);
+            if (
+                resumedAttackTick === null &&
+                bm
+                    .getMatchBotStates("recover-no-nudge")
+                    .some((s) => s.role === "PRESS_ATTACK")
+            ) {
+                resumedAttackTick = tick;
+            }
+            game.step(1 / 60, inputs);
+            maxBallDisplacement = Math.max(
+                maxBallDisplacement,
+                game.ball.physicsPosition.sub(startBall).length()
+            );
+        }
+
+        assert.ok(
+            resumedAttackTick !== null && resumedAttackTick <= 150 + 50,
+            `Expected bots to resume PRESS_ATTACK promptly after human passivity timeout, got tick=${resumedAttackTick}`
+        );
+        assert.ok(
+            maxBallDisplacement > 25,
+            `Expected bots to move from parked spots and strike the ball without any human nudge (disp=${maxBallDisplacement.toFixed(1)})`
+        );
+    });
+
+    it("records bounded transition-triggered STALL_DETECTED and STALL_CLEARED diagnostics when all bots remain idle for >= 60 ticks", () => {
+        // Use a large passive timeout solely to deterministically force an extended all-bot idle window.
+        const bm = new BotManager({
+            reactionDelayTicks: 0,
+            humanPassiveTimeoutTicks: 200,
+        });
+        const game = new Game();
+        const hRed = makeHuman(71).playerId;
+        game.addPlayer(hRed, "RED");
+        game.addPlayer("bot:red:1", "RED");
+
+        game.ball.physicsPosition = new Vector2(CENTER_X, CENTER_Y);
+        game.players.get(hRed)!.body.physicsPosition = new Vector2(
+            CENTER_X - 40,
+            CENTER_Y
+        );
+        // Place bot already at its defensive target so it immediately idles.
+        const defTarget = computeDefensiveTarget(
+            "RED",
+            game.ball.physicsPosition
+        );
+        game.players.get("bot:red:1")!.body.physicsPosition = new Vector2(
+            defTarget.x,
+            defTarget.y
+        );
+
+        const aiIds = new Set(["bot:red:1"]);
+        const inputs: PlayerInputs = new Map([[hRed, { ...NEUTRAL_INPUT }]]);
+
+        for (let tick = 0; tick < 260; tick++) {
+            bm.updateMatchBots("diag-test", game, aiIds, inputs, tick, 1 / 60);
+            game.step(1 / 60, inputs);
+        }
+
+        const events = bm.getStallDiagnostics("diag-test");
+        assert.equal(events.length, 2);
+        assert.equal(events[0].kind, "STALL_DETECTED");
+        assert.equal(events[0].stalledTicks, 60);
+        assert.equal(events[1].kind, "STALL_CLEARED");
+        assert.ok(events[1].stalledTicks >= 150);
+    });
+});

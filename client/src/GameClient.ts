@@ -14,6 +14,10 @@ import {
     ClientPerfMonitor,
     type ClientNetworkMetricsSnapshot,
 } from "./network/ClientPerfMonitor";
+import {
+    ClientFramePerfMonitor,
+    type ClientFrameMetricsSnapshot,
+} from "./network/ClientFramePerfMonitor";
 import { ClientControlSwitcher } from "./network/ClientControlSwitcher";
 import { InputAckTracker } from "./network/InputAckTracker";
 import {
@@ -67,11 +71,13 @@ export interface GameClientPerfMetrics {
     predictor: LocalPlayerPredictorMetrics;
     ballShadow: LocalBallShadowMetrics;
     interpolator: SnapshotInterpolatorMetrics;
+    frame: ClientFrameMetricsSnapshot | null;
 }
 
 const PING_INTERVAL_MS = 2_000;
 const DEBUG_LOG_INTERVAL_MS = 10_000;
 const FALLBACK_RETRY_MS = 3_000;
+const SWITCH_KEY_CODES = ["KeyQ", "ShiftLeft", "ShiftRight"] as const;
 
 function isClientDebugPerfOptIn(): boolean {
     if (typeof window === "undefined") {
@@ -105,6 +111,7 @@ export class GameClient {
     readonly inputTransmitter: InputTransmitter;
     readonly inputAckTracker = new InputAckTracker();
     readonly perfMonitor = new ClientPerfMonitor();
+    private readonly framePerfMonitor: ClientFramePerfMonitor | null = null;
     readonly localPlayerPredictor = new LocalPlayerPredictor();
     readonly localBallShadow = new LocalBallShadow();
     readonly snapshotInterpolator = new SnapshotInterpolator();
@@ -120,6 +127,8 @@ export class GameClient {
     private retryFallbackAt = 0;
 
     private latestSnapshot: SimulationSnapshot | null = null;
+    private latestSnapshotRecvAtMs: number | null = null;
+    private lastMeasuredKeyEventAtMs: number | null = null;
     private displaySnapshot: SimulationSnapshot | null = null;
     private playerId: string | null = null;
     private readonly controlState: {
@@ -211,6 +220,9 @@ export class GameClient {
                 this.inputTransmitter.resetState();
                 this.inputAckTracker.reset();
                 this.perfMonitor.reset();
+                this.framePerfMonitor?.reset();
+                this.latestSnapshotRecvAtMs = null;
+                this.lastMeasuredKeyEventAtMs = null;
                 this.localPlayerPredictor.reset();
                 this.localBallShadow.reset();
                 this.snapshotInterpolator.reset();
@@ -234,6 +246,7 @@ export class GameClient {
 
                 if (message.type === "state") {
                     const recvAtMs = performance.now();
+                    this.latestSnapshotRecvAtMs = recvAtMs;
                     const activeEntityId =
                         this.controlState.controlledEntityId ?? this.playerId;
                     this.latestSnapshot = message.snapshot;
@@ -273,6 +286,9 @@ export class GameClient {
                 this.inputTransmitter.resetState();
                 this.inputAckTracker.reset();
                 this.perfMonitor.reset();
+                this.framePerfMonitor?.reset();
+                this.latestSnapshotRecvAtMs = null;
+                this.lastMeasuredKeyEventAtMs = null;
                 this.localPlayerPredictor.reset();
                 this.localBallShadow.reset();
                 this.snapshotInterpolator.reset();
@@ -307,6 +323,9 @@ export class GameClient {
                 this.inputTransmitter.resetState();
                 this.inputAckTracker.reset();
                 this.perfMonitor.reset();
+                this.framePerfMonitor?.reset();
+                this.latestSnapshotRecvAtMs = null;
+                this.lastMeasuredKeyEventAtMs = null;
                 this.localPlayerPredictor.reset();
                 this.localBallShadow.reset();
                 this.snapshotInterpolator.reset();
@@ -385,6 +404,10 @@ export class GameClient {
 
         const debugOptIn = isClientDebugPerfOptIn();
         this.debugHookAttached = import.meta.env.DEV || debugOptIn;
+        if (this.debugHookAttached) {
+            this.framePerfMonitor = new ClientFramePerfMonitor();
+            this.framePerfMonitor.attachLongTaskObserver();
+        }
         if (this.debugHookAttached && typeof window !== "undefined") {
             (
                 window as unknown as {
@@ -440,6 +463,9 @@ export class GameClient {
             predictor: this.localPlayerPredictor.getMetrics(performance.now()),
             ballShadow: this.localBallShadow.getMetrics(),
             interpolator: this.snapshotInterpolator.getMetrics(),
+            frame: this.framePerfMonitor
+                ? this.framePerfMonitor.getSnapshot(this.scene.getRenderStats())
+                : null,
         };
     }
 
@@ -508,6 +534,10 @@ export class GameClient {
         this.displaySnapshot = null;
         this.inputAckTracker.reset();
         this.perfMonitor.reset();
+        this.framePerfMonitor?.destroy();
+        this.framePerfMonitor?.reset();
+        this.latestSnapshotRecvAtMs = null;
+        this.lastMeasuredKeyEventAtMs = null;
         this.localPlayerPredictor.reset();
         this.localBallShadow.reset();
         this.snapshotInterpolator.reset();
@@ -562,12 +592,24 @@ export class GameClient {
 
         if (this.socketClient.isConnected() && this.matchStatus === "PLAYING") {
             if (
-                this.input.isPressed("KeyQ") &&
+                this.input.isAnyPressed(SWITCH_KEY_CODES) &&
                 !this.controlSwitcher.isInFlight()
             ) {
                 void this.requestPlayerSwitch();
             }
-            this.inputTransmitter.sendIfNeeded(playerInput, nowMs);
+            const sentSeq = this.inputTransmitter.sendIfNeeded(playerInput, nowMs);
+            if (sentSeq !== null && this.framePerfMonitor) {
+                const keyAtMs = this.input.getLastKeyEventAtMs();
+                if (
+                    keyAtMs !== null &&
+                    keyAtMs !== this.lastMeasuredKeyEventAtMs
+                ) {
+                    this.lastMeasuredKeyEventAtMs = keyAtMs;
+                    this.framePerfMonitor.recordInputToSendDelay(
+                        Math.max(0, nowMs - keyAtMs)
+                    );
+                }
+            }
             this.localPlayerPredictor.update(
                 dt,
                 playerInput,
@@ -603,5 +645,18 @@ export class GameClient {
         this.names.update(renderSnapshot, activeEntityId, drawing?.zoom ?? null);
 
         this.playerInputReader.endFrame();
+
+        if (this.framePerfMonitor) {
+            const updateDurationMs = Math.max(0, performance.now() - nowMs);
+            const snapshotToRenderMs =
+                this.latestSnapshotRecvAtMs !== null
+                    ? Math.max(0, nowMs - this.latestSnapshotRecvAtMs)
+                    : null;
+            this.framePerfMonitor.recordFrame(
+                nowMs,
+                updateDurationMs,
+                snapshotToRenderMs
+            );
+        }
     }
 }

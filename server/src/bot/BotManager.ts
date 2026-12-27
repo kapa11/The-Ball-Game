@@ -39,6 +39,16 @@ const OPEN_PLAY_STALL_TICKS = 60;
 // How long both bots step aside each time, before they go for the ball again.
 const OPEN_PLAY_SIDESTEP_TICKS = 20;
 
+// Human attack-priority motion thresholds (world units/sec).
+const HUMAN_APPROACH_SPEED_MIN = 35;
+const HUMAN_ACTIVE_CONTEST_SPEED_MIN = 25;
+const HUMAN_RETREAT_SPEED_THRESHOLD = -25;
+
+// Bounded, transition-triggered bot stall diagnostic thresholds (P2).
+const BOT_STALL_DIAG_THRESHOLD_TICKS = 60;
+const BOT_STALL_DIAG_MAX_EVENTS = 10;
+const BOT_IDLE_SPEED_SQ_THRESHOLD = 4;
+
 // sin(22.5 deg) cleanly splits 360 degrees into 8 equal 45-degree WASD sectors.
 const OCTANT_AXIS_THRESHOLD = 0.3827;
 
@@ -91,6 +101,10 @@ export interface BotConfig {
     kickCooldownTicks: number;
     /** Distance within which an actively approaching human claims primary attack role. Default: 240. */
     humanPriorityRadius: number;
+    /** Close-control radius where a maneuvering or briefly paused human retains priority. Default: 75. */
+    humanCloseControlRadius: number;
+    /** Max consecutive PLAYING ticks a stationary human in close-control range retains priority (45 = 0.75s at 60 Hz). Default: 45. */
+    humanPassiveTimeoutTicks: number;
     /** Blend factor [0..1] pulling the defensive incenter toward own goal center. Default: 0.30. */
     defenseGoalBias: number;
     /** Distance from both an endline and touchline defining each corner danger region. Default: Ball.BALL_RADIUS + Player.PLAYER_RADIUS * 4 (70). */
@@ -124,6 +138,8 @@ export const DEFAULT_BOT_CONFIG: Readonly<BotConfig> = Object.freeze({
     supportOffset: 155,
     kickCooldownTicks: 22,
     humanPriorityRadius: 240,
+    humanCloseControlRadius: 75,
+    humanPassiveTimeoutTicks: 45,
     defenseGoalBias: 0.3,
     cornerDangerMargin: Ball.BALL_RADIUS + Player.PLAYER_RADIUS * 4,
     cornerDeadlockDurationTicks: 180,
@@ -183,6 +199,31 @@ export interface CornerDeadlockInspectionState {
     readonly yieldingBotId: string | null;
     readonly recoveryTicksRemaining: number;
     readonly cooldownTicksRemaining: number;
+}
+
+export interface BotStallDiagnosticEvent {
+    readonly kind: "STALL_DETECTED" | "STALL_CLEARED";
+    readonly matchId: string;
+    readonly tick: number;
+    readonly stalledTicks: number;
+    readonly ballPos: { readonly x: number; readonly y: number };
+    readonly ballSpeed: number;
+    readonly aiCount: number;
+    readonly bots: ReadonlyArray<{
+        readonly botId: string;
+        readonly team: Team;
+        readonly role: BotRole;
+        readonly fsmState: BotFsmState;
+        readonly distToTarget: number;
+        readonly distToBall: number;
+    }>;
+    readonly humans: ReadonlyArray<{
+        readonly id: string;
+        readonly team: Team;
+        readonly distToBall: number;
+        readonly speed: number;
+        readonly passiveTicks: number;
+    }>;
 }
 
 // ============================================================================
@@ -280,6 +321,15 @@ export function normalizeBotConfig(
         humanPriorityRadius: pickNonNeg(
             overrides?.humanPriorityRadius,
             DEFAULT_BOT_CONFIG.humanPriorityRadius
+        ),
+        humanCloseControlRadius: pickNonNeg(
+            overrides?.humanCloseControlRadius,
+            DEFAULT_BOT_CONFIG.humanCloseControlRadius
+        ),
+        humanPassiveTimeoutTicks: pickNonNegInt(
+            overrides?.humanPassiveTimeoutTicks,
+            DEFAULT_BOT_CONFIG.humanPassiveTimeoutTicks,
+            0
         ),
         defenseGoalBias: clamp(
             overrides?.defenseGoalBias !== undefined &&
@@ -988,7 +1038,7 @@ export function steerTowardTarget(
         return { up: false, down: false, left: false, right: false };
     }
 
-    // Damped lead vector accounts for Player.DECELERATION = 1200 stopping distance.
+    // Damped lead vector accounts for Player.DECELERATION stopping distance.
     const damped = new Vector2(
         rawDiff.x - botVel.x * 0.08,
         rawDiff.y - botVel.y * 0.08
@@ -1058,9 +1108,17 @@ interface MatchBotContext {
     lastPhase: GameState | null;
     playingTicksElapsed: number;
     bots: Map<string, BotMemory>;
+    humanPassiveTicksById: Map<string, number>;
     teamAllocations: Record<Team, TeamAllocationMemory>;
     cornerDeadlock: CornerDeadlockMemory;
     openPlayStall: OpenPlayStallMemory;
+    allBotsIdleTicks: number;
+    stallDiagActive: boolean;
+    stallDiagEvents: BotStallDiagnosticEvent[];
+}
+
+function isBotDiagEnabled(): boolean {
+    return process.env.TBG_BOT_DIAG === "1";
 }
 
 function createTeamAllocationMemory(): TeamAllocationMemory {
@@ -1146,6 +1204,13 @@ export class BotManager {
         return ctx ? ctx.teamAllocations[team].allocationCount : 0;
     }
 
+    public getStallDiagnostics(
+        matchId: string
+    ): readonly BotStallDiagnosticEvent[] {
+        const ctx = this.matchContexts.get(matchId);
+        return ctx ? ctx.stallDiagEvents.slice() : [];
+    }
+
     /**
      * Computes authoritative `PlayerInput` objects for every currently
      * AI-controlled entity in `aiControlledEntityIds` and writes them into
@@ -1215,6 +1280,9 @@ export class BotManager {
             ctx.playingTicksElapsed = 0;
             ctx.cornerDeadlock = createCornerDeadlockMemory();
             ctx.openPlayStall = { anchorPos: null, stalledTicks: 0 };
+            ctx.humanPassiveTicksById.clear();
+            ctx.allBotsIdleTicks = 0;
+            ctx.stallDiagActive = false;
             for (const bot of ctx.bots.values()) {
                 bot.kickCooldownRemaining = 0;
                 bot.lastMoveDecisionTick = -Infinity;
@@ -1239,6 +1307,9 @@ export class BotManager {
             ctx.playingTicksElapsed = 0;
             ctx.cornerDeadlock = createCornerDeadlockMemory();
             ctx.openPlayStall = { anchorPos: null, stalledTicks: 0 };
+            ctx.humanPassiveTicksById.clear();
+            ctx.allBotsIdleTicks = 0;
+            ctx.stallDiagActive = false;
             ctx.teamAllocations.RED.lastAllocatedTick = -Infinity;
             ctx.teamAllocations.BLUE.lastAllocatedTick = -Infinity;
             ctx.teamAllocations.RED.wasInDangerZone = false;
@@ -1248,10 +1319,17 @@ export class BotManager {
         const currentPlayTick = ctx.playingTicksElapsed;
         ctx.playingTicksElapsed += 1;
 
-        // Track corner deadlocks strictly during active PLAYING ticks after kickoff delay.
+        // Track corner deadlocks, open-play stalls, and human close-control activity
+        // strictly during active PLAYING ticks after kickoff delay.
         if (currentPlayTick >= this.config.reactionDelayTicks) {
             this.updateCornerDeadlock(ctx, game, aiControlledEntityIds);
             this.updateOpenPlayStall(ctx, game.ball.physicsPosition);
+            this.updateHumanActivityTracking(
+                ctx,
+                game,
+                aiControlledEntityIds,
+                inputs
+            );
         }
 
         // Allocate roles per team (recalculated every roleUpdateIntervalTicks, or on kickoff/recovery).
@@ -1260,6 +1338,7 @@ export class BotManager {
                 ctx,
                 game,
                 aiControlledEntityIds,
+                inputs,
                 team,
                 tick
             );
@@ -1288,6 +1367,15 @@ export class BotManager {
             );
             inputs.set(bot.botId, input);
         }
+
+        this.updateStallDiagnostics(
+            matchId,
+            ctx,
+            game,
+            aiControlledEntityIds,
+            inputs,
+            tick
+        );
     }
 
     private getOrCreateContext(matchId: string): MatchBotContext {
@@ -1297,12 +1385,16 @@ export class BotManager {
                 lastPhase: null,
                 playingTicksElapsed: 0,
                 bots: new Map(),
+                humanPassiveTicksById: new Map(),
                 teamAllocations: {
                     RED: createTeamAllocationMemory(),
                     BLUE: createTeamAllocationMemory(),
                 },
                 cornerDeadlock: createCornerDeadlockMemory(),
                 openPlayStall: { anchorPos: null, stalledTicks: 0 },
+                allBotsIdleTicks: 0,
+                stallDiagActive: false,
+                stallDiagEvents: [],
             };
             this.matchContexts.set(matchId, ctx);
         }
@@ -1469,10 +1561,234 @@ export class BotManager {
         stall.stalledTicks += 1;
     }
 
+    /**
+     * Tracks per-human passivity within close-control range of the ball so a
+     * stationary or retreating human cannot indefinitely suppress bot attackers
+     * or defensive clearers, while still giving brief aim/control grace to a
+     * human right next to the ball.
+     */
+    private updateHumanActivityTracking(
+        ctx: MatchBotContext,
+        game: Game,
+        aiControlledEntityIds: ReadonlySet<string>,
+        inputs: PlayerInputs
+    ): void {
+        for (const trackedId of ctx.humanPassiveTicksById.keys()) {
+            if (
+                aiControlledEntityIds.has(trackedId) ||
+                !game.players.has(trackedId)
+            ) {
+                ctx.humanPassiveTicksById.delete(trackedId);
+            }
+        }
+
+        const ballPos = game.ball.physicsPosition;
+        const closeControlRadius = Math.min(
+            this.config.humanCloseControlRadius,
+            this.config.humanPriorityRadius
+        );
+        const timeoutTicks = this.config.humanPassiveTimeoutTicks;
+
+        for (const pData of game.players.values()) {
+            if (aiControlledEntityIds.has(pData.id)) {
+                continue;
+            }
+            const toBall = ballPos.sub(pData.body.physicsPosition);
+            const dist = toBall.length();
+            if (dist > closeControlRadius) {
+                ctx.humanPassiveTicksById.delete(pData.id);
+                continue;
+            }
+
+            const prev = ctx.humanPassiveTicksById.get(pData.id) ?? 0;
+            const humanInput = inputs.get(pData.id);
+            const hasExplicitNeutralInput =
+                humanInput !== undefined &&
+                !humanInput.up &&
+                !humanInput.down &&
+                !humanInput.left &&
+                !humanInput.right &&
+                !humanInput.kick;
+
+            // If a human already timed out as passive and is still sending neutral
+            // input, ignore residual collision knockback (e.g., being brushed by a
+            // teammate bot heading for the ball) until the human actually provides input.
+            if (prev > timeoutTicks && hasExplicitNeutralInput) {
+                continue;
+            }
+
+            const speed = pData.body.velocity.length();
+            const approachSpeed =
+                dist > 1e-6
+                    ? pData.body.velocity.dot(toBall.scale(1 / dist))
+                    : 0;
+
+            if (
+                approachSpeed > HUMAN_APPROACH_SPEED_MIN ||
+                (speed > HUMAN_ACTIVE_CONTEST_SPEED_MIN &&
+                    approachSpeed >= HUMAN_RETREAT_SPEED_THRESHOLD)
+            ) {
+                ctx.humanPassiveTicksById.set(pData.id, 0);
+            } else if (approachSpeed < HUMAN_RETREAT_SPEED_THRESHOLD) {
+                const expired = timeoutTicks + 1;
+                ctx.humanPassiveTicksById.set(pData.id, expired);
+                if (prev <= timeoutTicks) {
+                    ctx.teamAllocations[pData.team].lastAllocatedTick =
+                        -Infinity;
+                }
+            } else {
+                const next = Math.min(prev + 1, timeoutTicks + 1);
+                ctx.humanPassiveTicksById.set(pData.id, next);
+                // Force immediate role reallocation on the exact tick passivity expires.
+                if (prev <= timeoutTicks && next > timeoutTicks) {
+                    ctx.teamAllocations[pData.team].lastAllocatedTick =
+                        -Infinity;
+                }
+            }
+        }
+    }
+
+    /**
+     * Bounded, transition-triggered stall detector. Zero allocations on normal
+     * ticks; records a compact snapshot only when all AI bots remain stationary
+     * with neutral inputs for BOT_STALL_DIAG_THRESHOLD_TICKS (1.0 s) and once
+     * again when movement resumes. Logs only when `TBG_BOT_DIAG=1`.
+     */
+    private updateStallDiagnostics(
+        matchId: string,
+        ctx: MatchBotContext,
+        game: Game,
+        aiControlledEntityIds: ReadonlySet<string>,
+        inputs: PlayerInputs,
+        tick: number
+    ): void {
+        if (ctx.bots.size === 0) {
+            ctx.allBotsIdleTicks = 0;
+            ctx.stallDiagActive = false;
+            return;
+        }
+
+        let allBotsIdle = true;
+        for (const bot of ctx.bots.values()) {
+            const pData = game.players.get(bot.botId);
+            const inp = inputs.get(bot.botId);
+            if (!pData || !inp) {
+                continue;
+            }
+            if (
+                inp.up ||
+                inp.down ||
+                inp.left ||
+                inp.right ||
+                inp.kick ||
+                pData.body.velocity.lengthSq() >= BOT_IDLE_SPEED_SQ_THRESHOLD
+            ) {
+                allBotsIdle = false;
+                break;
+            }
+        }
+
+        if (allBotsIdle) {
+            ctx.allBotsIdleTicks += 1;
+            if (
+                !ctx.stallDiagActive &&
+                ctx.allBotsIdleTicks >= BOT_STALL_DIAG_THRESHOLD_TICKS
+            ) {
+                ctx.stallDiagActive = true;
+                this.pushStallDiagEvent(
+                    "STALL_DETECTED",
+                    matchId,
+                    ctx,
+                    game,
+                    aiControlledEntityIds,
+                    tick
+                );
+            }
+        } else {
+            if (ctx.stallDiagActive) {
+                this.pushStallDiagEvent(
+                    "STALL_CLEARED",
+                    matchId,
+                    ctx,
+                    game,
+                    aiControlledEntityIds,
+                    tick
+                );
+                ctx.stallDiagActive = false;
+            }
+            ctx.allBotsIdleTicks = 0;
+        }
+    }
+
+    private pushStallDiagEvent(
+        kind: "STALL_DETECTED" | "STALL_CLEARED",
+        matchId: string,
+        ctx: MatchBotContext,
+        game: Game,
+        aiControlledEntityIds: ReadonlySet<string>,
+        tick: number
+    ): void {
+        const ballPos = game.ball.physicsPosition;
+        const bots: BotStallDiagnosticEvent["bots"][number][] = [];
+        for (const bot of ctx.bots.values()) {
+            const pData = game.players.get(bot.botId);
+            if (!pData) continue;
+            bots.push({
+                botId: bot.botId,
+                team: bot.team,
+                role: bot.role,
+                fsmState: bot.fsmState,
+                distToTarget: Math.round(
+                    pData.body.physicsPosition.sub(bot.target).length()
+                ),
+                distToBall: Math.round(
+                    pData.body.physicsPosition.sub(ballPos).length()
+                ),
+            });
+        }
+        const humans: BotStallDiagnosticEvent["humans"][number][] = [];
+        for (const pData of game.players.values()) {
+            if (aiControlledEntityIds.has(pData.id)) continue;
+            humans.push({
+                id: pData.id,
+                team: pData.team,
+                distToBall: Math.round(
+                    pData.body.physicsPosition.sub(ballPos).length()
+                ),
+                speed: Math.round(pData.body.velocity.length()),
+                passiveTicks: ctx.humanPassiveTicksById.get(pData.id) ?? 0,
+            });
+        }
+
+        const event: BotStallDiagnosticEvent = {
+            kind,
+            matchId,
+            tick,
+            stalledTicks: ctx.allBotsIdleTicks,
+            ballPos: {
+                x: Math.round(ballPos.x),
+                y: Math.round(ballPos.y),
+            },
+            ballSpeed: Math.round(game.ball.velocity.length()),
+            aiCount: ctx.bots.size,
+            bots,
+            humans,
+        };
+
+        ctx.stallDiagEvents.push(event);
+        if (ctx.stallDiagEvents.length > BOT_STALL_DIAG_MAX_EVENTS) {
+            ctx.stallDiagEvents.shift();
+        }
+        if (isBotDiagEnabled()) {
+            console.warn(`[BotDiag] ${kind}`, JSON.stringify(event));
+        }
+    }
+
     private maybeAllocateTeamRoles(
         ctx: MatchBotContext,
         game: Game,
         aiControlledEntityIds: ReadonlySet<string>,
+        inputs: PlayerInputs,
         team: Team,
         tick: number
     ): void {
@@ -1568,6 +1884,10 @@ export class BotManager {
         }
 
         // 1. Evaluate whether a human-controlled teammate has primary attacking priority.
+        // Only grant priority when the human is actively approaching the ball or actively
+        // contesting within close-control range (with a short passive grace window so brief
+        // pauses to aim or controller switches do not abruptly steal the ball, while
+        // stationary/passive or retreating humans never indefinitely stall bots).
         let closestBotDist = Infinity;
         for (const bot of eligibleBots) {
             const d = bot.body.physicsPosition.sub(ballPos).length();
@@ -1576,26 +1896,53 @@ export class BotManager {
             }
         }
 
+        const closeControlRadius = Math.min(
+            this.config.humanCloseControlRadius,
+            this.config.humanPriorityRadius
+        );
         let humanHasAttackPriority = false;
-        let closestHumanDist = Infinity;
+        let closestActiveHumanDist = Infinity;
         for (const human of teamHumans) {
+            const passiveTicks = ctx.humanPassiveTicksById.get(human.id) ?? 0;
+            const humanInput = inputs.get(human.id);
+            const hasExplicitNeutralInput =
+                humanInput !== undefined &&
+                !humanInput.up &&
+                !humanInput.down &&
+                !humanInput.left &&
+                !humanInput.right &&
+                !humanInput.kick;
+            if (
+                passiveTicks > this.config.humanPassiveTimeoutTicks &&
+                hasExplicitNeutralInput
+            ) {
+                continue;
+            }
+
             const toBall = ballPos.sub(human.body.physicsPosition);
             const dist = toBall.length();
-            if (dist < closestHumanDist) {
-                closestHumanDist = dist;
-            }
+            const speed = human.body.velocity.length();
             const approachSpeed =
                 dist > 1e-6
                     ? human.body.velocity.dot(toBall.scale(1 / dist))
                     : 0;
+            const humanMovingAway =
+                approachSpeed < HUMAN_RETREAT_SPEED_THRESHOLD;
             const humanActivelyApproaching =
-                dist <= this.config.humanPriorityRadius && approachSpeed > 35;
-            const humanClosestToBall =
                 dist <= this.config.humanPriorityRadius &&
-                dist <= closestBotDist + 40;
+                approachSpeed > HUMAN_APPROACH_SPEED_MIN;
+            const humanActivelyContestingClose =
+                dist <= closeControlRadius &&
+                dist <= closestBotDist + 40 &&
+                !humanMovingAway &&
+                (speed > HUMAN_ACTIVE_CONTEST_SPEED_MIN ||
+                    passiveTicks <= this.config.humanPassiveTimeoutTicks);
 
-            if (humanActivelyApproaching || humanClosestToBall) {
+            if (humanActivelyApproaching || humanActivelyContestingClose) {
                 humanHasAttackPriority = true;
+                if (dist < closestActiveHumanDist) {
+                    closestActiveHumanDist = dist;
+                }
             }
         }
 
@@ -1603,6 +1950,7 @@ export class BotManager {
         if (eligibleBots.length === 1) {
             const soleBot = eligibleBots[0];
             const botPos = soleBot.body.physicsPosition;
+            const soleBotDistToBall = botPos.sub(ballPos).length();
             const botAheadOfBall =
                 (botPos.x - ballPos.x) * g.attackDirX > Player.PLAYER_RADIUS;
             const ballHeadingToOwnGoal =
@@ -1620,7 +1968,12 @@ export class BotManager {
                 ballHeadingToOwnGoal &&
                 botAheadOfBall;
 
-            if (humanHasAttackPriority) {
+            const yieldToHuman =
+                humanHasAttackPriority &&
+                (!nearOwnGoal ||
+                    closestActiveHumanDist + 20 < soleBotDistToBall);
+
+            if (yieldToHuman) {
                 // Yield primary attack to human teammate; defend own half or support attack.
                 const ballInOwnHalf =
                     (ballPos.x - PITCH_CENTER_X) * g.attackDirX <=
@@ -1697,7 +2050,7 @@ export class BotManager {
                         .length();
                 const humanAlreadyCloser =
                     humanHasAttackPriority &&
-                    closestHumanDist + 20 < candidateActualDist;
+                    closestActiveHumanDist + 20 < candidateActualDist;
                 if (!humanAlreadyCloser) {
                     clearerBot = bestClearCandidate;
                     assignedRoles.set(clearerBot.id, "CLEAR_BALL");

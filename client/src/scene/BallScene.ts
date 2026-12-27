@@ -516,10 +516,13 @@ export class BallScene {
     // The Game of Life.
     private readonly random = randomFrom(7);
     private cells = new Uint8Array(COLS * ROWS);
+    private nextCells = new Uint8Array(COLS * ROWS);
     private readonly age = new Uint8Array(COLS * ROWS);
     private readonly glow = new Float32Array(COLS * ROWS);
     private spill = new Float32Array(COLS * ROWS);
+    private nextSpill = new Float32Array(COLS * ROWS);
     private readonly pixels = new Uint8Array(COLS * ROWS * 4);
+    private moteData = new Float32Array(0);
     private beat = 0;
     private leak = 0;
     private bornAt: [number, number] = [9, 9];
@@ -532,6 +535,7 @@ export class BallScene {
         this.seam = BALL_COLOURS[options.colour ?? DEFAULT_COLOUR].seam;
 
         const data = this.buildBall();
+        this.moteData = new Float32Array(this.motes.length * 3);
         if (!this.connect(data)) return;
 
         for (let i = 0; i < 60; i++) this.colonyAnywhere();
@@ -543,6 +547,7 @@ export class BallScene {
         for (let i = 0; i < 260; i++) this.step(1 / 40);
 
         this.motion.addEventListener("change", this.onMotionChange);
+        document.addEventListener("visibilitychange", this.onVisibilityChange);
         canvas.addEventListener("webglcontextlost", this.onContextLost);
         canvas.addEventListener("webglcontextrestored", this.onContextRestored);
         this.paint();
@@ -627,6 +632,7 @@ export class BallScene {
         this.pause();
         this.dead = true;
         this.motion.removeEventListener("change", this.onMotionChange);
+        document.removeEventListener("visibilitychange", this.onVisibilityChange);
         this.canvas.removeEventListener("webglcontextlost", this.onContextLost);
         this.canvas.removeEventListener("webglcontextrestored", this.onContextRestored);
         this.graphics?.gl.getExtension("WEBGL_lose_context")?.loseContext();
@@ -642,7 +648,7 @@ export class BallScene {
     /** Counts as activity: draws again if the scene had gone quiet. */
     public wake(): void {
         this.touched = performance.now();
-        if (this.raf || this.dead || this.paused || !this.graphics) return;
+        if (this.raf || this.dead || this.paused || document.hidden || !this.graphics) return;
         this.prev = this.touched;
         this.raf = requestAnimationFrame(this.frame);
     }
@@ -691,6 +697,15 @@ export class BallScene {
             this.fitCanvas();
         }
     }
+
+    private readonly onVisibilityChange = (): void => {
+        if (this.dead || this.paused) return;
+        if (document.hidden) {
+            this.stop();
+        } else {
+            this.wake();
+        }
+    };
 
     private readonly onMotionChange = (): void => {
         this.want = [0, 0];
@@ -895,7 +910,8 @@ export class BallScene {
 
     private generation(): void {
         const now = this.cells;
-        const next = new Uint8Array(now.length);
+        const next = this.nextCells;
+        next.fill(0);
         let alive = 0;
         for (let y = 0; y < ROWS; y++) {
             for (let x = 0; x < COLS; x++) {
@@ -910,20 +926,23 @@ export class BallScene {
             }
         }
         this.cells = next;
+        this.nextCells = now;
         // The rules run dry on their own, so new pairs keep starting.
         for (let k = 0; k < 3; k++) if (alive < 1150 && this.random() < 0.45) this.colonyAnywhere();
     }
 
     private spread(): void {
         // Light leaks from tile to tile, a little weaker each time, so it thins out instead of stopping.
-        const next = new Float32Array(this.spill.length);
+        const prev = this.spill;
+        const next = this.nextSpill;
         for (let y = 0; y < ROWS; y++) {
             for (let x = 0; x < COLS; x++) {
                 const i = y * COLS + x;
-                next[i] = (0.945 * this.around(this.spill, x, y)) / 6 + 0.055 * this.glow[i];
+                next[i] = (0.945 * this.around(prev, x, y)) / 6 + 0.055 * this.glow[i];
             }
         }
         this.spill = next;
+        this.nextSpill = prev;
     }
 
     private fade(dt: number): void {
@@ -1268,11 +1287,15 @@ export class BallScene {
         gl.useProgram(dust.p);
         gl.depthMask(false);
         gl.bindBuffer(gl.ARRAY_BUFFER, this.graphics.motes);
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array(this.motes.flatMap(([mx, my, z, h]) => [
-            mx + Math.sin(this.t * 0.09 + h) * 0.5,
-            my + Math.sin(this.t * 0.13 + h * 2) * 0.22,
-            z,
-        ])));
+        const moteData = this.moteData;
+        for (let i = 0; i < this.motes.length; i++) {
+            const [mx, my, z, h] = this.motes[i];
+            const o = i * 3;
+            moteData[o] = mx + Math.sin(this.t * 0.09 + h) * 0.5;
+            moteData[o + 1] = my + Math.sin(this.t * 0.13 + h * 2) * 0.22;
+            moteData[o + 2] = z;
+        }
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, moteData);
         const mote = attribute(dust, "pos", 3, 0, 0);
         gl.uniformMatrix4fv(dust.u.vp, false, view);
         gl.uniform1f(dust.u.size, (18.2 * height) / 1440);

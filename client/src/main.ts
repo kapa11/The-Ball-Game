@@ -81,6 +81,7 @@ function startGame(
     let ballHigh = false;
     let stopGoal: (() => void) | null = null;
     let stopWatching: (() => void) | null = null;
+    let stopSupersededWatch: (() => void) | null = null;
 
     // Plain text over the crowd, above the pitch: the room, the score and clock, and the ways out.
     const topBar = document.createElement("div");
@@ -132,7 +133,7 @@ function startGame(
         myRoomPlayer !== undefined &&
         myTeamHumanCount < teamCapacity;
     hud.innerHTML = `
-        <span class="tbg-hud-control" id="tbg-game-control-label" ${showBotSwitchHint ? "" : "hidden"}>${showBotSwitchHint ? "You · [Q] Switch" : ""}</span>
+        <span class="tbg-hud-control" id="tbg-game-control-label" ${showBotSwitchHint ? "" : "hidden"}>${showBotSwitchHint ? "You · [Q / Shift] Switch" : ""}</span>
         <button type="button" id="tbg-game-leave-btn">Leave match</button>
         <button type="button" id="tbg-signout-btn">Sign out</button>
         <span class="tbg-hud-error" id="tbg-game-hud-error" role="alert" hidden></span>
@@ -175,6 +176,7 @@ function startGame(
         stopEnding?.();
         stopGoal?.();
         stopWatching?.();
+        stopSupersededWatch?.();
 
         stopFrames?.();
 
@@ -188,6 +190,15 @@ function startGame(
         gameStarted = false;
     };
     closeScreen = teardownGame;
+
+    // Stop rendering on a tab that has been permanently superseded by another tab
+    // for the same account so it does not keep burning CPU/GPU behind the notice.
+    stopSupersededWatch = socketClient.onDisconnect((reason) => {
+        if (reason === "io server disconnect") {
+            stopFrames?.();
+            stopFrames = null;
+        }
+    });
 
     stopWatching = watchMatchConnection(gameViewport, {
         socketClient,
@@ -279,7 +290,7 @@ function startGame(
             const who = info.isBotEntity
                 ? playerLabel({ displayName: info.controlledDisplayName, isBot: true })
                 : "You";
-            controlLabelEl.textContent = `${who} · [Q] Switch`;
+            controlLabelEl.textContent = `${who} · [Q / Shift] Switch`;
             controlLabelEl.hidden = false;
             if (hudErrorEl) {
                 hudErrorEl.hidden = true;
