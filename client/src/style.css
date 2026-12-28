@@ -372,6 +372,107 @@ canvas:not(.tbg-match-scene) ~ .tbg-match-names span {
   opacity: 0.14;
 }
 
+/* Permanent compact match network & rendering performance indicator (bottom-left). */
+.tbg-perf-hud {
+  position: absolute;
+  left: clamp(0.75rem, 1.8vw, 1.5rem);
+  bottom: clamp(0.75rem, 1.8vh, 1.25rem);
+  z-index: 2;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.55rem;
+  padding: 0.32rem 0.65rem;
+  border-radius: 0.35rem;
+  background: rgb(3 5 4 / 0.56);
+  border: 1px solid rgb(120 220 238 / 0.18);
+  box-shadow: 0 0 0.85rem rgb(3 5 4 / 0.65);
+  backdrop-filter: blur(4px);
+  color: #d5e2e8;
+  font: 500 0.78rem/1.15 "Chakra Petch", "Segoe UI", sans-serif;
+  font-size-adjust: 0.49;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  text-shadow:
+    0 0 0.2rem #030504,
+    0 0 0.55rem #030504;
+  pointer-events: none;
+  user-select: none;
+}
+
+.tbg-perf-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.32rem;
+}
+
+.tbg-perf-label {
+  font-size: 0.68rem;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  color: rgb(213 226 232 / 0.68);
+}
+
+.tbg-perf-sep {
+  color: rgb(120 220 238 / 0.28);
+  font-weight: 400;
+}
+
+.tbg-perf-value {
+  font-weight: 700;
+  text-align: right;
+  transition: color 0.25s ease;
+}
+
+.tbg-perf-value--ping {
+  min-width: 4.8ch;
+}
+
+.tbg-perf-value--fps {
+  min-width: 2.8ch;
+}
+
+.tbg-perf-value--drops {
+  min-width: 4.4ch;
+}
+
+.tbg-perf-value[data-level="idle"] {
+  color: rgb(213 226 232 / 0.55);
+}
+
+.tbg-perf-value[data-level="ok"] {
+  color: var(--win);
+  text-shadow:
+    0 0 0.2rem #030504,
+    0 0 0.55rem rgb(93 255 122 / 0.35);
+}
+
+.tbg-perf-value[data-level="warn"] {
+  color: var(--loss);
+  text-shadow:
+    0 0 0.2rem #030504,
+    0 0 0.55rem rgb(240 204 52 / 0.35);
+}
+
+.tbg-perf-value[data-level="bad"] {
+  color: var(--wrong);
+  text-shadow:
+    0 0 0.2rem #030504,
+    0 0 0.55rem rgb(255 112 136 / 0.4);
+}
+
+@media (max-width: 40rem), (max-height: 30rem) {
+  .tbg-perf-hud {
+    padding: 0.24rem 0.5rem;
+    gap: 0.4rem;
+    font-size: 0.7rem;
+  }
+
+  .tbg-perf-label {
+    font-size: 0.62rem;
+  }
+}
+
 @media (max-width: 60rem) {
   .tbg-hud-room {
     display: none;

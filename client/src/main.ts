@@ -36,6 +36,7 @@ import type { HistoryPlace } from "./matches/MatchHistoryPanel";
 import { describeRoomError } from "./rooms/roomErrors";
 import { playerLabel, TEAM_NAMES, type RoomSessionState } from "./rooms/roomTypes";
 import { background } from "./scene/background";
+import { PerfHud } from "./ui/PerfHud";
 import { watchKeyboard } from "./ui/focus";
 import { frame } from "./ui/page";
 
@@ -71,6 +72,8 @@ function startGame(
     const gameViewport = document.createElement("div");
     gameViewport.className = "tbg-game-viewport";
     appContainer.appendChild(gameViewport);
+
+    const perfHud = new PerfHud(gameViewport);
 
     let tornDown = false;
     let isLeaving = false;
@@ -185,6 +188,7 @@ function startGame(
             gameClient = null;
         }
 
+        perfHud.destroy();
         topBar.remove();
         gameViewport.remove();
         gameStarted = false;
@@ -388,7 +392,11 @@ function startGame(
         },
     });
 
-    stopFrames = runEveryFrame((dt) => gameClient?.update(dt));
+    stopFrames = runEveryFrame((dt) => {
+        if (!gameClient) return;
+        gameClient.update(dt);
+        perfHud.update((nowMs) => gameClient!.getHudPerfMetrics(nowMs));
+    });
 }
 
 function showAuthScreen(

@@ -71,7 +71,14 @@ export interface GameClientPerfMetrics {
     predictor: LocalPlayerPredictorMetrics;
     ballShadow: LocalBallShadowMetrics;
     interpolator: SnapshotInterpolatorMetrics;
-    frame: ClientFrameMetricsSnapshot | null;
+    frame: ClientFrameMetricsSnapshot;
+}
+
+export interface GameClientHudPerfMetrics {
+    readonly pingMs: number | null;
+    readonly fps: number | null;
+    readonly frameDropPercent: number | null;
+    readonly expectedFrameMs: number | null;
 }
 
 const PING_INTERVAL_MS = 2_000;
@@ -111,7 +118,12 @@ export class GameClient {
     readonly inputTransmitter: InputTransmitter;
     readonly inputAckTracker = new InputAckTracker();
     readonly perfMonitor = new ClientPerfMonitor();
-    private readonly framePerfMonitor: ClientFramePerfMonitor | null = null;
+    private readonly framePerfMonitor = new ClientFramePerfMonitor();
+    private readonly onVisibilityChange = (): void => {
+        if (typeof document !== "undefined") {
+            this.framePerfMonitor.handleVisibilityChange(document.hidden);
+        }
+    };
     readonly localPlayerPredictor = new LocalPlayerPredictor();
     readonly localBallShadow = new LocalBallShadow();
     readonly snapshotInterpolator = new SnapshotInterpolator();
@@ -405,8 +417,13 @@ export class GameClient {
         const debugOptIn = isClientDebugPerfOptIn();
         this.debugHookAttached = import.meta.env.DEV || debugOptIn;
         if (this.debugHookAttached) {
-            this.framePerfMonitor = new ClientFramePerfMonitor();
             this.framePerfMonitor.attachLongTaskObserver();
+        }
+        if (typeof document !== "undefined") {
+            document.addEventListener(
+                "visibilitychange",
+                this.onVisibilityChange
+            );
         }
         if (this.debugHookAttached && typeof window !== "undefined") {
             (
@@ -416,14 +433,15 @@ export class GameClient {
             ).__tbgDebugMetrics = () => this.getPerfMetrics();
         }
 
-        // Lightweight epoch-independent RTT ping loop (0.5 Hz while active in a match).
-        if (this.debugHookAttached && typeof window !== "undefined") {
+        // Lightweight epoch-independent RTT ping loop (0.5 Hz while active in a match)
+        // powering both the permanent in-match HUD and opt-in debug metrics.
+        if (typeof window !== "undefined") {
             this.pingTimer = window.setInterval(() => {
                 void this.samplePing();
             }, PING_INTERVAL_MS);
             void this.samplePing();
 
-            if (debugOptIn) {
+            if (this.debugHookAttached && debugOptIn) {
                 this.debugLogTimer = window.setInterval(() => {
                     if (!this.destroyed && this.matchStatus === "PLAYING") {
                         console.debug(
@@ -463,9 +481,22 @@ export class GameClient {
             predictor: this.localPlayerPredictor.getMetrics(performance.now()),
             ballShadow: this.localBallShadow.getMetrics(),
             interpolator: this.snapshotInterpolator.getMetrics(),
-            frame: this.framePerfMonitor
-                ? this.framePerfMonitor.getSnapshot(this.scene.getRenderStats())
-                : null,
+            frame: this.framePerfMonitor.getSnapshot(
+                this.scene.getRenderStats()
+            ),
+        };
+    }
+
+    /** Compact, low-overhead metrics snapshot for the permanent match HUD. */
+    public getHudPerfMetrics(
+        nowMs: number = performance.now()
+    ): GameClientHudPerfMetrics {
+        const frameHud = this.framePerfMonitor.getHudMetrics(nowMs);
+        return {
+            pingMs: this.perfMonitor.getSmoothedRttMs(),
+            fps: frameHud.fps,
+            frameDropPercent: frameHud.frameDropPercent,
+            expectedFrameMs: frameHud.expectedFrameMs,
         };
     }
 
@@ -534,8 +565,14 @@ export class GameClient {
         this.displaySnapshot = null;
         this.inputAckTracker.reset();
         this.perfMonitor.reset();
-        this.framePerfMonitor?.destroy();
-        this.framePerfMonitor?.reset();
+        this.framePerfMonitor.destroy();
+        this.framePerfMonitor.reset();
+        if (typeof document !== "undefined") {
+            document.removeEventListener(
+                "visibilitychange",
+                this.onVisibilityChange
+            );
+        }
         this.latestSnapshotRecvAtMs = null;
         this.lastMeasuredKeyEventAtMs = null;
         this.localPlayerPredictor.reset();
@@ -598,7 +635,7 @@ export class GameClient {
                 void this.requestPlayerSwitch();
             }
             const sentSeq = this.inputTransmitter.sendIfNeeded(playerInput, nowMs);
-            if (sentSeq !== null && this.framePerfMonitor) {
+            if (sentSeq !== null && this.debugHookAttached) {
                 const keyAtMs = this.input.getLastKeyEventAtMs();
                 if (
                     keyAtMs !== null &&
@@ -646,17 +683,15 @@ export class GameClient {
 
         this.playerInputReader.endFrame();
 
-        if (this.framePerfMonitor) {
-            const updateDurationMs = Math.max(0, performance.now() - nowMs);
-            const snapshotToRenderMs =
-                this.latestSnapshotRecvAtMs !== null
-                    ? Math.max(0, nowMs - this.latestSnapshotRecvAtMs)
-                    : null;
-            this.framePerfMonitor.recordFrame(
-                nowMs,
-                updateDurationMs,
-                snapshotToRenderMs
-            );
-        }
+        const updateDurationMs = Math.max(0, performance.now() - nowMs);
+        const snapshotToRenderMs =
+            this.latestSnapshotRecvAtMs !== null
+                ? Math.max(0, nowMs - this.latestSnapshotRecvAtMs)
+                : null;
+        this.framePerfMonitor.recordFrame(
+            nowMs,
+            updateDurationMs,
+            snapshotToRenderMs
+        );
     }
 }

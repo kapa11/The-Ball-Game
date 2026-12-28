@@ -13,6 +13,14 @@ export interface ClientRenderStatsSnapshot {
     isSoftwareRenderer: boolean;
 }
 
+export interface ClientHudFrameMetrics {
+    readonly fps: number | null;
+    readonly frameDropPercent: number | null;
+    readonly expectedFrameMs: number | null;
+    readonly sampleCount: number;
+    readonly windowMs: number;
+}
+
 export interface ClientFrameMetricsSnapshot {
     frameIntervalMs: PercentileSummary & {
         latest: number | null;
@@ -40,12 +48,23 @@ export interface ClientFramePerfMonitorOptions {
     inputSendWindowCapacity?: number;
     /** Frame gaps exceeding this threshold (e.g. hidden tab) are excluded from frame interval stats. Default: 500 ms. */
     hiddenGapThresholdMs?: number;
+    /** Rolling time window (ms) used for HUD FPS and frame-drop percentage. Default: 5000 ms. */
+    rollingWindowMs?: number;
 }
 
 const DEFAULT_FRAME_CAPACITY = 300;
 const DEFAULT_SNAPSHOT_RENDER_CAPACITY = 180;
 const DEFAULT_INPUT_SEND_CAPACITY = 120;
 const DEFAULT_HIDDEN_GAP_THRESHOLD_MS = 500;
+const DEFAULT_ROLLING_WINDOW_MS = 5_000;
+const FPS_ROLLING_WINDOW_MS = 1_000;
+const ROLLING_BUFFER_CAPACITY = 1024;
+const MIN_HUD_SAMPLES = 10;
+const MIN_CADENCE_MS = 3.5; // ~285 Hz upper display bound
+const MAX_NOMINAL_CADENCE_MS = 1000 / 60; // 16.6667 ms (60 Hz nominal ceiling)
+const DROP_RATIO_MULTIPLIER = 1.5;
+const DROP_MIN_OVERHEAD_MS = 4.0;
+const CADENCE_REFRESH_STRIDE = 16;
 const FRAME_BUDGET_60HZ_MS = 1000 / 60; // 16.6667 ms
 const FRAME_BUDGET_30HZ_MS = 1000 / 30; // 33.3333 ms
 
@@ -74,6 +93,17 @@ export class ClientFramePerfMonitor {
     private readonly snapshotToRenderStats: WindowedStats;
     private readonly inputToSendStats: WindowedStats;
     private readonly hiddenGapThresholdMs: number;
+    private readonly rollingWindowMs: number;
+
+    // Pre-allocated rolling 5-second circular buffer for cadence-aware HUD FPS & drop %.
+    private readonly rollingTimestamps = new Float64Array(ROLLING_BUFFER_CAPACITY);
+    private readonly rollingIntervals = new Float64Array(ROLLING_BUFFER_CAPACITY);
+    private readonly sortScratch = new Float64Array(ROLLING_BUFFER_CAPACITY);
+    private rollingHead = 0;
+    private rollingCount = 0;
+    private rollingIntervalSumMs = 0;
+    private framesSinceCadenceRefresh = 0;
+    private detectedCadenceMs: number | null = null;
 
     private lastFrameNowMs: number | null = null;
     private latestFrameIntervalMs: number | null = null;
@@ -103,6 +133,10 @@ export class ClientFramePerfMonitor {
         );
         this.hiddenGapThresholdMs =
             options.hiddenGapThresholdMs ?? DEFAULT_HIDDEN_GAP_THRESHOLD_MS;
+        this.rollingWindowMs = Math.max(
+            500,
+            options.rollingWindowMs ?? DEFAULT_ROLLING_WINDOW_MS
+        );
     }
 
     /**
@@ -162,6 +196,122 @@ export class ClientFramePerfMonitor {
         this.over33_3msCount = 0;
         this.longTaskCount = 0;
         this.maxLongTaskMs = 0;
+        this.rollingHead = 0;
+        this.rollingCount = 0;
+        this.rollingIntervalSumMs = 0;
+        this.framesSinceCadenceRefresh = 0;
+        this.detectedCadenceMs = null;
+    }
+
+    /**
+     * Resets the inter-frame reference timestamp across tab visibility changes
+     * so background throttling or returning to the tab never records a bogus
+     * dropped frame, while preserving the display's detected refresh cadence.
+     */
+    public handleVisibilityChange(_hidden: boolean): void {
+        this.lastFrameNowMs = null;
+    }
+
+    private evictExpiredRollingSamples(nowMs: number): void {
+        const cutoffMs = nowMs - this.rollingWindowMs;
+        while (
+            this.rollingCount > 0 &&
+            this.rollingTimestamps[this.rollingHead] < cutoffMs
+        ) {
+            this.rollingIntervalSumMs -= this.rollingIntervals[this.rollingHead];
+            this.rollingHead = (this.rollingHead + 1) % ROLLING_BUFFER_CAPACITY;
+            this.rollingCount -= 1;
+        }
+        if (this.rollingCount === 0 || this.rollingIntervalSumMs < 0) {
+            this.rollingIntervalSumMs = 0;
+        }
+    }
+
+    private pushRollingSample(nowMs: number, intervalMs: number): void {
+        if (this.rollingCount === ROLLING_BUFFER_CAPACITY) {
+            this.rollingIntervalSumMs -= this.rollingIntervals[this.rollingHead];
+            this.rollingHead = (this.rollingHead + 1) % ROLLING_BUFFER_CAPACITY;
+            this.rollingCount -= 1;
+        }
+        const tail =
+            (this.rollingHead + this.rollingCount) % ROLLING_BUFFER_CAPACITY;
+        this.rollingTimestamps[tail] = nowMs;
+        this.rollingIntervals[tail] = intervalMs;
+        this.rollingCount += 1;
+        this.rollingIntervalSumMs += intervalMs;
+        this.evictExpiredRollingSamples(nowMs);
+    }
+
+    private estimateInlierCadenceMs(sortedActive: Float64Array): number {
+        const n = sortedActive.length;
+        const p25 = sortedActive[Math.floor((n - 1) * 0.25)];
+        const inlierCeiling = Math.max(p25 * 1.35, p25 + 2.5);
+        let sum = 0;
+        let count = 0;
+        for (let i = 0; i < n; i++) {
+            const v = sortedActive[i];
+            if (v <= inlierCeiling) {
+                sum += v;
+                count += 1;
+            } else {
+                break;
+            }
+        }
+        const meanInlier = count > 0 ? sum / count : p25;
+        return Math.max(
+            MIN_CADENCE_MS,
+            Math.min(MAX_NOMINAL_CADENCE_MS, meanInlier)
+        );
+    }
+
+    private updateDetectedCadenceFromSorted(sortedActive: Float64Array): number {
+        const candidate = this.estimateInlierCadenceMs(sortedActive);
+        if (
+            this.detectedCadenceMs === null ||
+            candidate < this.detectedCadenceMs * 0.96
+        ) {
+            this.detectedCadenceMs = candidate;
+        }
+        return this.detectedCadenceMs;
+    }
+
+    private refreshDetectedCadence(): void {
+        const n = this.rollingCount;
+        if (n < MIN_HUD_SAMPLES) {
+            return;
+        }
+        for (let i = 0; i < n; i++) {
+            this.sortScratch[i] =
+                this.rollingIntervals[
+                    (this.rollingHead + i) % ROLLING_BUFFER_CAPACITY
+                ];
+        }
+        const active = this.sortScratch.subarray(0, n);
+        active.sort();
+        this.updateDetectedCadenceFromSorted(active);
+    }
+
+    private computeRecentFps(): number | null {
+        const n = this.rollingCount;
+        if (n === 0) {
+            return null;
+        }
+        const latestIdx =
+            (this.rollingHead + n - 1) % ROLLING_BUFFER_CAPACITY;
+        const latestTs = this.rollingTimestamps[latestIdx];
+        const fpsCutoff = latestTs - FPS_ROLLING_WINDOW_MS;
+        let sumMs = 0;
+        let count = 0;
+        for (let offset = n - 1; offset >= 0; offset--) {
+            const idx =
+                (this.rollingHead + offset) % ROLLING_BUFFER_CAPACITY;
+            if (this.rollingTimestamps[idx] < fpsCutoff && count >= MIN_HUD_SAMPLES) {
+                break;
+            }
+            sumMs += this.rollingIntervals[idx];
+            count += 1;
+        }
+        return count > 0 && sumMs > 0 ? (count * 1000) / sumMs : null;
     }
 
     public recordFrame(
@@ -190,7 +340,17 @@ export class ClientFramePerfMonitor {
                 if (intervalMs > FRAME_BUDGET_30HZ_MS) {
                     this.over33_3msCount += 1;
                 }
+                this.pushRollingSample(frameStartNowMs, intervalMs);
+                this.framesSinceCadenceRefresh += 1;
+                if (this.framesSinceCadenceRefresh >= CADENCE_REFRESH_STRIDE) {
+                    this.framesSinceCadenceRefresh = 0;
+                    this.refreshDetectedCadence();
+                }
+            } else if (intervalMs > this.hiddenGapThresholdMs) {
+                this.evictExpiredRollingSamples(frameStartNowMs);
             }
+        } else {
+            this.evictExpiredRollingSamples(frameStartNowMs);
         }
         this.lastFrameNowMs = frameStartNowMs;
 
@@ -207,6 +367,62 @@ export class ClientFramePerfMonitor {
             this.latestSnapshotToRenderMs = snapshotToRenderMs;
             this.snapshotToRenderStats.record(snapshotToRenderMs);
         }
+    }
+
+    /**
+     * Computes display-cadence-aware rolling FPS and 5-second frame-drop percentage
+     * for the permanent match HUD with zero heap allocations on the rolling window.
+     */
+    public getHudMetrics(nowMs?: number): ClientHudFrameMetrics {
+        if (typeof nowMs === "number" && Number.isFinite(nowMs)) {
+            this.evictExpiredRollingSamples(nowMs);
+        }
+
+        const n = this.rollingCount;
+        if (n < MIN_HUD_SAMPLES || this.rollingIntervalSumMs <= 0) {
+            return {
+                fps: null,
+                frameDropPercent: null,
+                expectedFrameMs: this.detectedCadenceMs,
+                sampleCount: n,
+                windowMs: this.rollingWindowMs,
+            };
+        }
+
+        for (let i = 0; i < n; i++) {
+            this.sortScratch[i] =
+                this.rollingIntervals[
+                    (this.rollingHead + i) % ROLLING_BUFFER_CAPACITY
+                ];
+        }
+        const active = this.sortScratch.subarray(0, n);
+        active.sort();
+
+        const expectedFrameMs = this.updateDetectedCadenceFromSorted(active);
+        const dropThresholdMs = Math.max(
+            expectedFrameMs * DROP_RATIO_MULTIPLIER,
+            expectedFrameMs + DROP_MIN_OVERHEAD_MS
+        );
+
+        let droppedCount = 0;
+        for (let i = n - 1; i >= 0; i--) {
+            if (active[i] > dropThresholdMs) {
+                droppedCount += 1;
+            } else {
+                break;
+            }
+        }
+
+        const fps = this.computeRecentFps();
+        const frameDropPercent = Math.min(100, (droppedCount * 100) / n);
+
+        return {
+            fps,
+            frameDropPercent,
+            expectedFrameMs,
+            sampleCount: n,
+            windowMs: this.rollingWindowMs,
+        };
     }
 
     public recordInputToSendDelay(delayMs: number): void {

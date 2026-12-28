@@ -2,6 +2,13 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { Input } from "../../../client/src/input/Input.ts";
 import { ClientFramePerfMonitor } from "../../../client/src/network/ClientFramePerfMonitor.ts";
+import { ClientPerfMonitor } from "../../../client/src/network/ClientPerfMonitor.ts";
+import {
+    classifyDropLevel,
+    classifyFpsLevel,
+    classifyPingLevel,
+    PerfHud,
+} from "../../../client/src/ui/PerfHud.ts";
 import { Crowd } from "../../../client/src/render/match/Crowd.ts";
 import {
     CROWD,
@@ -1108,6 +1115,369 @@ describe("P0 — PlayerNames Label Creation, Positioning, Updates & Cleanup", ()
             g.document = prevDocument;
             g.window = prevWindow;
             g.ResizeObserver = prevResizeObserver;
+        }
+    });
+});
+
+describe("Permanent Match Performance HUD — Cadence, Rolling Drops, Hysteresis & DOM Lifecycle", () => {
+    it("smooths RTT via EMA immediately from the first ping and resets cleanly", () => {
+        const net = new ClientPerfMonitor();
+        assert.equal(net.getSmoothedRttMs(), null);
+        assert.equal(net.getSnapshot().rttMs.smoothed, null);
+
+        net.recordRtt(42);
+        assert.equal(net.getSmoothedRttMs(), 42);
+
+        // Single spike to 142 ms is dampened smoothly rather than jumping straight to 142.
+        net.recordRtt(142);
+        assert.equal(net.getSmoothedRttMs(), 72);
+        assert.equal(net.getSnapshot().rttMs.smoothed, 72);
+
+        // Returning to 42 ms decays smoothly back down.
+        net.recordRtt(42);
+        assert.ok(Math.abs((net.getSmoothedRttMs() ?? 0) - 63) < 1e-6);
+
+        net.reset();
+        assert.equal(net.getSmoothedRttMs(), null);
+    });
+
+    it("detects actual rAF cadence across 60 Hz, 120 Hz, and 144 Hz and ignores ordinary frame-time jitter", () => {
+        for (const [hz, jitterMs] of [
+            [60, 1.8],
+            [120, 1.0],
+            [144, 0.9],
+        ] as const) {
+            const monitor = new ClientFramePerfMonitor();
+            const baseMs = 1000 / hz;
+            let t = 1000;
+            monitor.recordFrame(t, 1.2);
+
+            // Cold start (< 10 frames) returns null so HUD displays "--".
+            for (let i = 0; i < 5; i++) {
+                t += baseMs;
+                monitor.recordFrame(t, 1.2);
+            }
+            const cold = monitor.getHudMetrics(t);
+            assert.equal(cold.fps, null);
+            assert.equal(cold.frameDropPercent, null);
+
+            // Run 4 seconds with variable +/- jitter around the display cadence.
+            const frames = hz * 4;
+            for (let i = 0; i < frames; i++) {
+                const offset = i % 2 === 0 ? jitterMs : -jitterMs;
+                t += baseMs + offset;
+                monitor.recordFrame(t, 1.5);
+            }
+
+            const hud = monitor.getHudMetrics(t);
+            assert.ok(hud.fps !== null && Math.abs(hud.fps - hz) < 2.0, `Expected ~${hz} FPS, got ${hud.fps}`);
+            assert.ok(
+                hud.expectedFrameMs !== null &&
+                    Math.abs(hud.expectedFrameMs - baseMs) < 1.2,
+                `Expected detected cadence ~${baseMs.toFixed(2)} ms, got ${hud.expectedFrameMs}`
+            );
+            assert.equal(
+                hud.frameDropPercent,
+                0,
+                `Ordinary +/-${jitterMs} ms jitter at ${hz} Hz must report 0% drops`
+            );
+        }
+    });
+
+    it("measures occasional long frame stalls in a rolling 5-second window and clears them after 5 seconds", () => {
+        const monitor = new ClientFramePerfMonitor();
+        const baseMs = 1000 / 60;
+        let t = 1000;
+        monitor.recordFrame(t, 1.0);
+
+        // 2 s of healthy 60 Hz frames.
+        for (let i = 0; i < 120; i++) {
+            t += baseMs;
+            monitor.recordFrame(t, 1.0);
+        }
+        assert.equal(monitor.getHudMetrics(t).frameDropPercent, 0);
+
+        // Inject 6 significant stalls (45 ms each) interleaved over the next ~1 s.
+        for (let i = 0; i < 60; i++) {
+            t += i % 10 === 0 ? 45 : baseMs;
+            monitor.recordFrame(t, 2.0);
+        }
+        const duringStalls = monitor.getHudMetrics(t);
+        assert.ok(
+            duringStalls.frameDropPercent !== null &&
+                duringStalls.frameDropPercent > 2.5 &&
+                duringStalls.frameDropPercent < 5.0,
+            `Expected ~3.3% drops over rolling window, got ${duringStalls.frameDropPercent}`
+        );
+
+        // Advance > 5 s of healthy 60 Hz frames -> stalls roll completely out of the 5 s window.
+        for (let i = 0; i < 320; i++) {
+            t += baseMs;
+            monitor.recordFrame(t, 1.0);
+        }
+        const recovered = monitor.getHudMetrics(t);
+        assert.equal(recovered.frameDropPercent, 0);
+        assert.ok(recovered.fps !== null && Math.abs(recovered.fps - 60) < 2.0);
+    });
+
+    it("keeps detecting 100% drops under sustained performance degradation (> 5 s) on 60 Hz and 120 Hz", () => {
+        for (const [hz, degradedMs] of [
+            [60, 35],
+            [120, 18],
+        ] as const) {
+            const monitor = new ClientFramePerfMonitor();
+            const baseMs = 1000 / hz;
+            let t = 1000;
+            monitor.recordFrame(t, 1.0);
+
+            // Establish healthy cadence for 2 seconds.
+            for (let i = 0; i < hz * 2; i++) {
+                t += baseMs;
+                monitor.recordFrame(t, 1.0);
+            }
+            const healthy = monitor.getHudMetrics(t);
+            assert.equal(healthy.frameDropPercent, 0);
+
+            // Sustained degradation for > 6 seconds (longer than the 5 s rolling window).
+            const degradedFrames = Math.ceil(6500 / degradedMs);
+            for (let i = 0; i < degradedFrames; i++) {
+                t += degradedMs;
+                monitor.recordFrame(t, 8.0);
+            }
+
+            const degraded = monitor.getHudMetrics(t);
+            assert.equal(
+                degraded.frameDropPercent,
+                100,
+                `Sustained ${degradedMs} ms frames on ${hz} Hz must keep reporting 100% drops`
+            );
+            assert.ok(
+                degraded.expectedFrameMs !== null &&
+                    Math.abs(degraded.expectedFrameMs - baseMs) < 1.0,
+                `Baseline cadence must stay locked near ${baseMs.toFixed(2)} ms during sustained degradation`
+            );
+            assert.ok(
+                degraded.fps !== null &&
+                    degraded.fps < 1000 / degradedMs + 5,
+                `Expected degraded FPS near ${(1000 / degradedMs).toFixed(1)}, got ${degraded.fps}`
+            );
+        }
+    });
+
+    it("handles browser tab visibility changes (both brief and long pauses) without bogus dropped frames", () => {
+        const monitor = new ClientFramePerfMonitor();
+        const baseMs = 1000 / 60;
+        let t = 1000;
+        monitor.recordFrame(t, 1.0);
+
+        for (let i = 0; i < 120; i++) {
+            t += baseMs;
+            monitor.recordFrame(t, 1.0);
+        }
+
+        // Case 1: Long 10-second hidden-tab pause.
+        monitor.handleVisibilityChange(true);
+        t += 10_000;
+        monitor.handleVisibilityChange(false);
+        monitor.recordFrame(t, 1.0);
+        for (let i = 0; i < 60; i++) {
+            t += baseMs;
+            monitor.recordFrame(t, 1.0);
+        }
+        let hud = monitor.getHudMetrics(t);
+        assert.equal(hud.frameDropPercent, 0);
+        assert.ok(hud.fps !== null && Math.abs(hud.fps - 60) < 2.0);
+
+        // Case 2: Brief 350 ms visibility switch (below 500 ms hiddenGapThresholdMs).
+        monitor.handleVisibilityChange(true);
+        t += 350;
+        monitor.handleVisibilityChange(false);
+        monitor.recordFrame(t, 1.0);
+        for (let i = 0; i < 30; i++) {
+            t += baseMs;
+            monitor.recordFrame(t, 1.0);
+        }
+        hud = monitor.getHudMetrics(t);
+        assert.equal(hud.frameDropPercent, 0);
+    });
+
+    it("applies hysteresis thresholds to PING, FPS (60/120/144 Hz), and DROPS to prevent colour flickering", () => {
+        // PING hysteresis
+        assert.equal(classifyPingLevel(null, "idle"), "idle");
+        assert.equal(classifyPingLevel(42, "idle"), "ok");
+        assert.equal(classifyPingLevel(82, "ok"), "warn");
+        assert.equal(classifyPingLevel(74, "warn"), "warn"); // deadband: stays warn
+        assert.equal(classifyPingLevel(66, "warn"), "ok"); // exits warn cleanly
+        assert.equal(classifyPingLevel(160, "ok"), "bad");
+        assert.equal(classifyPingLevel(140, "bad"), "bad"); // deadband: stays bad
+        assert.equal(classifyPingLevel(125, "bad"), "warn");
+
+        // FPS hysteresis across 60 Hz and 120 Hz
+        const ms60 = 1000 / 60;
+        assert.equal(classifyFpsLevel(60, ms60, "idle"), "ok");
+        assert.equal(classifyFpsLevel(50, ms60, "ok"), "warn");
+        assert.equal(classifyFpsLevel(53, ms60, "warn"), "warn"); // deadband
+        assert.equal(classifyFpsLevel(56, ms60, "warn"), "ok");
+        assert.equal(classifyFpsLevel(35, ms60, "warn"), "bad");
+        assert.equal(classifyFpsLevel(40, ms60, "bad"), "bad"); // deadband
+        assert.equal(classifyFpsLevel(44, ms60, "bad"), "warn");
+
+        const ms120 = 1000 / 120;
+        assert.equal(classifyFpsLevel(118, ms120, "idle"), "ok");
+        assert.equal(classifyFpsLevel(96, ms120, "ok"), "warn"); // 80% of 120 Hz
+        assert.equal(classifyFpsLevel(104, ms120, "warn"), "warn"); // deadband (< 90%)
+        assert.equal(classifyFpsLevel(110, ms120, "warn"), "ok"); // >= 90%
+        assert.equal(classifyFpsLevel(72, ms120, "warn"), "bad"); // 60% of 120 Hz
+
+        // DROPS hysteresis
+        assert.equal(classifyDropLevel(0.4, "idle"), "ok");
+        assert.equal(classifyDropLevel(2.5, "ok"), "warn");
+        assert.equal(classifyDropLevel(1.6, "warn"), "warn"); // deadband
+        assert.equal(classifyDropLevel(1.0, "warn"), "ok");
+        assert.equal(classifyDropLevel(9.5, "warn"), "bad");
+        assert.equal(classifyDropLevel(7.0, "bad"), "bad"); // deadband
+        assert.equal(classifyDropLevel(5.5, "bad"), "warn");
+    });
+
+    it("mounts PerfHud, displays '--' when unavailable, throttles lazy reads, dirty-checks DOM writes, and cleans up on destroy", () => {
+        class MockHudElement {
+            readonly tagName: string;
+            className = "";
+            readonly dataset: Record<string, string> = {};
+            readonly attrs = new Map<string, string>();
+            readonly children: MockHudElement[] = [];
+            parent: MockHudElement | null = null;
+            textWriteCount = 0;
+            private _text = "";
+
+            constructor(tagName: string) {
+                this.tagName = tagName;
+            }
+            get textContent(): string {
+                return this._text;
+            }
+            set textContent(v: string) {
+                this._text = v;
+                this.textWriteCount += 1;
+            }
+            appendChild(child: MockHudElement): MockHudElement {
+                child.parent = this;
+                this.children.push(child);
+                return child;
+            }
+            remove(): void {
+                if (!this.parent) return;
+                const idx = this.parent.children.indexOf(this);
+                if (idx >= 0) this.parent.children.splice(idx, 1);
+                this.parent = null;
+            }
+            setAttribute(name: string, value: string): void {
+                this.attrs.set(name, value);
+            }
+        }
+
+        const g = globalThis as Record<string, unknown>;
+        const prevDocument = g.document;
+        g.document = {
+            createElement: (tag: string) => new MockHudElement(tag),
+        };
+
+        try {
+            const container = new MockHudElement("div");
+            const hud = new PerfHud(container as unknown as HTMLElement, {
+                updateIntervalMs: 250,
+            });
+
+            assert.equal(container.children.length, 1);
+            const root = container.children[0];
+            assert.equal(root.className, "tbg-perf-hud");
+            // Structure: PING item | sep | FPS item | sep | DROPS item
+            assert.equal(root.children.length, 5);
+            const pingVal = root.children[0].children[1];
+            const fpsVal = root.children[2].children[1];
+            const dropVal = root.children[4].children[1];
+
+            // Initial state displays "--" with idle level.
+            assert.equal(pingVal.textContent, "--");
+            assert.equal(fpsVal.textContent, "--");
+            assert.equal(dropVal.textContent, "--");
+            assert.equal(pingVal.dataset.level, "idle");
+
+            // First update runs immediately; throttled calls within 250 ms do not invoke lazy getter.
+            let getterCalls = 0;
+            hud.update(() => {
+                getterCalls += 1;
+                return {
+                    pingMs: 42.3,
+                    fps: 59.8,
+                    frameDropPercent: 0.4,
+                    expectedFrameMs: 1000 / 60,
+                };
+            }, 1000);
+            assert.equal(getterCalls, 1);
+            assert.equal(pingVal.textContent, "42 ms");
+            assert.equal(pingVal.dataset.level, "ok");
+            assert.equal(fpsVal.textContent, "60");
+            assert.equal(fpsVal.dataset.level, "ok");
+            assert.equal(dropVal.textContent, "0.4%");
+            assert.equal(dropVal.dataset.level, "ok");
+
+            hud.update(() => {
+                getterCalls += 1;
+                return {
+                    pingMs: 200,
+                    fps: 20,
+                    frameDropPercent: 50,
+                    expectedFrameMs: 1000 / 60,
+                };
+            }, 1120);
+            assert.equal(getterCalls, 1, "Throttled frame must not invoke lazy metrics getter");
+
+            // Repeating identical metrics after 250 ms invokes getter but skips redundant DOM text writes.
+            const writesBefore = pingVal.textWriteCount;
+            hud.update(
+                {
+                    pingMs: 42.1,
+                    fps: 60.1,
+                    frameDropPercent: 0.41,
+                    expectedFrameMs: 1000 / 60,
+                },
+                1300
+            );
+            assert.equal(pingVal.textWriteCount, writesBefore);
+
+            // High ping + frame drops transition cleanly to warn/bad.
+            hud.update(
+                {
+                    pingMs: 185,
+                    fps: 34,
+                    frameDropPercent: 12.6,
+                    expectedFrameMs: 1000 / 60,
+                },
+                1600
+            );
+            assert.equal(pingVal.textContent, "185 ms");
+            assert.equal(pingVal.dataset.level, "bad");
+            assert.equal(fpsVal.textContent, "34");
+            assert.equal(fpsVal.dataset.level, "bad");
+            assert.equal(dropVal.textContent, "12.6%");
+            assert.equal(dropVal.dataset.level, "bad");
+
+            // Destroy removes element and ignores further updates.
+            hud.destroy();
+            assert.equal(container.children.length, 0);
+            hud.update(
+                {
+                    pingMs: 10,
+                    fps: 60,
+                    frameDropPercent: 0,
+                    expectedFrameMs: 1000 / 60,
+                },
+                2000
+            );
+            assert.equal(pingVal.textContent, "185 ms");
+        } finally {
+            g.document = prevDocument;
         }
     });
 });

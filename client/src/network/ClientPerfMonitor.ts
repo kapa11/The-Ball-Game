@@ -5,7 +5,10 @@ import {
 } from "../../../shared/metrics/WindowedStats.ts";
 
 export interface ClientNetworkMetricsSnapshot {
-    rttMs: PercentileSummary & { latest: number | null };
+    rttMs: PercentileSummary & {
+        latest: number | null;
+        smoothed: number | null;
+    };
     inputAckDelayMs: PercentileSummary & { latest: number | null };
     estimatedServerDelayMs: number | null;
     snapshotIntervalMs: PercentileSummary & { latest: number | null };
@@ -32,6 +35,7 @@ const DEFAULT_RTT_CAPACITY = 60;
 const DEFAULT_ACK_CAPACITY = 120;
 const DEFAULT_SNAPSHOT_CAPACITY = 300;
 const DEFAULT_MAX_TRACKED_SENT_INPUTS = 256;
+const RTT_EMA_ALPHA = 0.3;
 
 /**
  * Collects client-side multiplayer network performance metrics using strictly
@@ -51,6 +55,7 @@ export class ClientPerfMonitor {
 
     private readonly sentAtMsBySeq = new Map<number, number>();
     private latestRttMs: number | null = null;
+    private smoothedRttMs: number | null = null;
     private latestAckDelayMs: number | null = null;
     private latestSnapshotIntervalMs: number | null = null;
     private latestSnapshotJitterMs: number | null = null;
@@ -88,6 +93,7 @@ export class ClientPerfMonitor {
         this.snapshotJitterStats.reset();
         this.sentAtMsBySeq.clear();
         this.latestRttMs = null;
+        this.smoothedRttMs = null;
         this.latestAckDelayMs = null;
         this.latestSnapshotIntervalMs = null;
         this.latestSnapshotJitterMs = null;
@@ -119,7 +125,16 @@ export class ClientPerfMonitor {
             return;
         }
         this.latestRttMs = rttMs;
+        this.smoothedRttMs =
+            this.smoothedRttMs === null
+                ? rttMs
+                : this.smoothedRttMs + (rttMs - this.smoothedRttMs) * RTT_EMA_ALPHA;
         this.rttStats.record(rttMs);
+    }
+
+    /** Returns the EMA-smoothed RTT in milliseconds without allocating a snapshot. */
+    public getSmoothedRttMs(): number | null {
+        return this.smoothedRttMs;
     }
 
     /**
@@ -252,6 +267,7 @@ export class ClientPerfMonitor {
             rttMs: {
                 ...this.rttStats.getSummary(),
                 latest: this.latestRttMs,
+                smoothed: this.smoothedRttMs,
             },
             inputAckDelayMs: {
                 ...this.ackDelayStats.getSummary(),
