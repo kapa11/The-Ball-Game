@@ -14,6 +14,47 @@ import type {
 } from "../../../shared/game/objects/PlayField.ts";
 import { Player } from "../../../shared/game/objects/Player.ts";
 import type { PlayerInput } from "../../../shared/protocol.ts";
+import {
+    assessGoalkeeperThreat,
+    computeBallTravelTime,
+    computeGoalkeeperTarget,
+    computeNearPostSealAnchor,
+    estimateKeeperArrivalTime,
+    GK_INTERCEPT_ARRIVAL_RADIUS,
+    GK_NEAR_POST_ARRIVAL_RADIUS,
+    GK_NORMAL_ARRIVAL_RADIUS,
+    GK_PLAYER_WALL_MARGIN,
+    GK_SEAL_DEPTH_X,
+    GK_SEAL_OFFSET_Y,
+    GK_SEPARATION_IMMUNITY_RADIUS,
+    INITIAL_GOALKEEPER_STATE,
+    type GoalkeeperMemoryState,
+    type GoalkeeperMode,
+    type GoalkeeperTargetResult,
+    type GoalkeeperThreatAssessment,
+    type NearPostSide,
+} from "./GoalkeeperPositioning.ts";
+
+export {
+    assessGoalkeeperThreat,
+    computeBallTravelTime,
+    computeGoalkeeperTarget,
+    computeNearPostSealAnchor,
+    estimateKeeperArrivalTime,
+    GK_INTERCEPT_ARRIVAL_RADIUS,
+    GK_NEAR_POST_ARRIVAL_RADIUS,
+    GK_NORMAL_ARRIVAL_RADIUS,
+    GK_PLAYER_WALL_MARGIN,
+    GK_SEAL_DEPTH_X,
+    GK_SEAL_OFFSET_Y,
+    GK_SEPARATION_IMMUNITY_RADIUS,
+    INITIAL_GOALKEEPER_STATE,
+    type GoalkeeperMemoryState,
+    type GoalkeeperMode,
+    type GoalkeeperTargetResult,
+    type GoalkeeperThreatAssessment,
+    type NearPostSide,
+};
 
 // ============================================================================
 // Entity & Tactical Constants (Field geometry is supplied via PlayField)
@@ -178,6 +219,8 @@ export interface BotInspectionState {
     readonly fsmState: BotFsmState;
     readonly target: { readonly x: number; readonly y: number };
     readonly kickCooldownRemaining: number;
+    readonly goalkeeperMode?: GoalkeeperMode;
+    readonly nearPost?: NearPostSide;
 }
 
 export interface CornerDeadlockInspectionState {
@@ -1090,6 +1133,8 @@ interface BotMemory {
     team: Team;
     role: BotRole;
     fsmState: BotFsmState;
+    goalkeeperMode: GoalkeeperMode;
+    lockedNearPost: NearPostSide;
     supportSlotIndex: number;
     preferredFlankSign: 1 | -1;
     target: Vector2;
@@ -1104,6 +1149,7 @@ interface TeamAllocationMemory {
     keeperBotId: string | null;
     clearerBotId: string | null;
     wasInDangerZone: boolean;
+    wasInGoalThreat: boolean;
     allocationCount: number;
 }
 
@@ -1149,6 +1195,7 @@ function createTeamAllocationMemory(): TeamAllocationMemory {
         keeperBotId: null,
         clearerBotId: null,
         wasInDangerZone: false,
+        wasInGoalThreat: false,
         allocationCount: 0,
     };
 }
@@ -1199,6 +1246,8 @@ export class BotManager {
             fsmState: b.fsmState,
             target: { x: b.target.x, y: b.target.y },
             kickCooldownRemaining: b.kickCooldownRemaining,
+            goalkeeperMode: b.goalkeeperMode,
+            nearPost: b.lockedNearPost,
         }));
     }
 
@@ -1276,6 +1325,8 @@ export class BotManager {
                     team: pData.team,
                     role: "SUPPORT_SPACING",
                     fsmState: "SUPPORT",
+                    goalkeeperMode: "NORMAL",
+                    lockedNearPost: null,
                     supportSlotIndex: 0,
                     preferredFlankSign:
                         pData.body.physicsPosition.y >= field.center.y ? 1 : -1,
@@ -1307,6 +1358,8 @@ export class BotManager {
             ctx.stallDiagActive = false;
             for (const bot of ctx.bots.values()) {
                 bot.kickCooldownRemaining = 0;
+                bot.goalkeeperMode = "NORMAL";
+                bot.lockedNearPost = null;
                 bot.lastMoveDecisionTick = -Infinity;
                 bot.cachedMove = {
                     up: false,
@@ -1320,6 +1373,8 @@ export class BotManager {
             ctx.teamAllocations.BLUE.lastAllocatedTick = -Infinity;
             ctx.teamAllocations.RED.wasInDangerZone = false;
             ctx.teamAllocations.BLUE.wasInDangerZone = false;
+            ctx.teamAllocations.RED.wasInGoalThreat = false;
+            ctx.teamAllocations.BLUE.wasInGoalThreat = false;
             return;
         }
 
@@ -1336,6 +1391,8 @@ export class BotManager {
             ctx.teamAllocations.BLUE.lastAllocatedTick = -Infinity;
             ctx.teamAllocations.RED.wasInDangerZone = false;
             ctx.teamAllocations.BLUE.wasInDangerZone = false;
+            ctx.teamAllocations.RED.wasInGoalThreat = false;
+            ctx.teamAllocations.BLUE.wasInGoalThreat = false;
         }
 
         const currentPlayTick = ctx.playingTicksElapsed;
@@ -1848,8 +1905,23 @@ export class BotManager {
         const distBallToOwnGoal = ballPos.sub(g.ownGoalCenter).length();
         const ballInDangerZone =
             distBallToOwnGoal <= this.config.defensiveDangerRadius;
-        const urgentDanger = ballInDangerZone && !teamMem.wasInDangerZone;
+        const teamGoalThreatEval = assessGoalkeeperThreat(
+            team,
+            ballPos,
+            ballVel,
+            g.ownGoalCenter,
+            new Vector2(0, 0),
+            field,
+            this.config.maxDefensiveRadius
+        );
+        const goalThreatActive =
+            teamGoalThreatEval.shotThreat ||
+            (teamGoalThreatEval.wallGlideThreat && !field.hasFlatEndlines);
+        const urgentDanger =
+            (ballInDangerZone && !teamMem.wasInDangerZone) ||
+            (goalThreatActive && !teamMem.wasInGoalThreat);
         teamMem.wasInDangerZone = ballInDangerZone;
+        teamMem.wasInGoalThreat = goalThreatActive;
 
         if (teamBots.length === 0) {
             teamMem.attackerBotId = null;
@@ -1999,9 +2071,11 @@ export class BotManager {
                 this.config.defensiveDangerRadius +
                     (wasDefendingOrClearing ? 45 : 0);
             const threateningCounter =
-                distBallToOwnGoal <= this.config.defensiveDangerRadius + 90 &&
-                ballHeadingToOwnGoal &&
-                botAheadOfBall;
+                (distBallToOwnGoal <= this.config.defensiveDangerRadius + 90 &&
+                    ballHeadingToOwnGoal &&
+                    botAheadOfBall) ||
+                (goalThreatActive &&
+                    (botAheadOfBall || soleBotDistToBall > 140));
 
             const yieldToHuman =
                 humanHasAttackPriority &&
@@ -2062,11 +2136,37 @@ export class BotManager {
         let attackerBot: PlayerData | null = null;
         let keeperBot: PlayerData | null = null;
 
+        // When an active shot or curved-wall glide threatens own goal, lock the
+        // bot closest to ownGoalCenter into GOALKEEPER_SWEEPER FIRST so the keeper
+        // never abandons the net just because teammates are further upfield.
+        if (goalThreatActive) {
+            let bestKeeperScore = Infinity;
+            for (const bot of eligibleBots) {
+                const dGoal = bot.body.physicsPosition
+                    .sub(g.ownGoalCenter)
+                    .length();
+                const bonus =
+                    bot.id === teamMem.keeperBotId
+                        ? this.config.roleHysteresisDistance
+                        : 0;
+                if (dGoal - bonus < bestKeeperScore) {
+                    bestKeeperScore = dGoal - bonus;
+                    keeperBot = bot;
+                }
+            }
+            if (keeperBot) {
+                assignedRoles.set(keeperBot.id, "GOALKEEPER_SWEEPER");
+            }
+        }
+
         if (stillInDanger) {
-            // Danger zone: closest eligible bot clears; another bot covers Triangle of Defense.
+            // Danger zone: closest remaining eligible bot clears; another bot covers Triangle of Defense.
+            const clearCandidates = eligibleBots.filter(
+                (b) => !assignedRoles.has(b.id)
+            );
             let bestClearScore = Infinity;
             let bestClearCandidate: PlayerData | null = null;
-            for (const bot of eligibleBots) {
+            for (const bot of clearCandidates) {
                 const d = bot.body.physicsPosition.sub(ballPos).length();
                 const bonus =
                     bot.id === teamMem.clearerBotId
@@ -2094,34 +2194,39 @@ export class BotManager {
 
             // Assign remaining bot closest to own goal as GOALKEEPER_SWEEPER behind the clearer
             // (so two bots never chase the same ball inside the defensive box).
-            const nonClearers = eligibleBots.filter(
-                (b) => !assignedRoles.has(b.id)
-            );
-            if (nonClearers.length > 0) {
-                let bestKeeperScore = Infinity;
-                for (const bot of nonClearers) {
-                    const dGoal = bot.body.physicsPosition
-                        .sub(g.ownGoalCenter)
-                        .length();
-                    const bonus =
-                        bot.id === teamMem.keeperBotId
-                            ? this.config.roleHysteresisDistance
-                            : 0;
-                    if (dGoal - bonus < bestKeeperScore) {
-                        bestKeeperScore = dGoal - bonus;
-                        keeperBot = bot;
+            if (!keeperBot) {
+                const nonClearers = eligibleBots.filter(
+                    (b) => !assignedRoles.has(b.id)
+                );
+                if (nonClearers.length > 0) {
+                    let bestKeeperScore = Infinity;
+                    for (const bot of nonClearers) {
+                        const dGoal = bot.body.physicsPosition
+                            .sub(g.ownGoalCenter)
+                            .length();
+                        const bonus =
+                            bot.id === teamMem.keeperBotId
+                                ? this.config.roleHysteresisDistance
+                                : 0;
+                        if (dGoal - bonus < bestKeeperScore) {
+                            bestKeeperScore = dGoal - bonus;
+                            keeperBot = bot;
+                        }
                     }
-                }
-                if (keeperBot) {
-                    assignedRoles.set(keeperBot.id, "GOALKEEPER_SWEEPER");
+                    if (keeperBot) {
+                        assignedRoles.set(keeperBot.id, "GOALKEEPER_SWEEPER");
+                    }
                 }
             }
         } else {
             // Normal play (midfield / attacking):
-            // Step A — Assign PRESS_ATTACK first to the closest bot to ball unless human claims priority.
+            // Step A — Assign PRESS_ATTACK first to the closest available bot unless human claims priority.
             if (!humanHasAttackPriority) {
+                const attackCandidates = eligibleBots.filter(
+                    (b) => !assignedRoles.has(b.id)
+                );
                 let bestAttackScore = Infinity;
-                for (const bot of eligibleBots) {
+                for (const bot of attackCandidates) {
                     const distToBall = bot.body.physicsPosition
                         .sub(ballPos)
                         .length();
@@ -2141,27 +2246,29 @@ export class BotManager {
             }
 
             // Step B — Assign GOALKEEPER_SWEEPER to the remaining bot closest to own goal.
-            const remainingForKeeper = eligibleBots.filter(
-                (b) => !assignedRoles.has(b.id)
-            );
-            if (remainingForKeeper.length > 0) {
-                let bestKeeperScore = Infinity;
-                for (const bot of remainingForKeeper) {
-                    const distToOwnGoal = bot.body.physicsPosition
-                        .sub(g.ownGoalCenter)
-                        .length();
-                    const bonus =
-                        bot.id === teamMem.keeperBotId
-                            ? this.config.roleHysteresisDistance
-                            : 0;
-                    const score = distToOwnGoal - bonus;
-                    if (score < bestKeeperScore) {
-                        bestKeeperScore = score;
-                        keeperBot = bot;
+            if (!keeperBot) {
+                const remainingForKeeper = eligibleBots.filter(
+                    (b) => !assignedRoles.has(b.id)
+                );
+                if (remainingForKeeper.length > 0) {
+                    let bestKeeperScore = Infinity;
+                    for (const bot of remainingForKeeper) {
+                        const distToOwnGoal = bot.body.physicsPosition
+                            .sub(g.ownGoalCenter)
+                            .length();
+                        const bonus =
+                            bot.id === teamMem.keeperBotId
+                                ? this.config.roleHysteresisDistance
+                                : 0;
+                        const score = distToOwnGoal - bonus;
+                        if (score < bestKeeperScore) {
+                            bestKeeperScore = score;
+                            keeperBot = bot;
+                        }
                     }
-                }
-                if (keeperBot) {
-                    assignedRoles.set(keeperBot.id, "GOALKEEPER_SWEEPER");
+                    if (keeperBot) {
+                        assignedRoles.set(keeperBot.id, "GOALKEEPER_SWEEPER");
+                    }
                 }
             }
         }
@@ -2217,6 +2324,7 @@ export class BotManager {
         const pos = playerData.body.physicsPosition;
         const vel = playerData.body.velocity;
         const ballPos = game.ball.physicsPosition;
+        const ballVel = game.ball.velocity;
         const g = getTeamGoalGeometry(bot.team, field);
         const distToBallSq = ballPos.sub(pos).lengthSq();
         const distToBall = Math.sqrt(distToBallSq);
@@ -2259,6 +2367,13 @@ export class BotManager {
         let target: Vector2;
         let arrivalRadius = 8;
         let wantKick = false;
+        let urgentSteering = false;
+        let gkImmuneToSeparation = false;
+
+        if (bot.role !== "GOALKEEPER_SWEEPER") {
+            bot.goalkeeperMode = "NORMAL";
+            bot.lockedNearPost = null;
+        }
 
         if (bot.role === "RECOVER") {
             // Corner deadlock yield: retreat away from the trapped corner ball without kicking.
@@ -2286,12 +2401,30 @@ export class BotManager {
             arrivalRadius = 10;
             wantKick = false;
         } else if (bot.role === "GOALKEEPER_SWEEPER") {
-            const defTarget = computeDefensiveTarget(
+            const normalDefTarget = computeDefensiveTarget(
                 bot.team,
                 ballPos,
                 this.config,
                 field
             );
+            const gkResult = computeGoalkeeperTarget(
+                bot.team,
+                ballPos,
+                ballVel,
+                pos,
+                vel,
+                normalDefTarget,
+                field,
+                this.config.maxDefensiveRadius,
+                {
+                    mode: bot.goalkeeperMode,
+                    lockedNearPost: bot.lockedNearPost,
+                }
+            );
+            bot.goalkeeperMode = gkResult.mode;
+            bot.lockedNearPost = gkResult.selectedPost;
+
+            const defTarget = gkResult.target;
             const toDefTarget = defTarget.sub(pos);
             const ballBlocksRetreat =
                 onWrongSideOfBall &&
@@ -2313,7 +2446,9 @@ export class BotManager {
             } else {
                 bot.fsmState = "COVER_TRIANGLE";
                 target = defTarget;
-                arrivalRadius = 10;
+                arrivalRadius = gkResult.arrivalRadius;
+                urgentSteering = gkResult.urgentSteering;
+                gkImmuneToSeparation = gkResult.immuneToTeammateSeparation;
 
                 // Opportunistic safe clear if the ball rolls directly into keeper's kick reach
                 // and kicking sends it safely away from own goal.
@@ -2485,7 +2620,9 @@ export class BotManager {
         }
 
         // Apply subtle teammate avoidance during movement to prevent clumping.
+        // Exempt active goalkeepers defending near goal so teammates cannot push them off the post.
         if (
+            !gkImmuneToSeparation &&
             bot.fsmState !== "CLEAR_BALL" &&
             !(bot.fsmState === "ATTACK_TRIANGLE" && distToBall < 65) &&
             this.config.minTeammateSeparation > 0
@@ -2513,9 +2650,11 @@ export class BotManager {
         bot.target = target;
 
         // Movement decision frequency throttling for configurable reaction smoothness.
+        // Urgent goalkeeper dives/near-post seals re-evaluate immediately every tick.
         const shouldUpdateMove =
+            urgentSteering ||
             tick - bot.lastMoveDecisionTick >=
-            this.config.movementDecisionIntervalTicks;
+                this.config.movementDecisionIntervalTicks;
         if (shouldUpdateMove) {
             bot.lastMoveDecisionTick = tick;
             bot.cachedMove = steerTowardTarget(pos, vel, target, arrivalRadius);
