@@ -3,7 +3,8 @@ import { GameState } from "../../../shared/game/game/GameState.ts";
 import type { Team } from "../../../shared/game/game/PlayerData.ts";
 import type { SimulationSnapshot } from "../../../shared/game/game/SimulationSnapshot.ts";
 import { Vector2 } from "../../../shared/game/math/Vector2.ts";
-import { Field } from "../../../shared/game/objects/Field.ts";
+import { createField } from "../../../shared/game/objects/createField.ts";
+import type { PlayField } from "../../../shared/game/objects/PlayField.ts";
 import { Player } from "../../../shared/game/objects/Player.ts";
 import { CollisionSystem } from "../../../shared/game/physics/CollisionSystem.ts";
 import {
@@ -29,6 +30,8 @@ export interface LocalPlayerPredictorOptions {
     maxVisualOffset?: number;
     /** Offset distance below which visual correction snaps cleanly to 0. Default: 0.25. */
     visualOffsetEpsilon?: number;
+    /** Playing field used for movement boundary collision and visual clamping. Defaults to RegularField. */
+    field?: PlayField;
 }
 
 export interface PredictedLocalPlayerState {
@@ -69,20 +72,6 @@ const DEFAULT_VISUAL_CORRECTION_DECAY_RATE = 14;
 const DEFAULT_MAX_VISUAL_OFFSET = 120;
 const DEFAULT_VISUAL_OFFSET_EPSILON = 0.25;
 
-const PITCH_MIN_X = Field.WORLD_MARGIN_X;
-const PITCH_MAX_X = Field.WORLD_MARGIN_X + Field.PITCH_WIDTH;
-const PITCH_MIN_Y = Field.WORLD_MARGIN_Y;
-const PITCH_MAX_Y = Field.WORLD_MARGIN_Y + Field.PITCH_HEIGHT;
-const GOAL_LEFT_BACK_X = PITCH_MIN_X - Field.GOAL_DEPTH;
-const GOAL_RIGHT_BACK_X = PITCH_MAX_X + Field.GOAL_DEPTH;
-const GOAL_TOP_Y =
-    Field.WORLD_MARGIN_Y + (Field.PITCH_HEIGHT - Field.GOAL_WIDTH) / 2;
-const GOAL_BOTTOM_Y = GOAL_TOP_Y + Field.GOAL_WIDTH;
-
-function clamp(value: number, min: number, max: number): number {
-    return value < min ? min : value > max ? max : value;
-}
-
 function isPairLessOrEqual(
     seqA: number,
     stepA: number,
@@ -90,53 +79,6 @@ function isPairLessOrEqual(
     stepB: number
 ): boolean {
     return seqA < seqB || (seqA === seqB && stepA <= stepB);
-}
-
-/**
- * Clamps a visually offset rendered player position against the pitch and goal
- * boundaries anchored from the authoritative/predicted simulation position so
- * visual smoothing can never draw the player outside the arena walls.
- */
-function clampRenderedPlayerPosition(
-    simX: number,
-    simY: number,
-    renderX: number,
-    renderY: number
-): { x: number; y: number } {
-    const r = Player.PLAYER_RADIUS;
-    const pitchLeft = PITCH_MIN_X + r;
-    const pitchRight = PITCH_MAX_X - r;
-    const pitchTop = PITCH_MIN_Y + r;
-    const pitchBottom = PITCH_MAX_Y - r;
-    const goalLeftBack = GOAL_LEFT_BACK_X + r;
-    const goalRightBack = GOAL_RIGHT_BACK_X - r;
-    const goalTop = GOAL_TOP_Y + r;
-    const goalBottom = GOAL_BOTTOM_Y - r;
-
-    const simInGoalPocket = simX < pitchLeft || simX > pitchRight;
-    if (simInGoalPocket) {
-        const clampedX = clamp(renderX, goalLeftBack, goalRightBack);
-        const stillInGoal = clampedX < pitchLeft || clampedX > pitchRight;
-        const clampedY = stillInGoal
-            ? clamp(renderY, goalTop, goalBottom)
-            : clamp(renderY, pitchTop, pitchBottom);
-        return { x: clampedX, y: clampedY };
-    }
-
-    const simInGoalMouthY = simY >= goalTop && simY <= goalBottom;
-    const enteringGoal = renderX < pitchLeft || renderX > pitchRight;
-    if (enteringGoal && simInGoalMouthY) {
-        return {
-            x: clamp(renderX, goalLeftBack, goalRightBack),
-            y: clamp(renderY, goalTop, goalBottom),
-        };
-    }
-
-    return Field.clampToRoundedCorner(
-        clamp(renderX, pitchLeft, pitchRight),
-        clamp(renderY, pitchTop, pitchBottom),
-        r
-    );
 }
 
 /**
@@ -172,7 +114,7 @@ export class LocalPlayerPredictor {
     private readonly maxVisualOffsetSq: number;
     private readonly visualOffsetEpsilonSq: number;
 
-    private readonly field = new Field();
+    private readonly field: PlayField;
     private readonly player = new Player();
     private readonly inputHistory: PredictedStepEntry[] = [];
 
@@ -256,6 +198,7 @@ export class LocalPlayerPredictor {
             options.visualOffsetEpsilon ?? DEFAULT_VISUAL_OFFSET_EPSILON
         );
         this.visualOffsetEpsilonSq = epsilon * epsilon;
+        this.field = options.field ?? createField();
     }
 
     public isInitialized(): boolean {
@@ -284,11 +227,12 @@ export class LocalPlayerPredictor {
         if (!this.initialized || !this.playerId) {
             return null;
         }
-        return clampRenderedPlayerPosition(
+        return this.field.clampVisualPoint(
             this.player.physicsPosition.x,
             this.player.physicsPosition.y,
             this.player.physicsPosition.x + this.visualOffsetX,
-            this.player.physicsPosition.y + this.visualOffsetY
+            this.player.physicsPosition.y + this.visualOffsetY,
+            Player.PLAYER_RADIUS
         );
     }
 
@@ -570,11 +514,12 @@ export class LocalPlayerPredictor {
         // Capture the clamped visual position actually shown by the renderer
         // BEFORE mutating simulation state so phantom behind-the-wall offsets
         // never carry across reconciliations.
-        const prevRender = clampRenderedPlayerPosition(
+        const prevRender = this.field.clampVisualPoint(
             this.player.physicsPosition.x,
             this.player.physicsPosition.y,
             this.player.physicsPosition.x + this.visualOffsetX,
-            this.player.physicsPosition.y + this.visualOffsetY
+            this.player.physicsPosition.y + this.visualOffsetY,
+            Player.PLAYER_RADIUS
         );
 
         const ackSeq = this.lastAcknowledgedSeq;
@@ -801,11 +746,12 @@ export class LocalPlayerPredictor {
             return interpolatedSnapshot;
         }
 
-        const rendered = clampRenderedPlayerPosition(
+        const rendered = this.field.clampVisualPoint(
             this.player.physicsPosition.x,
             this.player.physicsPosition.y,
             this.player.physicsPosition.x + this.visualOffsetX,
-            this.player.physicsPosition.y + this.visualOffsetY
+            this.player.physicsPosition.y + this.visualOffsetY,
+            Player.PLAYER_RADIUS
         );
 
         let foundLocal = false;

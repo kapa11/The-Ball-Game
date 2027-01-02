@@ -8,6 +8,8 @@ import type {
     SwitchControlErrorCode,
 } from "../../shared/protocol.ts";
 import type { SimulationSnapshot } from "../../shared/game/game/SimulationSnapshot.ts";
+import { createField } from "../../shared/game/objects/createField.ts";
+import type { PlayField } from "../../shared/game/objects/PlayField.ts";
 
 import type { SocketClient } from "./network/SocketClient";
 import {
@@ -124,9 +126,16 @@ export class GameClient {
             this.framePerfMonitor.handleVisibilityChange(document.hidden);
         }
     };
-    readonly localPlayerPredictor = new LocalPlayerPredictor();
-    readonly localBallShadow = new LocalBallShadow();
-    readonly snapshotInterpolator = new SnapshotInterpolator();
+    readonly field: PlayField = createField();
+    readonly localPlayerPredictor = new LocalPlayerPredictor({
+        field: this.field,
+    });
+    readonly localBallShadow = new LocalBallShadow({
+        field: this.field,
+    });
+    readonly snapshotInterpolator = new SnapshotInterpolator({
+        field: this.field,
+    });
     private readonly controlSwitcher: ClientControlSwitcher;
 
     /** What happens in the match, for the crowd and for sound later on. */

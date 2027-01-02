@@ -7,27 +7,19 @@ import type {
 } from "../../../shared/game/game/PlayerData.ts";
 import { Vector2 } from "../../../shared/game/math/Vector2.ts";
 import { Ball } from "../../../shared/game/objects/Ball.ts";
-import { Field } from "../../../shared/game/objects/Field.ts";
+import { DEFAULT_PLAY_FIELD } from "../../../shared/game/objects/createField.ts";
+import type {
+    FieldCornerId,
+    PlayField,
+} from "../../../shared/game/objects/PlayField.ts";
 import { Player } from "../../../shared/game/objects/Player.ts";
 import type { PlayerInput } from "../../../shared/protocol.ts";
 
 // ============================================================================
-// Arena Geometry Constants (derived directly from shared/game/objects/Field.ts)
+// Entity & Tactical Constants (Field geometry is supplied via PlayField)
 // ============================================================================
 
-const PITCH_MIN_X = Field.WORLD_MARGIN_X;
-const PITCH_MAX_X = Field.WORLD_MARGIN_X + Field.PITCH_WIDTH;
-const PITCH_MIN_Y = Field.WORLD_MARGIN_Y;
-const PITCH_MAX_Y = Field.WORLD_MARGIN_Y + Field.PITCH_HEIGHT;
-const PITCH_CENTER_X = PITCH_MIN_X + Field.PITCH_WIDTH / 2;
-const PITCH_CENTER_Y = PITCH_MIN_Y + Field.PITCH_HEIGHT / 2;
-const GOAL_TOP_Y = PITCH_MIN_Y + (Field.PITCH_HEIGHT - Field.GOAL_WIDTH) / 2;
-const GOAL_BOTTOM_Y = GOAL_TOP_Y + Field.GOAL_WIDTH;
-
-const PLAYER_MIN_X = PITCH_MIN_X + Player.PLAYER_RADIUS + 2;
-const PLAYER_MAX_X = PITCH_MAX_X - Player.PLAYER_RADIUS - 2;
-const PLAYER_MIN_Y = PITCH_MIN_Y + Player.PLAYER_RADIUS + 2;
-const PLAYER_MAX_Y = PITCH_MAX_Y - Player.PLAYER_RADIUS - 2;
+const PLAYER_WALL_MARGIN = Player.PLAYER_RADIUS + 2;
 
 const KICK_REACH =
     Player.PLAYER_RADIUS + Ball.BALL_RADIUS + Player.KICK_RANGE;
@@ -70,11 +62,7 @@ export type BotFsmState =
     | "CLEAR_BALL"
     | "RECOVER";
 
-export type PitchCornerId =
-    | "TOP_LEFT"
-    | "TOP_RIGHT"
-    | "BOTTOM_LEFT"
-    | "BOTTOM_RIGHT";
+export type PitchCornerId = FieldCornerId;
 
 export interface BotConfig {
     /** Ticks to wait at kickoff before acting (0 = immediate). Default: 2. */
@@ -234,13 +222,11 @@ function clamp(value: number, min: number, max: number): number {
     return value < min ? min : value > max ? max : value;
 }
 
-function clampToPlayablePitch(v: Vector2): Vector2 {
-    const clamped = Field.clampToRoundedCorner(
-        clamp(v.x, PLAYER_MIN_X, PLAYER_MAX_X),
-        clamp(v.y, PLAYER_MIN_Y, PLAYER_MAX_Y),
-        Player.PLAYER_RADIUS
-    );
-    return new Vector2(clamped.x, clamped.y);
+function clampToPlayablePitch(
+    v: Vector2,
+    field: PlayField = DEFAULT_PLAY_FIELD
+): Vector2 {
+    return field.clampPlayablePoint(v, PLAYER_WALL_MARGIN, Player.PLAYER_RADIUS);
 }
 
 function createNeutralInput(): PlayerInput {
@@ -377,29 +363,22 @@ export function normalizeBotConfig(
     };
 }
 
-export function getTeamGoalGeometry(team: Team): TeamGoalGeometry {
-    if (team === "RED") {
-        return {
-            team: "RED",
-            ownGoalTop: new Vector2(PITCH_MIN_X, GOAL_TOP_Y),
-            ownGoalBottom: new Vector2(PITCH_MIN_X, GOAL_BOTTOM_Y),
-            ownGoalCenter: new Vector2(PITCH_MIN_X, PITCH_CENTER_Y),
-            oppGoalTop: new Vector2(PITCH_MAX_X, GOAL_TOP_Y),
-            oppGoalBottom: new Vector2(PITCH_MAX_X, GOAL_BOTTOM_Y),
-            oppGoalCenter: new Vector2(PITCH_MAX_X, PITCH_CENTER_Y),
-            attackDirX: 1,
-        };
-    }
+export function getTeamGoalGeometry(
+    team: Team,
+    field: PlayField = DEFAULT_PLAY_FIELD
+): TeamGoalGeometry {
+    const own = team === "RED" ? field.leftGoal : field.rightGoal;
+    const opp = team === "RED" ? field.rightGoal : field.leftGoal;
 
     return {
-        team: "BLUE",
-        ownGoalTop: new Vector2(PITCH_MAX_X, GOAL_TOP_Y),
-        ownGoalBottom: new Vector2(PITCH_MAX_X, GOAL_BOTTOM_Y),
-        ownGoalCenter: new Vector2(PITCH_MAX_X, PITCH_CENTER_Y),
-        oppGoalTop: new Vector2(PITCH_MIN_X, GOAL_TOP_Y),
-        oppGoalBottom: new Vector2(PITCH_MIN_X, GOAL_BOTTOM_Y),
-        oppGoalCenter: new Vector2(PITCH_MIN_X, PITCH_CENTER_Y),
-        attackDirX: -1,
+        team,
+        ownGoalTop: new Vector2(own.lineX, own.topY),
+        ownGoalBottom: new Vector2(own.lineX, own.bottomY),
+        ownGoalCenter: new Vector2(own.center.x, own.center.y),
+        oppGoalTop: new Vector2(opp.lineX, opp.topY),
+        oppGoalBottom: new Vector2(opp.lineX, opp.bottomY),
+        oppGoalCenter: new Vector2(opp.center.x, opp.center.y),
+        attackDirX: team === "RED" ? 1 : -1,
     };
 }
 
@@ -414,9 +393,10 @@ function triangleTwiceArea(a: Vector2, b: Vector2, c: Vector2): number {
  */
 export function buildDefenseTriangle(
     team: Team,
-    ballPos: Vector2
+    ballPos: Vector2,
+    field: PlayField = DEFAULT_PLAY_FIELD
 ): TriangleGeometry {
-    const g = getTeamGoalGeometry(team);
+    const g = getTeamGoalGeometry(team, field);
     const twiceArea = triangleTwiceArea(g.ownGoalTop, g.ownGoalBottom, ballPos);
     const behindGoalLine =
         team === "RED"
@@ -435,9 +415,10 @@ export function buildDefenseTriangle(
  */
 export function buildAttackTriangle(
     team: Team,
-    ballPos: Vector2
+    ballPos: Vector2,
+    field: PlayField = DEFAULT_PLAY_FIELD
 ): TriangleGeometry {
-    const g = getTeamGoalGeometry(team);
+    const g = getTeamGoalGeometry(team, field);
     const twiceArea = triangleTwiceArea(g.oppGoalTop, g.oppGoalBottom, ballPos);
     const behindOppGoalLine =
         team === "RED"
@@ -486,10 +467,16 @@ export function computeTriangleIncenter(
 export function computeDefensiveTarget(
     team: Team,
     ballPos: Vector2,
-    config: Pick<BotConfig, "maxDefensiveRadius" | "defenseGoalBias"> = DEFAULT_BOT_CONFIG
+    config: Pick<BotConfig, "maxDefensiveRadius" | "defenseGoalBias"> = DEFAULT_BOT_CONFIG,
+    field: PlayField = DEFAULT_PLAY_FIELD
 ): Vector2 {
-    const g = getTeamGoalGeometry(team);
-    const tri = buildDefenseTriangle(team, ballPos);
+    const g = getTeamGoalGeometry(team, field);
+    const tri = buildDefenseTriangle(team, ballPos, field);
+    const bounds = field.playableBounds;
+    const playerMinX = bounds.minX + PLAYER_WALL_MARGIN;
+    const playerMaxX = bounds.maxX - PLAYER_WALL_MARGIN;
+    const playerMinY = bounds.minY + PLAYER_WALL_MARGIN;
+    const playerMaxY = bounds.maxY - PLAYER_WALL_MARGIN;
     const minPitchDepth = Player.PLAYER_RADIUS + 8;
 
     let rawTarget: Vector2;
@@ -497,8 +484,8 @@ export function computeDefensiveTarget(
         // Ball is collinear with or inside own goal mouth: guard near-post mouth inside pitch.
         const guardY = clamp(
             ballPos.y,
-            GOAL_TOP_Y + Player.PLAYER_RADIUS,
-            GOAL_BOTTOM_Y - Player.PLAYER_RADIUS
+            g.ownGoalTop.y + Player.PLAYER_RADIUS,
+            g.ownGoalBottom.y - Player.PLAYER_RADIUS
         );
         rawTarget = new Vector2(
             g.ownGoalCenter.x + g.attackDirX * minPitchDepth,
@@ -536,9 +523,12 @@ export function computeDefensiveTarget(
             ? g.ownGoalCenter.x + config.maxDefensiveRadius
             : g.ownGoalCenter.x - minPitchDepth;
 
-    const bounded = new Vector2(
-        clamp(rawTarget.x, Math.max(PLAYER_MIN_X, minX), Math.min(PLAYER_MAX_X, maxX)),
-        clamp(rawTarget.y, PLAYER_MIN_Y, PLAYER_MAX_Y)
+    const bounded = clampToPlayablePitch(
+        new Vector2(
+            clamp(rawTarget.x, Math.max(playerMinX, minX), Math.min(playerMaxX, maxX)),
+            clamp(rawTarget.y, playerMinY, playerMaxY)
+        ),
+        field
     );
 
     // Re-verify Euclidean radius constraint after clamping.
@@ -548,7 +538,7 @@ export function computeDefensiveTarget(
         const scaled = g.ownGoalCenter.add(
             finalOffset.scale(config.maxDefensiveRadius / finalDist)
         );
-        return clampToPlayablePitch(scaled);
+        return clampToPlayablePitch(scaled, field);
     }
 
     return bounded;
@@ -562,9 +552,10 @@ export function computeDefensiveTarget(
 export function computeAttackTarget(
     team: Team,
     ballPos: Vector2,
-    offset = DEFAULT_BOT_CONFIG.attackPositioningOffset
+    offset = DEFAULT_BOT_CONFIG.attackPositioningOffset,
+    field: PlayField = DEFAULT_PLAY_FIELD
 ): Vector2 {
-    const g = getTeamGoalGeometry(team);
+    const g = getTeamGoalGeometry(team, field);
     const toGoal = g.oppGoalCenter.sub(ballPos);
     const dist = toGoal.length();
     const unitToGoal =
@@ -572,7 +563,7 @@ export function computeAttackTarget(
 
     const standoff = Player.PLAYER_RADIUS + Ball.BALL_RADIUS + Math.max(0, offset);
     const rawTarget = ballPos.sub(unitToGoal.scale(standoff));
-    return clampToPlayablePitch(rawTarget);
+    return clampToPlayablePitch(rawTarget, field);
 }
 
 /**
@@ -583,9 +574,10 @@ export function evaluateShootingAngle(
     team: Team,
     botPos: Vector2,
     ballPos: Vector2,
-    toleranceRad = DEFAULT_BOT_CONFIG.shootingAlignmentToleranceRad
+    toleranceRad = DEFAULT_BOT_CONFIG.shootingAlignmentToleranceRad,
+    field: PlayField = DEFAULT_PLAY_FIELD
 ): ShootingAngleEvaluation {
-    const g = getTeamGoalGeometry(team);
+    const g = getTeamGoalGeometry(team, field);
     const toBall = ballPos.sub(botPos);
     const toBallLen = toBall.length();
     const kickDirection =
@@ -594,7 +586,8 @@ export function evaluateShootingAngle(
             : new Vector2(g.attackDirX, 0);
 
     // Inset goalposts slightly by ball radius so "on target" means clean passage.
-    const postInset = Math.min(Ball.BALL_RADIUS, Field.GOAL_WIDTH * 0.25);
+    const oppGoalWidth = Math.max(0, g.oppGoalBottom.y - g.oppGoalTop.y);
+    const postInset = Math.min(Ball.BALL_RADIUS, oppGoalWidth * 0.25);
     const oppTopIn = new Vector2(g.oppGoalTop.x, g.oppGoalTop.y + postInset);
     const oppBottomIn = new Vector2(
         g.oppGoalBottom.x,
@@ -678,15 +671,17 @@ export function evaluateShootingAngle(
  */
 export function computeClearancePlan(
     team: Team,
-    ballPos: Vector2
+    ballPos: Vector2,
+    field: PlayField = DEFAULT_PLAY_FIELD
 ): { readonly direction: Vector2; readonly approachTarget: Vector2 } {
-    const g = getTeamGoalGeometry(team);
+    const g = getTeamGoalGeometry(team, field);
     // Clear forward into the opponent half, angled slightly away from pitch center toward open flank.
-    const lateralBias = ballPos.y >= PITCH_CENTER_Y ? 0.32 : -0.32;
+    const lateralBias = ballPos.y >= field.center.y ? 0.32 : -0.32;
     const direction = new Vector2(g.attackDirX, lateralBias).normalize();
     const standoff = Player.PLAYER_RADIUS + Ball.BALL_RADIUS + 8;
     const approachTarget = clampToPlayablePitch(
-        ballPos.sub(direction.scale(standoff))
+        ballPos.sub(direction.scale(standoff)),
+        field
     );
     return { direction, approachTarget };
 }
@@ -703,14 +698,18 @@ export function computeSupportTarget(
     supportSlotIndex: number,
     teammatePositions: readonly Vector2[],
     config: Pick<BotConfig, "supportOffset" | "minTeammateSeparation"> = DEFAULT_BOT_CONFIG,
-    preferredFlankSign?: 1 | -1
+    preferredFlankSign?: 1 | -1,
+    field: PlayField = DEFAULT_PLAY_FIELD
 ): Vector2 {
-    const g = getTeamGoalGeometry(team);
+    const g = getTeamGoalGeometry(team, field);
+    const bounds = field.playableBounds;
+    const centerY = field.center.y;
     const offset = config.supportOffset;
 
     // Determine pitch progress in [0, 1] from own goal (0) to opponent goal (1).
+    const goalSpanX = Math.max(1, Math.abs(g.oppGoalCenter.x - g.ownGoalCenter.x));
     const progress = clamp(
-        (ballPos.x - g.ownGoalCenter.x) * g.attackDirX / Field.PITCH_WIDTH,
+        ((ballPos.x - g.ownGoalCenter.x) * g.attackDirX) / goalSpanX,
         0,
         1
     );
@@ -721,11 +720,11 @@ export function computeSupportTarget(
     let primaryFlankSign: 1 | -1;
     if (
         preferredFlankSign !== undefined &&
-        Math.abs(ballPos.y - PITCH_CENTER_Y) < 35
+        Math.abs(ballPos.y - centerY) < 35
     ) {
         primaryFlankSign = preferredFlankSign;
     } else {
-        primaryFlankSign = ballPos.y >= PITCH_CENTER_Y ? -1 : 1;
+        primaryFlankSign = ballPos.y >= centerY ? -1 : 1;
     }
     const laneSign = supportSlotIndex % 2 === 0 ? primaryFlankSign : -primaryFlankSign;
     const depthMultiplier =
@@ -737,22 +736,24 @@ export function computeSupportTarget(
                   : 0.35
             : -0.55 - 0.25 * Math.floor(supportSlotIndex / 2);
 
+    const yPad = Math.min(70, bounds.height * 0.25);
+    const xPad = Math.min(90, bounds.width * 0.25);
     const rawX = ballPos.x + g.attackDirX * offset * depthMultiplier;
     const rawY =
         supportSlotIndex === 0
             ? clamp(
                   ballPos.y + laneSign * offset,
-                  PITCH_MIN_Y + 70,
-                  PITCH_MAX_Y - 70
+                  bounds.minY + yPad,
+                  bounds.maxY - yPad
               )
             : clamp(
-                  PITCH_CENTER_Y + laneSign * (offset * 0.75),
-                  PITCH_MIN_Y + 70,
-                  PITCH_MAX_Y - 70
+                  centerY + laneSign * (offset * 0.75),
+                  bounds.minY + yPad,
+                  bounds.maxY - yPad
               );
 
     let target = new Vector2(
-        clamp(rawX, PITCH_MIN_X + 90, PITCH_MAX_X - 90),
+        clamp(rawX, bounds.minX + xPad, bounds.maxX - xPad),
         rawY
     );
 
@@ -786,7 +787,7 @@ export function computeSupportTarget(
         target = new Vector2(target.x + repulseX, target.y + repulseY);
     }
 
-    return clampToPlayablePitch(target);
+    return clampToPlayablePitch(target, field);
 }
 
 /**
@@ -796,8 +797,14 @@ export function computeSupportTarget(
 export function computeRecoverWaypoint(
     botPos: Vector2,
     ballPos: Vector2,
-    desiredForwardDir: Vector2
+    desiredForwardDir: Vector2,
+    field: PlayField = DEFAULT_PLAY_FIELD
 ): Vector2 {
+    const bounds = field.playableBounds;
+    const playerMinX = bounds.minX + PLAYER_WALL_MARGIN;
+    const playerMaxX = bounds.maxX - PLAYER_WALL_MARGIN;
+    const playerMinY = bounds.minY + PLAYER_WALL_MARGIN;
+    const playerMaxY = bounds.maxY - PLAYER_WALL_MARGIN;
     const fwd =
         desiredForwardDir.length() > 1e-6
             ? desiredForwardDir.normalize()
@@ -812,61 +819,52 @@ export function computeRecoverWaypoint(
 
     const scoreCandidate = (p: Vector2): number => {
         const wallMargin = Math.min(
-            p.x - PLAYER_MIN_X,
-            PLAYER_MAX_X - p.x,
-            p.y - PLAYER_MIN_Y,
-            PLAYER_MAX_Y - p.y
+            p.x - playerMinX,
+            playerMaxX - p.x,
+            p.y - playerMinY,
+            playerMaxY - p.y
         );
         const penalty = wallMargin < 15 ? 400 : 0;
         return p.sub(botPos).length() + penalty;
     };
 
     const chosen = scoreCandidate(candA) <= scoreCandidate(candB) ? candA : candB;
-    return clampToPlayablePitch(chosen);
+    return clampToPlayablePitch(chosen, field);
 }
 
 /**
- * Returns which of the four playable pitch corner danger regions contains `ballPos`,
- * or `null` if the ball is outside all four corner regions.
+ * Returns which of the playable pitch corner danger regions contains `ballPos`,
+ * or `null` if the ball is outside all corner regions (or the field has no corners).
  */
 export function detectPitchCorner(
     ballPos: Vector2,
-    cornerMargin = DEFAULT_BOT_CONFIG.cornerDangerMargin
+    cornerMargin = DEFAULT_BOT_CONFIG.cornerDangerMargin,
+    field: PlayField = DEFAULT_PLAY_FIELD
 ): PitchCornerId | null {
-    const margin = Math.max(Ball.BALL_RADIUS, cornerMargin);
-    const nearLeft =
-        ballPos.x >= PITCH_MIN_X - Ball.BALL_RADIUS &&
-        ballPos.x <= PITCH_MIN_X + margin;
-    const nearRight =
-        ballPos.x <= PITCH_MAX_X + Ball.BALL_RADIUS &&
-        ballPos.x >= PITCH_MAX_X - margin;
-    const nearTop =
-        ballPos.y >= PITCH_MIN_Y - Ball.BALL_RADIUS &&
-        ballPos.y <= PITCH_MIN_Y + margin;
-    const nearBottom =
-        ballPos.y <= PITCH_MAX_Y + Ball.BALL_RADIUS &&
-        ballPos.y >= PITCH_MAX_Y - margin;
-
-    if (nearLeft && nearTop) return "TOP_LEFT";
-    if (nearRight && nearTop) return "TOP_RIGHT";
-    if (nearLeft && nearBottom) return "BOTTOM_LEFT";
-    if (nearRight && nearBottom) return "BOTTOM_RIGHT";
-    return null;
+    return field.detectCorner(ballPos, cornerMargin);
 }
 
 /**
  * Returns the exact playable pitch vertex coordinate for the given corner.
  */
-export function getCornerPoint(corner: PitchCornerId): Vector2 {
+export function getCornerPoint(
+    corner: PitchCornerId,
+    field: PlayField = DEFAULT_PLAY_FIELD
+): Vector2 {
+    const point = field.getCornerPoint(corner);
+    if (point !== null) {
+        return point;
+    }
+    const { minX, maxX, minY, maxY } = field.playableBounds;
     switch (corner) {
         case "TOP_LEFT":
-            return new Vector2(PITCH_MIN_X, PITCH_MIN_Y);
+            return new Vector2(minX, minY);
         case "TOP_RIGHT":
-            return new Vector2(PITCH_MAX_X, PITCH_MIN_Y);
+            return new Vector2(maxX, minY);
         case "BOTTOM_LEFT":
-            return new Vector2(PITCH_MIN_X, PITCH_MAX_Y);
+            return new Vector2(minX, maxY);
         case "BOTTOM_RIGHT":
-            return new Vector2(PITCH_MAX_X, PITCH_MAX_Y);
+            return new Vector2(maxX, maxY);
     }
 }
 
@@ -894,7 +892,8 @@ export function computeCornerRetreatTarget(
     corner: PitchCornerId,
     ballPos: Vector2,
     botPos: Vector2,
-    retreatDistance = DEFAULT_BOT_CONFIG.cornerRecoveryRetreatDistance
+    retreatDistance = DEFAULT_BOT_CONFIG.cornerRecoveryRetreatDistance,
+    field: PlayField = DEFAULT_PLAY_FIELD
 ): Vector2 {
     const inward = getCornerInwardDirection(corner);
     const awayRaw = botPos.sub(ballPos);
@@ -908,7 +907,8 @@ export function computeCornerRetreatTarget(
     }
 
     return clampToPlayablePitch(
-        ballPos.add(retreatDir.scale(Math.max(Player.PLAYER_RADIUS * 4, retreatDistance)))
+        ballPos.add(retreatDir.scale(Math.max(Player.PLAYER_RADIUS * 4, retreatDistance))),
+        field
     );
 }
 
@@ -924,7 +924,8 @@ export function computeCornerRetreatTarget(
 export function selectCornerYieldBot(
     corner: PitchCornerId,
     ballPos: Vector2,
-    candidates: readonly PlayerData[]
+    candidates: readonly PlayerData[],
+    field: PlayField = DEFAULT_PLAY_FIELD
 ): PlayerData | null {
     if (candidates.length === 0) {
         return null;
@@ -940,8 +941,14 @@ export function selectCornerYieldBot(
         const distToBall = toBall.length();
         const toBallDir =
             distToBall > 1e-6 ? toBall.scale(1 / distToBall) : inward.scale(-1);
-        const g = getTeamGoalGeometry(bot.team);
-        const shotEval = evaluateShootingAngle(bot.team, botPos, ballPos);
+        const g = getTeamGoalGeometry(bot.team, field);
+        const shotEval = evaluateShootingAngle(
+            bot.team,
+            botPos,
+            ballPos,
+            undefined,
+            field
+        );
 
         // Negative dot with inward means the bot is pushing the ball deeper into the corner.
         const inwardProgress = toBallDir.dot(inward);
@@ -989,22 +996,23 @@ export function canExecuteEndlineUnpinKick(
     team: Team,
     _botPos: Vector2,
     ballPos: Vector2,
-    shotEval: ShootingAngleEvaluation
+    shotEval: ShootingAngleEvaluation,
+    field: PlayField = DEFAULT_PLAY_FIELD
 ): boolean {
-    if (shotEval.wouldShootTowardOwnGoal) {
+    if (!field.hasFlatEndlines || shotEval.wouldShootTowardOwnGoal) {
         return false;
     }
 
-    const g = getTeamGoalGeometry(team);
+    const g = getTeamGoalGeometry(team, field);
     const distToOwnEndline =
-        team === "RED" ? ballPos.x - PITCH_MIN_X : PITCH_MAX_X - ballPos.x;
+        (ballPos.x - g.ownGoalCenter.x) * g.attackDirX;
     if (distToOwnEndline < -Ball.BALL_RADIUS || distToOwnEndline > Ball.BALL_RADIUS + 8) {
         return false;
     }
 
     const postMargin = Ball.BALL_RADIUS * 2;
-    const aboveGoalMouth = ballPos.y <= GOAL_TOP_Y - postMargin;
-    const belowGoalMouth = ballPos.y >= GOAL_BOTTOM_Y + postMargin;
+    const aboveGoalMouth = ballPos.y <= g.ownGoalTop.y - postMargin;
+    const belowGoalMouth = ballPos.y >= g.ownGoalBottom.y + postMargin;
     if (!aboveGoalMouth && !belowGoalMouth) {
         return false;
     }
@@ -1233,6 +1241,7 @@ export class BotManager {
 
         const ctx = this.getOrCreateContext(matchId);
         const phase = game.matchState.state;
+        const field = game.field;
 
         // Prune entities no longer AI-controlled and register any newly AI-controlled entities.
         for (const existingId of ctx.bots.keys()) {
@@ -1256,7 +1265,7 @@ export class BotManager {
                     fsmState: "SUPPORT",
                     supportSlotIndex: 0,
                     preferredFlankSign:
-                        pData.body.physicsPosition.y >= PITCH_CENTER_Y ? 1 : -1,
+                        pData.body.physicsPosition.y >= field.center.y ? 1 : -1,
                     target: new Vector2(
                         pData.body.physicsPosition.x,
                         pData.body.physicsPosition.y
@@ -1323,7 +1332,7 @@ export class BotManager {
         // strictly during active PLAYING ticks after kickoff delay.
         if (currentPlayTick >= this.config.reactionDelayTicks) {
             this.updateCornerDeadlock(ctx, game, aiControlledEntityIds);
-            this.updateOpenPlayStall(ctx, game.ball.physicsPosition);
+            this.updateOpenPlayStall(ctx, game.ball.physicsPosition, field);
             this.updateHumanActivityTracking(
                 ctx,
                 game,
@@ -1407,10 +1416,12 @@ export class BotManager {
         aiControlledEntityIds: ReadonlySet<string>
     ): void {
         const dl = ctx.cornerDeadlock;
+        const field = game.field;
         const ballPos = game.ball.physicsPosition;
         const currentCorner = detectPitchCorner(
             ballPos,
-            this.config.cornerDangerMargin
+            this.config.cornerDangerMargin,
+            field
         );
 
         // 1. Active corner recovery lifecycle.
@@ -1521,7 +1532,8 @@ export class BotManager {
         const chosen = selectCornerYieldBot(
             currentCorner,
             ballPos,
-            congestedAiBots
+            congestedAiBots,
+            field
         );
         if (!chosen) {
             return;
@@ -1534,7 +1546,8 @@ export class BotManager {
             currentCorner,
             ballPos,
             chosen.body.physicsPosition,
-            this.config.cornerRecoveryRetreatDistance
+            this.config.cornerRecoveryRetreatDistance,
+            field
         );
         dl.recoveryTicksRemaining = this.config.cornerRecoveryDurationTicks;
 
@@ -1545,10 +1558,18 @@ export class BotManager {
         ctx.teamAllocations[chosen.team].lastAllocatedTick = -Infinity;
     }
 
-    private updateOpenPlayStall(ctx: MatchBotContext, ballPos: Vector2): void {
+    private updateOpenPlayStall(
+        ctx: MatchBotContext,
+        ballPos: Vector2,
+        field: PlayField
+    ): void {
         const stall = ctx.openPlayStall;
         const inCorner =
-            detectPitchCorner(ballPos, this.config.cornerDangerMargin) !== null;
+            detectPitchCorner(
+                ballPos,
+                this.config.cornerDangerMargin,
+                field
+            ) !== null;
         if (
             inCorner ||
             stall.anchorPos === null ||
@@ -1793,9 +1814,10 @@ export class BotManager {
         tick: number
     ): void {
         const teamMem = ctx.teamAllocations[team];
+        const field = game.field;
         const ballPos = game.ball.physicsPosition;
         const ballVel = game.ball.velocity;
-        const g = getTeamGoalGeometry(team);
+        const g = getTeamGoalGeometry(team, field);
 
         const teamBots: PlayerData[] = [];
         const teamHumans: PlayerData[] = [];
@@ -1976,7 +1998,7 @@ export class BotManager {
             if (yieldToHuman) {
                 // Yield primary attack to human teammate; defend own half or support attack.
                 const ballInOwnHalf =
-                    (ballPos.x - PITCH_CENTER_X) * g.attackDirX <=
+                    (ballPos.x - field.center.x) * g.attackDirX <=
                     (teamMem.keeperBotId === soleBot.id ? 95 : 40);
                 const role: BotRole = ballInOwnHalf
                     ? "GOALKEEPER_SWEEPER"
@@ -2178,10 +2200,11 @@ export class BotManager {
             bot.kickCooldownRemaining -= 1;
         }
 
+        const field = game.field;
         const pos = playerData.body.physicsPosition;
         const vel = playerData.body.velocity;
         const ballPos = game.ball.physicsPosition;
-        const g = getTeamGoalGeometry(bot.team);
+        const g = getTeamGoalGeometry(bot.team, field);
         const distToBallSq = ballPos.sub(pos).lengthSq();
         const distToBall = Math.sqrt(distToBallSq);
 
@@ -2198,16 +2221,18 @@ export class BotManager {
             bot.team,
             pos,
             ballPos,
-            this.config.shootingAlignmentToleranceRad
+            this.config.shootingAlignmentToleranceRad,
+            field
         );
         const endlineUnpinReady = canExecuteEndlineUnpinKick(
             bot.team,
             pos,
             ballPos,
-            shotEval
+            shotEval,
+            field
         );
         const cornerForRebound = endlineUnpinReady
-            ? detectPitchCorner(ballPos, Ball.BALL_RADIUS + 14)
+            ? detectPitchCorner(ballPos, Ball.BALL_RADIUS + 14, field)
             : null;
         const letCornerReboundClear =
             cornerForRebound !== null &&
@@ -2231,13 +2256,18 @@ export class BotManager {
             } else {
                 const corner =
                     dl.recoveryCorner ??
-                    detectPitchCorner(ballPos, this.config.cornerDangerMargin) ??
+                    detectPitchCorner(
+                        ballPos,
+                        this.config.cornerDangerMargin,
+                        field
+                    ) ??
                     "TOP_LEFT";
                 target = computeCornerRetreatTarget(
                     corner,
                     ballPos,
                     pos,
-                    this.config.cornerRecoveryRetreatDistance
+                    this.config.cornerRecoveryRetreatDistance,
+                    field
                 );
             }
             arrivalRadius = 10;
@@ -2246,7 +2276,8 @@ export class BotManager {
             const defTarget = computeDefensiveTarget(
                 bot.team,
                 ballPos,
-                this.config
+                this.config,
+                field
             );
             const toDefTarget = defTarget.sub(pos);
             const ballBlocksRetreat =
@@ -2262,7 +2293,8 @@ export class BotManager {
                 target = computeRecoverWaypoint(
                     pos,
                     ballPos,
-                    new Vector2(g.attackDirX, 0)
+                    new Vector2(g.attackDirX, 0),
+                    field
                 );
                 arrivalRadius = 6;
             } else {
@@ -2282,10 +2314,15 @@ export class BotManager {
                 }
             }
         } else if (bot.role === "CLEAR_BALL") {
-            const clearPlan = computeClearancePlan(bot.team, ballPos);
+            const clearPlan = computeClearancePlan(bot.team, ballPos, field);
             if (onWrongSideOfBall) {
                 bot.fsmState = "RECOVER";
-                target = computeRecoverWaypoint(pos, ballPos, clearPlan.direction);
+                target = computeRecoverWaypoint(
+                    pos,
+                    ballPos,
+                    clearPlan.direction,
+                    field
+                );
                 arrivalRadius = 6;
             } else {
                 bot.fsmState = "CLEAR_BALL";
@@ -2301,7 +2338,8 @@ export class BotManager {
                               getCornerInwardDirection(cornerForRebound!).scale(
                                   65
                               )
-                          )
+                          ),
+                          field
                       )
                     : distToApproach < 24 || endlineUnpinReady
                       ? ballPos
@@ -2321,7 +2359,8 @@ export class BotManager {
             const attackTarget = computeAttackTarget(
                 bot.team,
                 ballPos,
-                this.config.attackPositioningOffset
+                this.config.attackPositioningOffset,
+                field
             );
             const toGoal = g.oppGoalCenter.sub(ballPos);
             const forwardDir =
@@ -2331,7 +2370,7 @@ export class BotManager {
 
             if (onWrongSideOfBall) {
                 bot.fsmState = "RECOVER";
-                target = computeRecoverWaypoint(pos, ballPos, forwardDir);
+                target = computeRecoverWaypoint(pos, ballPos, forwardDir, field);
                 arrivalRadius = 6;
             } else {
                 bot.fsmState = "ATTACK_TRIANGLE";
@@ -2352,7 +2391,8 @@ export class BotManager {
                               getCornerInwardDirection(cornerForRebound!).scale(
                                   65
                               )
-                          )
+                          ),
+                          field
                       )
                     : alignedForDrive
                       ? ballPos
@@ -2386,8 +2426,8 @@ export class BotManager {
         } else {
             // SUPPORT_SPACING (spacing & pitch coverage only; no deliberate passing)
             bot.fsmState = "SUPPORT";
-            if (Math.abs(ballPos.y - PITCH_CENTER_Y) >= 35) {
-                bot.preferredFlankSign = ballPos.y >= PITCH_CENTER_Y ? -1 : 1;
+            if (Math.abs(ballPos.y - field.center.y) >= 35) {
+                bot.preferredFlankSign = ballPos.y >= field.center.y ? -1 : 1;
             }
             target = computeSupportTarget(
                 bot.team,
@@ -2395,7 +2435,8 @@ export class BotManager {
                 bot.supportSlotIndex,
                 teammatePositions,
                 this.config,
-                bot.preferredFlankSign
+                bot.preferredFlankSign,
+                field
             );
             arrivalRadius = 12;
 
@@ -2420,12 +2461,13 @@ export class BotManager {
             (bot.role === "PRESS_ATTACK" || bot.role === "CLEAR_BALL") &&
             !onWrongSideOfBall
         ) {
-            const side = ballPos.y > PITCH_CENTER_Y ? 1 : -1;
+            const side = ballPos.y > field.center.y ? 1 : -1;
             target = clampToPlayablePitch(
                 new Vector2(
                     ballPos.x - g.attackDirX * (Player.PLAYER_RADIUS + 2),
                     ballPos.y + side * (Player.PLAYER_RADIUS + 2)
-                )
+                ),
+                field
             );
         }
 
@@ -2449,7 +2491,8 @@ export class BotManager {
             }
             if (sepX !== 0 || sepY !== 0) {
                 target = clampToPlayablePitch(
-                    new Vector2(target.x + sepX, target.y + sepY)
+                    new Vector2(target.x + sepX, target.y + sepY),
+                    field
                 );
             }
         }

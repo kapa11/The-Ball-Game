@@ -1,4 +1,5 @@
-import { Field } from "./objects/Field.ts";
+import { createField } from "./objects/createField.ts";
+import type { FieldId, PlayField } from "./objects/PlayField.ts";
 import { Player } from "./objects/Player.ts";
 import { Vector2 } from "./math/Vector2.ts";
 import { Ball } from "./objects/Ball.ts";
@@ -18,11 +19,13 @@ export interface GameOptions {
     matchDuration?: number;
     goalLimit?: number;
     goalPauseDuration?: number;
+    field?: PlayField;
+    fieldId?: FieldId;
 }
 
 export class Game {
 
-    readonly field: Field;
+    readonly field: PlayField;
     readonly players = new Map<string, PlayerData>();
     readonly ball: Ball;
     readonly matchState: MatchState;
@@ -59,19 +62,12 @@ export class Game {
         this.goalPauseDuration = options?.goalPauseDuration ?? Game.GOAL_PAUSE_DURATION;
 
         // Create game objects
-        this.field = new Field();
-        //this.player = new Player();
+        this.field = options?.field ?? createField(options?.fieldId);
         this.ball = new Ball();
         this.matchState = new MatchState();
 
         // Initial positions
-        /*this.player.physicsPosition = new Vector2(
-            Field.WORLD_MARGIN_X + 100, 
-            Field.WORLD_MARGIN_Y + Field.PITCH_HEIGHT / 2);*/
-
-        this.ball.physicsPosition = new Vector2(
-            Field.WORLD_MARGIN_X + Field.PITCH_WIDTH / 2,
-            Field.WORLD_MARGIN_Y + Field.PITCH_HEIGHT / 2);
+        this.ball.physicsPosition = this.field.getBallKickoffPosition();
     }
 
     private getNeutralInput(): PlayerInput {
@@ -82,30 +78,6 @@ export class Game {
             right: false,
             kick: false
         };
-    }
-
-    private getTeamSpawnX(team: Team): number {
-        return team === "RED"
-            ? Field.WORLD_MARGIN_X + 100
-            : Field.WORLD_MARGIN_X + Field.PITCH_WIDTH - 100;
-    }
-
-    private getTeamFormationYOffsets(teamCount: number): number[] {
-        if (teamCount <= 1) {
-            return [0];
-        }
-        if (teamCount === 2) {
-            return [-70, 70];
-        }
-        if (teamCount === 3) {
-            return [-100, 0, 100];
-        }
-        const maxSpan = Math.min(200, (teamCount - 1) * 55);
-        const offsets: number[] = [];
-        for (let i = 0; i < teamCount; i++) {
-            offsets.push(-maxSpan + (2 * maxSpan * i) / (teamCount - 1));
-        }
-        return offsets;
     }
 
     private positionTeamForKickoff(team: Team): void {
@@ -119,13 +91,12 @@ export class Game {
             return;
         }
 
-        const spawnX = this.getTeamSpawnX(team);
-        const centerY = Field.WORLD_MARGIN_Y + Field.PITCH_HEIGHT / 2;
-        const offsets = this.getTeamFormationYOffsets(teamPlayers.length);
+        const spawns = this.field.getKickoffSpawnPositions(team, teamPlayers.length);
 
         for (let i = 0; i < teamPlayers.length; i++) {
             const player = teamPlayers[i].body;
-            player.physicsPosition = new Vector2(spawnX, centerY + offsets[i]);
+            const spawn = spawns[i] ?? this.field.getLateJoinSpawnPosition(team, i);
+            player.physicsPosition = new Vector2(spawn.x, spawn.y);
             player.velocity = new Vector2();
             player.acceleration = new Vector2();
         }
@@ -133,9 +104,6 @@ export class Game {
 
     addPlayer(id: string, team: Team): void {
         const player = new Player();
-
-        const spawnX = this.getTeamSpawnX(team);
-        const centerY = Field.WORLD_MARGIN_Y + Field.PITCH_HEIGHT / 2;
 
         // Place the newly added player without moving active teammates (important
         // for mid-match reconnects), while ensuring multiple players on the same
@@ -147,13 +115,8 @@ export class Game {
                 existingTeamCount++;
             }
         }
-        const initialOffsets = [0, -70, 70, -140, 140];
-        const yOffset =
-            initialOffsets[existingTeamCount] ??
-            ((existingTeamCount % 2 === 0 ? 1 : -1) *
-                Math.min(200, existingTeamCount * 40));
-
-        player.physicsPosition = new Vector2(spawnX, centerY + yOffset);
+        const spawn = this.field.getLateJoinSpawnPosition(team, existingTeamCount);
+        player.physicsPosition = new Vector2(spawn.x, spawn.y);
 
         this.players.set(id, {
             id,
@@ -227,10 +190,7 @@ export class Game {
     }
 
     private resetBallToCenter(): void {
-        this.ball.physicsPosition = new Vector2(
-            Field.WORLD_MARGIN_X + Field.PITCH_WIDTH / 2,
-            Field.WORLD_MARGIN_Y + Field.PITCH_HEIGHT / 2
-        );
+        this.ball.physicsPosition = this.field.getBallKickoffPosition();
         this.ball.velocity = new Vector2();
     }
 
@@ -272,65 +232,7 @@ export class Game {
     }
 
     private containBallInsidePitchOrGoal(): void {
-        const { x, y } = this.ball.physicsPosition;
-        if (!Number.isFinite(x) || !Number.isFinite(y)) {
-            this.resetBallToCenter();
-            return;
-        }
-
-        const r = Ball.BALL_RADIUS;
-        const left = Field.WORLD_MARGIN_X;
-        const right = left + Field.PITCH_WIDTH;
-        const top = Field.WORLD_MARGIN_Y;
-        const bottom = top + Field.PITCH_HEIGHT;
-        const goalTop = top + (Field.PITCH_HEIGHT - Field.GOAL_WIDTH) / 2;
-        const goalBottom = goalTop + Field.GOAL_WIDTH;
-
-        const inGoalMouthY = y >= goalTop + r && y <= goalBottom - r;
-        const minX = inGoalMouthY ? left - Field.GOAL_DEPTH + r : left + r;
-        const maxX = inGoalMouthY ? right + Field.GOAL_DEPTH - r : right - r;
-        const clampedX = Math.max(minX, Math.min(maxX, x));
-
-        const inGoalPocket = clampedX < left + r || clampedX > right - r;
-        const minY = inGoalPocket ? goalTop + r : top + r;
-        const maxY = inGoalPocket ? goalBottom - r : bottom - r;
-        const clampedY = Math.max(minY, Math.min(maxY, y));
-
-        let vx = this.ball.velocity.x;
-        let vy = this.ball.velocity.y;
-        if (clampedX !== x) {
-            vx =
-                clampedX > x
-                    ? Math.abs(vx) * Game.WALL_RESTITUTION
-                    : -Math.abs(vx) * Game.WALL_RESTITUTION;
-        }
-        if (clampedY !== y) {
-            vy =
-                clampedY > y
-                    ? Math.abs(vy) * Game.WALL_RESTITUTION
-                    : -Math.abs(vy) * Game.WALL_RESTITUTION;
-        }
-
-        this.ball.physicsPosition = new Vector2(clampedX, clampedY);
-        this.ball.velocity = new Vector2(vx, vy);
-
-        const cornerCentre = Field.cornerCentreFor(this.ball.physicsPosition);
-        const toCentre = cornerCentre?.sub(this.ball.physicsPosition);
-        const behindCorner =
-            toCentre === undefined ? 0 : toCentre.length() + r - Field.CORNER_RADIUS;
-        if (toCentre !== undefined && behindCorner > 0) {
-            const inward = toCentre.normalize();
-            this.ball.physicsPosition = this.ball.physicsPosition.add(
-                inward.scale(behindCorner)
-            );
-            const outwardSpeed = -this.ball.velocity.dot(inward);
-            if (outwardSpeed > 0) {
-                this.ball.velocity = this.ball.velocity.add(
-                    inward.scale(outwardSpeed * (1 + Game.WALL_RESTITUTION))
-                );
-            }
-        }
-        this.ball.clampSpeed();
+        this.field.containBall(this.ball, Game.WALL_RESTITUTION);
     }
 
     private resetAfterGoal() {
@@ -419,7 +321,7 @@ export class Game {
                 dt,
                 Game.WALL_RESTITUTION,
                 () => {
-                    goal = GoalDetector.checkGoal(this.ball);
+                    goal = GoalDetector.checkGoal(this.ball, this.field);
                     return goal !== null;
                 }
             );
@@ -444,7 +346,7 @@ export class Game {
             for (const playerData of contactOrder) {
                 const input = inputs.get(playerData.id) ?? this.getNeutralInput();
 
-                const ballWasInside = Field.isPointInsideArena(
+                const ballWasInside = this.field.isPointInsideArena(
                     this.ball.physicsPosition
                 );
                 CollisionSystem.resolveBodyCollision(
@@ -456,7 +358,7 @@ export class Game {
                 // across an outer boundary line before wall resolution runs.
                 if (
                     ballWasInside &&
-                    !Field.isPointInsideArena(this.ball.physicsPosition)
+                    !this.field.isPointInsideArena(this.ball.physicsPosition)
                 ) {
                     this.containBallInsidePitchOrGoal();
                 }
@@ -473,12 +375,12 @@ export class Game {
             CollisionSystem.resolveBallBoundaryCollision(this.ball, this.field.boundary, Game.WALL_RESTITUTION);
 
             if (goal === null) {
-                goal = GoalDetector.checkGoal(this.ball);
+                goal = GoalDetector.checkGoal(this.ball, this.field);
             }
 
             if (goal !== null) {
                 this.handleGoal(goal);
-            } else if (!Field.isPointInsideArena(this.ball.physicsPosition)) {
+            } else if (!this.field.isPointInsideArena(this.ball.physicsPosition)) {
                 // Fail-safe recovery: if the ball ever ends up outside the playable
                 // pitch and goal pockets without scoring, return it to center spot.
                 this.resetBallToCenter();

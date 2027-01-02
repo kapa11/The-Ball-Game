@@ -3,7 +3,8 @@ import { GameState } from "../../../shared/game/game/GameState.ts";
 import type { SimulationSnapshot } from "../../../shared/game/game/SimulationSnapshot.ts";
 import { Vector2 } from "../../../shared/game/math/Vector2.ts";
 import { Ball } from "../../../shared/game/objects/Ball.ts";
-import { Field } from "../../../shared/game/objects/Field.ts";
+import { createField } from "../../../shared/game/objects/createField.ts";
+import type { PlayField } from "../../../shared/game/objects/PlayField.ts";
 import { Player } from "../../../shared/game/objects/Player.ts";
 import { CollisionSystem } from "../../../shared/game/physics/CollisionSystem.ts";
 import {
@@ -32,6 +33,8 @@ export interface LocalBallShadowOptions {
     blendOuterRadius?: number;
     /** Maximum slew rate (alpha units / second) for proximity blend transitions. Default: 4.0 (250 ms full ramp). */
     blendMaxRatePerSec?: number;
+    /** Playing field used for ball boundary collision and visual clamping. Defaults to RegularField. */
+    field?: PlayField;
 }
 
 export interface LocalBallShadowMetrics {
@@ -63,16 +66,6 @@ const DEFAULT_BLEND_INNER_RADIUS = 100;
 const DEFAULT_BLEND_OUTER_RADIUS = 220;
 const DEFAULT_BLEND_MAX_RATE_PER_SEC = 4.0;
 
-const PITCH_MIN_X = Field.WORLD_MARGIN_X;
-const PITCH_MAX_X = Field.WORLD_MARGIN_X + Field.PITCH_WIDTH;
-const PITCH_MIN_Y = Field.WORLD_MARGIN_Y;
-const PITCH_MAX_Y = Field.WORLD_MARGIN_Y + Field.PITCH_HEIGHT;
-const GOAL_LEFT_BACK_X = PITCH_MIN_X - Field.GOAL_DEPTH;
-const GOAL_RIGHT_BACK_X = PITCH_MAX_X + Field.GOAL_DEPTH;
-const GOAL_TOP_Y =
-    Field.WORLD_MARGIN_Y + (Field.PITCH_HEIGHT - Field.GOAL_WIDTH) / 2;
-const GOAL_BOTTOM_Y = GOAL_TOP_Y + Field.GOAL_WIDTH;
-
 function clamp(value: number, min: number, max: number): number {
     return value < min ? min : value > max ? max : value;
 }
@@ -87,54 +80,6 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
     }
     const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
     return t * t * (3 - 2 * t);
-}
-
-/**
- * Clamps a rendered ball position against the arena and goal-pocket walls,
- * anchored from the shadow simulation position so visual smoothing, sub-step
- * preview, or contact de-penetration can never draw the ball outside the pitch
- * or goal nets.
- */
-function clampRenderedBallPosition(
-    simX: number,
-    simY: number,
-    renderX: number,
-    renderY: number
-): { x: number; y: number } {
-    const r = Ball.BALL_RADIUS;
-    const pitchLeft = PITCH_MIN_X + r;
-    const pitchRight = PITCH_MAX_X - r;
-    const pitchTop = PITCH_MIN_Y + r;
-    const pitchBottom = PITCH_MAX_Y - r;
-    const goalLeftBack = GOAL_LEFT_BACK_X + r;
-    const goalRightBack = GOAL_RIGHT_BACK_X - r;
-    const goalTop = GOAL_TOP_Y + r;
-    const goalBottom = GOAL_BOTTOM_Y - r;
-
-    const simInGoalPocket = simX < pitchLeft || simX > pitchRight;
-    if (simInGoalPocket) {
-        const clampedX = clamp(renderX, goalLeftBack, goalRightBack);
-        const stillInGoal = clampedX < pitchLeft || clampedX > pitchRight;
-        const clampedY = stillInGoal
-            ? clamp(renderY, goalTop, goalBottom)
-            : clamp(renderY, pitchTop, pitchBottom);
-        return { x: clampedX, y: clampedY };
-    }
-
-    const simInGoalMouthY = simY >= goalTop && simY <= goalBottom;
-    const enteringGoalPocket = renderX < pitchLeft || renderX > pitchRight;
-    if (enteringGoalPocket && simInGoalMouthY) {
-        return {
-            x: clamp(renderX, goalLeftBack, goalRightBack),
-            y: clamp(renderY, goalTop, goalBottom),
-        };
-    }
-
-    return Field.clampToRoundedCorner(
-        clamp(renderX, pitchLeft, pitchRight),
-        clamp(renderY, pitchTop, pitchBottom),
-        r
-    );
 }
 
 /**
@@ -168,7 +113,7 @@ export class LocalBallShadow {
     private readonly blendOuterRadius: number;
     private readonly blendMaxRatePerSec: number;
 
-    private readonly field = new Field();
+    private readonly field: PlayField;
     private readonly ball = new Ball();
 
     private initialized = false;
@@ -258,6 +203,7 @@ export class LocalBallShadow {
             options.visualOffsetEpsilon ?? DEFAULT_VISUAL_OFFSET_EPSILON
         );
         this.visualOffsetEpsilonSq = epsilon * epsilon;
+        this.field = options.field ?? createField();
         this.maxContactPush = Math.max(
             0,
             options.maxContactPush ?? DEFAULT_MAX_CONTACT_PUSH
@@ -760,13 +706,16 @@ export class LocalBallShadow {
                 const rawY = baseBall.y * invAlpha + this.lastRenderedY * alpha;
                 // Choose an alpha-independent anchor so crossing alpha = 0.5 near
                 // a goalpost corner never switches clamping modes discontinuously.
-                const pitchLeft = PITCH_MIN_X + Ball.BALL_RADIUS;
-                const pitchRight = PITCH_MAX_X - Ball.BALL_RADIUS;
-                const shadowInGoal =
-                    this.simPreviewX < pitchLeft ||
-                    this.simPreviewX > pitchRight;
-                const baseInGoal =
-                    baseBall.x < pitchLeft || baseBall.x > pitchRight;
+                const shadowInGoal = this.field.isInsideGoalPocket(
+                    this.simPreviewX,
+                    this.simPreviewY,
+                    Ball.BALL_RADIUS
+                );
+                const baseInGoal = this.field.isInsideGoalPocket(
+                    baseBall.x,
+                    baseBall.y,
+                    Ball.BALL_RADIUS
+                );
                 const anchorX = shadowInGoal
                     ? this.simPreviewX
                     : baseInGoal
@@ -777,11 +726,12 @@ export class LocalBallShadow {
                     : baseInGoal
                       ? baseBall.y
                       : this.simPreviewY;
-                const clamped = clampRenderedBallPosition(
+                const clamped = this.field.clampVisualPoint(
                     anchorX,
                     anchorY,
                     rawX,
-                    rawY
+                    rawY,
+                    Ball.BALL_RADIUS
                 );
                 outX = clamped.x;
                 outY = clamped.y;
@@ -876,11 +826,12 @@ export class LocalBallShadow {
         const previewVx = vx * scale;
         const previewVy = vy * scale;
 
-        const clamped = clampRenderedBallPosition(
+        const clamped = this.field.clampVisualPoint(
             bx,
             by,
             bx + previewVx * remainderSec,
-            by + previewVy * remainderSec
+            by + previewVy * remainderSec,
+            Ball.BALL_RADIUS
         );
         this.simPreviewX = clamped.x;
         this.simPreviewY = clamped.y;
@@ -889,17 +840,19 @@ export class LocalBallShadow {
     }
 
     private updateRenderedCoords(): void {
-        const clampedBase = clampRenderedBallPosition(
+        const clampedBase = this.field.clampVisualPoint(
             this.simPreviewX,
             this.simPreviewY,
             this.simPreviewX + this.visualOffsetX,
-            this.simPreviewY + this.visualOffsetY
+            this.simPreviewY + this.visualOffsetY,
+            Ball.BALL_RADIUS
         );
-        const clampedFinal = clampRenderedBallPosition(
+        const clampedFinal = this.field.clampVisualPoint(
             this.simPreviewX,
             this.simPreviewY,
             clampedBase.x + this.contactOffsetX,
-            clampedBase.y + this.contactOffsetY
+            clampedBase.y + this.contactOffsetY,
+            Ball.BALL_RADIUS
         );
 
         this.lastBaseRenderedX = clampedBase.x;

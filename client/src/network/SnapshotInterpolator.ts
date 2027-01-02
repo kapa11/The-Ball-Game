@@ -1,7 +1,8 @@
 import { GameState } from "../../../shared/game/game/GameState.ts";
 import type { SimulationSnapshot } from "../../../shared/game/game/SimulationSnapshot.ts";
 import { Ball } from "../../../shared/game/objects/Ball.ts";
-import { Field } from "../../../shared/game/objects/Field.ts";
+import { createField } from "../../../shared/game/objects/createField.ts";
+import type { PlayField } from "../../../shared/game/objects/PlayField.ts";
 import { Player } from "../../../shared/game/objects/Player.ts";
 
 export interface SnapshotInterpolatorOptions {
@@ -17,6 +18,8 @@ export interface SnapshotInterpolatorOptions {
     clockGapDriftMs?: number;
     /** Expected server simulation tick rate for fallback timestamp synthesis. Default: 60 Hz. */
     serverTickRate?: number;
+    /** Playing field used to clamp extrapolated visual positions. Defaults to RegularField. */
+    field?: PlayField;
 }
 
 export interface SnapshotInterpolatorMetrics {
@@ -67,64 +70,8 @@ const DEFAULT_TELEPORT_THRESHOLD = 150;
 const DEFAULT_CLOCK_GAP_DRIFT_MS = 0.15;
 const DEFAULT_SERVER_TICK_RATE = 60;
 
-const MIN_X = Field.WORLD_MARGIN_X - Field.GOAL_DEPTH;
-const MAX_X = Field.WORLD_MARGIN_X + Field.PITCH_WIDTH + Field.GOAL_DEPTH;
-const PITCH_MIN_X = Field.WORLD_MARGIN_X;
-const PITCH_MAX_X = Field.WORLD_MARGIN_X + Field.PITCH_WIDTH;
-const PITCH_MIN_Y = Field.WORLD_MARGIN_Y;
-const PITCH_MAX_Y = Field.WORLD_MARGIN_Y + Field.PITCH_HEIGHT;
-const GOAL_TOP_Y =
-    Field.WORLD_MARGIN_Y + (Field.PITCH_HEIGHT - Field.GOAL_WIDTH) / 2;
-const GOAL_BOTTOM_Y = GOAL_TOP_Y + Field.GOAL_WIDTH;
-
 function clamp(value: number, min: number, max: number): number {
     return value < min ? min : value > max ? max : value;
-}
-
-function clampEntityPosition(
-    originX: number,
-    originY: number,
-    nextX: number,
-    nextY: number,
-    radius: number
-): { x: number; y: number } {
-    const pitchLeft = PITCH_MIN_X + radius;
-    const pitchRight = PITCH_MAX_X - radius;
-    const pitchTop = PITCH_MIN_Y + radius;
-    const pitchBottom = PITCH_MAX_Y - radius;
-    const goalLeftBack = MIN_X + radius;
-    const goalRightBack = MAX_X - radius;
-    const goalTop = GOAL_TOP_Y + radius;
-    const goalBottom = GOAL_BOTTOM_Y - radius;
-
-    const startedInGoalPocket =
-        originX < pitchLeft || originX > pitchRight;
-    const startedInGoalMouthY =
-        originY >= goalTop && originY <= goalBottom;
-
-    if (startedInGoalPocket) {
-        const clampedX = clamp(nextX, goalLeftBack, goalRightBack);
-        const stillInGoalPocket =
-            clampedX < pitchLeft || clampedX > pitchRight;
-        const clampedY = stillInGoalPocket
-            ? clamp(nextY, goalTop, goalBottom)
-            : clamp(nextY, pitchTop, pitchBottom);
-        return { x: clampedX, y: clampedY };
-    }
-
-    const enteringGoalPocket = nextX < pitchLeft || nextX > pitchRight;
-    if (enteringGoalPocket && startedInGoalMouthY) {
-        return {
-            x: clamp(nextX, goalLeftBack, goalRightBack),
-            y: clamp(nextY, goalTop, goalBottom),
-        };
-    }
-
-    return Field.clampToRoundedCorner(
-        clamp(nextX, pitchLeft, pitchRight),
-        clamp(nextY, pitchTop, pitchBottom),
-        radius
-    );
 }
 
 /**
@@ -147,6 +94,7 @@ export class SnapshotInterpolator {
     private readonly teleportThresholdSq: number;
     private readonly clockGapDriftMs: number;
     private readonly fallbackTickDurationMs: number;
+    private readonly field: PlayField;
 
     private readonly buffer: BufferedSnapshot[] = [];
     private lastAcceptedTick = -1;
@@ -198,6 +146,7 @@ export class SnapshotInterpolator {
         );
         const tickRate = options.serverTickRate ?? DEFAULT_SERVER_TICK_RATE;
         this.fallbackTickDurationMs = 1000 / tickRate;
+        this.field = options.field ?? createField();
     }
 
     public getBufferedCount(): number {
@@ -575,7 +524,7 @@ export class SnapshotInterpolator {
         for (let i = 0; i < source.players.length; i++) {
             const p = source.players[i];
             const out = this.acquireOutputPlayer(i);
-            const clamped = clampEntityPosition(
+            const clamped = this.field.clampVisualPoint(
                 p.x,
                 p.y,
                 p.x + p.vx * extrapSec,
@@ -593,7 +542,7 @@ export class SnapshotInterpolator {
             this.outputPlayers[i] = out;
         }
 
-        const clampedBall = clampEntityPosition(
+        const clampedBall = this.field.clampVisualPoint(
             source.ball.x,
             source.ball.y,
             source.ball.x + source.ball.vx * extrapSec,
