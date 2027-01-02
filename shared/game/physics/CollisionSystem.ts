@@ -1,8 +1,6 @@
 import { Ball } from "../objects/Ball.ts";
 import { Boundary } from "./boundary/Boundary.ts";
-import { LineSegment } from "./boundary/LineSegment.ts";
-import { Collision } from "./Collision.ts";
-import { closestPointOnLineSegment } from "./geometry/ClosestPoint.ts";
+import type { BoundaryContact } from "./boundary/BoundaryShape.ts";
 import { PhysicsBody } from "./PhysicsBody.ts";
 
 export class CollisionSystem {
@@ -71,17 +69,19 @@ export class CollisionSystem {
             }
     }
 
-    static resolveBodyBoundaryCollision(body: PhysicsBody, boundary: Boundary, restitution: number): void {
-        for (const shape of boundary.shapes) {
-
-            let collision: Collision | null = null;
-
-            if (shape instanceof LineSegment) {
-                collision = this.checkLineSegmentCollision(body, shape);
-            }
-
-            if (collision !== null) {
-                this.resolveBoundaryCollision(body, collision, restitution);
+    static resolveBodyBoundaryCollision(
+        body: PhysicsBody,
+        boundary: Boundary,
+        restitution: number
+    ): void {
+        const shapes = boundary.shapes;
+        for (let i = 0; i < shapes.length; i++) {
+            const contact = shapes[i].computeContact(
+                body.physicsPosition,
+                body.radius
+            );
+            if (contact !== null) {
+                this.resolveBoundaryCollision(body, contact, restitution);
             }
         }
     }
@@ -124,41 +124,23 @@ export class CollisionSystem {
         }
     }
 
-    private static checkLineSegmentCollision(body: PhysicsBody, segment: LineSegment): Collision | null {
-
-        const closestPoint = closestPointOnLineSegment(body.physicsPosition, segment);
-
-        const distanceVector = body.physicsPosition.sub(closestPoint);
-
-        const distanceSquared = distanceVector.lengthSq();
-
-        if (distanceSquared > body.radius * body.radius) {
-            return null;
-        }
-
-        const distance = Math.sqrt(distanceSquared);
-
-        if (distance === 0) {
-            return null;
-        }
-
-        const normal = distanceVector.normalize();
-
-        const penetration = body.radius - distance;
-
-        return new Collision(segment, closestPoint, normal, penetration);
-    }
-
-    private static resolveBoundaryCollision(body: PhysicsBody, collision: Collision, restitution: number): void {
-
+    private static resolveBoundaryCollision(
+        body: PhysicsBody,
+        contact: BoundaryContact,
+        restitution: number
+    ): void {
         // De-penetration
-        body.physicsPosition = body.physicsPosition.add(collision.normal.scale(collision.penetration));
+        body.physicsPosition = body.physicsPosition.add(
+            contact.normal.scale(contact.penetration)
+        );
 
         // Collision response
-        const velocityAlongNormal = body.velocity.dot(collision.normal);
+        const velocityAlongNormal = body.velocity.dot(contact.normal);
 
         if (velocityAlongNormal < 0) {
-            body.velocity = body.velocity.sub(collision.normal.scale((1 + restitution) * velocityAlongNormal));
+            body.velocity = body.velocity.sub(
+                contact.normal.scale((1 + restitution) * velocityAlongNormal)
+            );
         }
     }
 
