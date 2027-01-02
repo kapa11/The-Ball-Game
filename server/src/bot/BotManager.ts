@@ -818,13 +818,26 @@ export function computeRecoverWaypoint(
     const candB = ballPos.add(perpB.scale(radius)).sub(fwd.scale(24));
 
     const scoreCandidate = (p: Vector2): number => {
-        const wallMargin = Math.min(
-            p.x - playerMinX,
-            playerMaxX - p.x,
-            p.y - playerMinY,
-            playerMaxY - p.y
-        );
-        const penalty = wallMargin < 15 ? 400 : 0;
+        let nearWall: boolean;
+        if (field.hasFlatEndlines) {
+            const wallMargin = Math.min(
+                p.x - playerMinX,
+                playerMaxX - p.x,
+                p.y - playerMinY,
+                playerMaxY - p.y
+            );
+            nearWall = wallMargin < 15;
+        } else {
+            // Curved fields (e.g. EllipticalField): check true field-aware clearance
+            // rather than rectangular AABB bounds so detours arc inward away from
+            // curved walls instead of clipping into them.
+            const insetPoint = field.clampPlayablePoint(
+                p,
+                PLAYER_WALL_MARGIN + 15
+            );
+            nearWall = insetPoint.sub(p).lengthSq() > 1e-6;
+        }
+        const penalty = nearWall ? 400 : 0;
         return p.sub(botPos).length() + penalty;
     };
 

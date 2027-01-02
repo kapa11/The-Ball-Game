@@ -49,7 +49,8 @@ export interface GoalGeometry {
  * crowd layout, and pitch markings).
  */
 export interface PlayField {
-    readonly id: FieldId;
+    /** Field identifier (e.g. `"regular"`, `"elliptical"`). */
+    readonly id: string;
     readonly center: Vector2;
     /** Bounding box of the playable pitch (excluding goal pockets). */
     readonly playableBounds: RectBounds;
