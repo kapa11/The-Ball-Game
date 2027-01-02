@@ -35,6 +35,10 @@ const LOBBY_UI_PATH = path.resolve(
     __dirname,
     "../../../client/src/lobby/RoomLobbyUI.ts"
 );
+const STYLE_CSS_PATH = path.resolve(
+    __dirname,
+    "../../../client/src/style.css"
+);
 
 type TestMultiFieldId = "regular" | "elliptical" | "oval";
 const TEST_MULTI_FIELD_IDS: readonly TestMultiFieldId[] = [
@@ -723,6 +727,50 @@ describe("Stage 4 — Field Selection & Protocol Integration", () => {
                 lobbySrc.includes("updateRoomSettings({\r\n                        fieldId:") ||
                 lobbySrc.includes("fieldId: request.fieldId"),
             "RoomLobbyUI.sendFieldId should send partial { fieldId } update"
+        );
+    });
+
+    it("keeps lobby field selector CSS isolated from .tbg-page-field form inputs", () => {
+        const lobbySrc = fs.readFileSync(LOBBY_UI_PATH, "utf8");
+        assert.ok(
+            lobbySrc.includes('class="tbg-page-field-selector"'),
+            "RoomLobbyUI should use dedicated .tbg-page-field-selector class"
+        );
+        assert.equal(
+            /\bclass="[^"]*\btbg-page-field\b(?![-\w])/.test(lobbySrc),
+            false,
+            "RoomLobbyUI must not reuse .tbg-page-field form input class"
+        );
+
+        const css = fs.readFileSync(STYLE_CSS_PATH, "utf8");
+        const topLevelFieldBlocks = [
+            ...css.matchAll(/^\.tbg-page-field\s*\{([^}]*)\}/gm),
+        ];
+        assert.equal(
+            topLevelFieldBlocks.length,
+            1,
+            "style.css must define only one top-level .tbg-page-field layout rule"
+        );
+        assert.ok(
+            /display\s*:\s*grid\s*;/.test(topLevelFieldBlocks[0][1]),
+            ".tbg-page-field must preserve display: grid so form labels stay above inputs"
+        );
+        assert.equal(
+            /display\s*:\s*flex\s*;/.test(topLevelFieldBlocks[0][1]),
+            false,
+            ".tbg-page-field must not be overridden with display: flex"
+        );
+        const selectorBlocks = [
+            ...css.matchAll(/^\.tbg-page-field-selector\s*\{([^}]*)\}/gm),
+        ];
+        assert.equal(
+            selectorBlocks.length,
+            1,
+            "style.css must define .tbg-page-field-selector for the lobby field picker"
+        );
+        assert.ok(
+            /display\s*:\s*flex\s*;/.test(selectorBlocks[0][1]),
+            ".tbg-page-field-selector should use display: flex"
         );
     });
 });

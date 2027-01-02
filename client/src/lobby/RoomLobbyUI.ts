@@ -346,7 +346,7 @@ export class RoomLobbyUI {
             right: team("BLUE"),
             lowLeft: rule("length"),
             low: `
-                <div class="tbg-page-field tbg-page-field--selector" role="group" aria-label="Playing field">
+                <div class="tbg-page-field-selector" role="group" aria-label="Playing field">
                     <span class="tbg-page-rule" id="tbg-field-label">Field</span>
                     <div class="tbg-page-options tbg-page-field-options" id="tbg-field-options">
                         ${SUPPORTED_FIELD_IDS.map(
