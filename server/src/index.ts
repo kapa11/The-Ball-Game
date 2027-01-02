@@ -610,6 +610,7 @@ io.on("connection", async (socket) => {
                       durationSeconds?: unknown;
                       goalLimit?: unknown;
                       fillWithBots?: unknown;
+                      fieldId?: unknown;
                   })
                 : {};
 
@@ -701,6 +702,7 @@ io.on("connection", async (socket) => {
                         matchId: createdMatch.matchId,
                         status: matchSummary.status,
                         team: participant.team,
+                        fieldId: matchSummary.settings.fieldId,
                         players: matchSummary.players,
                         controlledEntityId:
                             controlState?.controlledEntityId ??
@@ -714,6 +716,7 @@ io.on("connection", async (socket) => {
             const startingPayload: RoomMatchStartingPayload = {
                 room: updatedRoom,
                 matchId: createdMatch.matchId,
+                fieldId: createdMatch.settings.fieldId,
             };
             io.to(roomChannel(prepared.roomId)).emit(
                 "room:matchStarting",
@@ -808,6 +811,7 @@ io.on("connection", async (socket) => {
                     matchId: match.matchId,
                     status: match.status,
                     team: participant.team,
+                    fieldId: match.settings.fieldId,
                     players: match.players,
                     controlledEntityId:
                         controlState?.controlledEntityId ?? playerId,
@@ -818,6 +822,7 @@ io.on("connection", async (socket) => {
                 const startingPayload: RoomMatchStartingPayload = {
                     room: restoredRoom,
                     matchId: match.matchId,
+                    fieldId: match.settings.fieldId,
                 };
                 socket.emit("room:matchStarting", startingPayload);
 

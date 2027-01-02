@@ -1,3 +1,11 @@
+import { DEFAULT_FIELD_ID } from "./game/objects/createField.ts";
+import {
+    SUPPORTED_FIELD_IDS,
+    type FieldId,
+} from "./game/objects/PlayField.ts";
+
+export { DEFAULT_FIELD_ID, SUPPORTED_FIELD_IDS, type FieldId };
+
 export type PlayerInput = {
     up: boolean;
     down: boolean;
@@ -41,6 +49,7 @@ export type MatchSettings = {
     durationSeconds: number;
     goalLimit: number;
     fillWithBots: boolean;
+    fieldId: FieldId;
 };
 
 export type GameSnapshot = {
@@ -98,6 +107,7 @@ export type MatchJoinedPayload = {
     matchId: string;
     status: MatchStatus;
     team: "RED" | "BLUE";
+    fieldId: FieldId;
     players: MatchParticipantPayload[];
     controlledEntityId?: string;
     controlEpoch?: number;
@@ -136,12 +146,14 @@ export type UpdateRoomSettingsRequest = {
     durationSeconds?: number;
     goalLimit?: number;
     fillWithBots?: boolean;
+    fieldId?: FieldId;
 };
 
 export type CreateRoomRequest = {
     roomName: string;
     password: string;
     maxPlayers: MaxPlayersOption;
+    fieldId?: FieldId;
 };
 
 export type JoinRoomRequest = {
@@ -160,6 +172,7 @@ export type SwitchTeamRequest = {
 export type RoomMatchStartingPayload = {
     room: RoomStatePayload;
     matchId: string;
+    fieldId: FieldId;
 };
 
 export type RoomActionAck<T = RoomStatePayload> =

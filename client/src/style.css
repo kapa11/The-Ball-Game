@@ -1310,6 +1310,19 @@ html[data-keys] .tbg-page button[aria-disabled="true"]:focus-visible {
   font-style: italic;
 }
 
+.tbg-page-field {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.6rem;
+  margin-bottom: 0.35rem;
+}
+
+.tbg-page-field-display {
+  font-size: 1rem;
+  line-height: 2rem;
+}
+
 .tbg-page-bots {
   display: flex;
   justify-content: center;

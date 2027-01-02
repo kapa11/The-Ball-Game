@@ -1,4 +1,5 @@
 import type {
+    FieldId,
     MatchAbandonedPayload,
     MatchJoinedPayload,
     MatchStatus,
@@ -8,10 +9,14 @@ import type {
     SwitchControlErrorCode,
 } from "../../shared/protocol.ts";
 import type { SimulationSnapshot } from "../../shared/game/game/SimulationSnapshot.ts";
-import { createField } from "../../shared/game/objects/createField.ts";
 import type { PlayField } from "../../shared/game/objects/PlayField.ts";
+import { isValidFieldId } from "../../shared/game/objects/createField.ts";
 
 import type { SocketClient } from "./network/SocketClient";
+import {
+    createClientFieldContext,
+    resolveClientFieldId,
+} from "./network/clientFieldContext";
 import {
     ClientPerfMonitor,
     type ClientNetworkMetricsSnapshot,
@@ -38,7 +43,6 @@ import { Input } from "./input/Input";
 import { InputTransmitter } from "./input/InputTransmitter";
 import { PlayerInputReader } from "./input/PlayerInputReader";
 
-import { createFieldVisualDefinition } from "./render/field/createFieldVisualDefinition";
 import type { FieldVisualDefinition } from "./render/field/FieldVisualDefinition";
 import { MatchScene } from "./render/match/MatchScene";
 import { PlayerNames } from "./render/match/PlayerNames";
@@ -128,23 +132,16 @@ export class GameClient {
             this.framePerfMonitor.handleVisibilityChange(document.hidden);
         }
     };
-    readonly field: PlayField = createField();
-    readonly fieldVisual: FieldVisualDefinition = createFieldVisualDefinition(
-        this.field
-    );
-    readonly localPlayerPredictor = new LocalPlayerPredictor({
-        field: this.field,
-    });
-    readonly localBallShadow = new LocalBallShadow({
-        field: this.field,
-    });
-    readonly snapshotInterpolator = new SnapshotInterpolator({
-        field: this.field,
-    });
+    readonly fieldId: FieldId;
+    readonly field: PlayField;
+    readonly fieldVisual: FieldVisualDefinition;
+    readonly localPlayerPredictor: LocalPlayerPredictor;
+    readonly localBallShadow: LocalBallShadow;
+    readonly snapshotInterpolator: SnapshotInterpolator;
     private readonly controlSwitcher: ClientControlSwitcher;
 
     /** What happens in the match, for the crowd and for sound later on. */
-    readonly events: StadiumEventBus = new StadiumEventBus(this.fieldVisual);
+    readonly events: StadiumEventBus;
     private readonly scene: MatchScene;
     private readonly names: PlayerNames;
     /** Only while the scene can't draw. */
@@ -171,7 +168,8 @@ export class GameClient {
         viewport: HTMLElement,
         socketClient: SocketClient,
         initialMatchId?: string,
-        callbacks: GameClientCallbacks = {}
+        callbacks: GameClientCallbacks = {},
+        initialFieldId?: FieldId
     ) {
         this.viewport = viewport;
         this.socketClient = socketClient;
@@ -180,12 +178,29 @@ export class GameClient {
         this.matchId = initialMatchId ?? null;
         this.matchStatus = initialMatchId ? "PLAYING" : "WAITING";
 
-        // Hydrate authoritative controlledEntityId and controlEpoch if matchJoined
+        // Hydrate authoritative controlledEntityId, controlEpoch, and fieldId if matchJoined
         // arrived before GameClient finished mounting (e.g., match start or reconnect).
         const cachedJoin = socketClient.getLastMatchJoined(initialMatchId);
         this.controlState.controlledEntityId =
             cachedJoin?.controlledEntityId ?? this.playerId;
         this.controlState.controlEpoch = cachedJoin?.controlEpoch ?? 0;
+
+        // Initialize all field-dependent subsystems strictly in dependency order:
+        // 1. field -> 2. fieldVisual -> 3. localPlayerPredictor -> 4. localBallShadow
+        // -> 5. snapshotInterpolator -> 6. events -> 7. rendering & gameplay consumers.
+        const resolvedFieldId = resolveClientFieldId({
+            cachedJoinFieldId: cachedJoin?.fieldId,
+            explicitFieldId: initialFieldId,
+            roomFieldId: socketClient.getRoom()?.settings?.fieldId,
+        });
+        const fieldCtx = createClientFieldContext(resolvedFieldId);
+        this.fieldId = fieldCtx.fieldId;
+        this.field = fieldCtx.field;
+        this.fieldVisual = fieldCtx.fieldVisual;
+        this.localPlayerPredictor = fieldCtx.localPlayerPredictor;
+        this.localBallShadow = fieldCtx.localBallShadow;
+        this.snapshotInterpolator = fieldCtx.snapshotInterpolator;
+        this.events = fieldCtx.events;
 
         // Set up bounded, sequenced input transmission and immediate blur/visibility flush
         // before registering SocketClient callbacks so listeners can safely reset them.
@@ -302,6 +317,17 @@ export class GameClient {
                 }
             }),
             this.socketClient.onMatchJoined((data: MatchJoinedPayload) => {
+                if (data.fieldId !== undefined) {
+                    if (!isValidFieldId(data.fieldId)) {
+                        console.warn(
+                            `[GameClient] Ignoring unsupported matchJoined fieldId "${String(data.fieldId)}" for match ${data.matchId}; keeping initialized field "${this.fieldId}".`
+                        );
+                    } else if (data.fieldId !== this.fieldId) {
+                        console.warn(
+                            `[GameClient] Authoritative matchJoined fieldId "${data.fieldId}" differs from initialized fieldId "${this.fieldId}" for match ${data.matchId}; keeping initialized field for active match.`
+                        );
+                    }
+                }
                 this.matchId = data.matchId;
                 this.matchStatus = data.status;
                 this.names.setPlayers(data.players);

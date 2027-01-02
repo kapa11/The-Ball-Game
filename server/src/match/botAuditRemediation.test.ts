@@ -1151,7 +1151,12 @@ describe("Audit Remediation — Coverage Gaps A, B, C, D", () => {
             status: "COMPLETED",
             redScore: 3,
             blueScore: 1,
-            settings: { durationSeconds: 300, goalLimit: 5, fillWithBots: true },
+            settings: {
+                durationSeconds: 300,
+                goalLimit: 5,
+                fillWithBots: true,
+                fieldId: "regular",
+            },
             createdAt: now,
             startedAt: now,
             endedAt: new Date(now.getTime() + 60_000),

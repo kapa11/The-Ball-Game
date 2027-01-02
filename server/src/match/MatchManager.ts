@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { Game } from "../../../shared/game/Game.ts";
 import { GameState } from "../../../shared/game/game/GameState.ts";
+import { normalizeFieldId } from "../../../shared/game/objects/createField.ts";
 import type { PlayerInputs, Team } from "../../../shared/game/game/PlayerData.ts";
 import type { SimulationSnapshot } from "../../../shared/game/game/SimulationSnapshot.ts";
 import {
@@ -380,6 +381,7 @@ export class MatchManager {
                 settings?.durationSeconds ?? this.matchDurationSeconds,
             goalLimit: settings?.goalLimit ?? this.goalLimit,
             fillWithBots: settings?.fillWithBots ?? DEFAULT_FILL_WITH_BOTS,
+            fieldId: normalizeFieldId(settings?.fieldId),
         });
 
         const monoNow = this.monotonicNow();
@@ -391,6 +393,7 @@ export class MatchManager {
                 matchDuration: lockedSettings.durationSeconds,
                 goalLimit: lockedSettings.goalLimit,
                 goalPauseDuration: this.goalPauseDurationSeconds,
+                fieldId: lockedSettings.fieldId,
             }),
             inputs: new Map<string, PlayerInput>(),
             lastRawKickState: new Map<string, boolean>(),

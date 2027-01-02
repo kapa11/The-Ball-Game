@@ -3,6 +3,8 @@ import "@fontsource/chakra-petch/500.css";
 import "@fontsource/chakra-petch/700.css";
 import "@fontsource/orbitron/400.css";
 import "./style.css";
+import { pickFirstValidFieldId } from "./network/clientFieldContext";
+import type { FieldId } from "../../shared/protocol.ts";
 import { GameClient } from "./GameClient";
 import { runEveryFrame } from "./frameLoop";
 import { auth } from "./auth/auth";
@@ -57,7 +59,8 @@ function formatMatchClock(remainingSeconds: number): string {
 function startGame(
     user: AuthenticatedUser,
     room: RoomSessionState,
-    matchId: string
+    matchId: string,
+    explicitFieldId?: FieldId
 ): void {
     if (gameStarted) return;
     closeScreen();
@@ -224,7 +227,12 @@ function startGame(
         onNewMatch: (nextRoom, nextMatchId) => {
             if (isLeaving) return;
             teardownGame();
-            startGame(user, nextRoom, nextMatchId);
+            startGame(
+                user,
+                nextRoom,
+                nextMatchId,
+                nextRoom.settings?.fieldId
+            );
         },
         onMenu: () => {
             if (isLeaving) return;
@@ -283,7 +291,15 @@ function startGame(
         }
     });
 
-    gameClient = new GameClient(gameViewport, socketClient, matchId, {
+    const explicitCandidateFieldId = pickFirstValidFieldId([
+        explicitFieldId,
+        room.settings?.fieldId,
+    ]);
+    gameClient = new GameClient(
+        gameViewport,
+        socketClient,
+        matchId,
+        {
         onControlChanged: (info) => {
             if (tornDown || !controlLabelEl) return;
             if (!showBotSwitchHint && !info.isBotEntity) {
@@ -383,7 +399,15 @@ function startGame(
             const stopListening = socketClient.onMatchStarting((next) => {
                 if (next.matchId === info.matchId || isLeaving) return;
                 teardownGame();
-                startGame(user, next.room, next.matchId);
+                startGame(
+                    user,
+                    next.room,
+                    next.matchId,
+                    pickFirstValidFieldId([
+                        next.fieldId,
+                        next.room.settings?.fieldId,
+                    ])
+                );
             });
             stopEnding = () => {
                 stopWords();
@@ -391,7 +415,7 @@ function startGame(
             };
             gameClient?.celebrate(winner, Math.max(redScore, blueScore) >= lastRenderedLimit);
         },
-    });
+    }, explicitCandidateFieldId);
 
     stopFrames = runEveryFrame((dt) => {
         if (!gameClient) return;
@@ -519,7 +543,12 @@ function showDashboard(
             if (roomState.status === "IN_MATCH" && roomState.matchId) {
                 cleanupDashboardListeners();
                 dashboardUI.destroy();
-                startGame(user, roomState, roomState.matchId);
+                startGame(
+                    user,
+                    roomState,
+                    roomState.matchId,
+                    roomState.settings.fieldId
+                );
                 return;
             }
 
@@ -528,12 +557,19 @@ function showDashboard(
             showRoomLobby(user, roomState);
         });
 
-        unsubRestoredMatch = socketClient.onMatchStarting(({ room, matchId }) => {
-            if (dashboardUI.signingOut) return;
-            cleanupDashboardListeners();
-            dashboardUI.destroy();
-            startGame(user, room, matchId);
-        });
+        unsubRestoredMatch = socketClient.onMatchStarting(
+            ({ room, matchId, fieldId }) => {
+                if (dashboardUI.signingOut) return;
+                cleanupDashboardListeners();
+                dashboardUI.destroy();
+                startGame(
+                    user,
+                    room,
+                    matchId,
+                    pickFirstValidFieldId([fieldId, room.settings?.fieldId])
+                );
+            }
+        );
     };
     if (leaving) void leaving.then(watchForRoom);
     else watchForRoom();
@@ -554,9 +590,9 @@ function showRoomLobby(
         socketClient,
         initialRoomState,
         {
-            onMatchStarting: (roomState, matchId) => {
+            onMatchStarting: (roomState, matchId, fieldId) => {
                 lobbyUI.destroy();
-                startGame(user, roomState, matchId);
+                startGame(user, roomState, matchId, fieldId);
             },
             onLeaveMatch: () => {
                 lobbyUI.destroy();

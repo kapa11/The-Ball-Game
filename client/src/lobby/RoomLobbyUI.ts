@@ -1,13 +1,18 @@
+import { isValidFieldId } from "../../../shared/game/objects/createField.ts";
 import {
     MAX_GOAL_LIMIT,
     MAX_MATCH_DURATION_SECONDS,
     MIN_GOAL_LIMIT,
     MIN_MATCH_DURATION_SECONDS,
+    SUPPORTED_FIELD_IDS,
+    type FieldId,
     type MatchSettings,
 } from "../../../shared/protocol.ts";
 import { auth } from "../auth/auth";
 import type { AuthenticatedUser } from "../auth/AuthUI";
+import { pickFirstValidFieldId } from "../network/clientFieldContext";
 import type { SocketClient } from "../network/SocketClient";
+import { LobbyFieldSelectionController } from "./LobbyFieldSelectionController";
 import {
     TEAM_NAMES,
     type RoomPlayer,
@@ -21,6 +26,10 @@ import { escapeHtml } from "../ui/list";
 import { frame } from "../ui/page";
 
 const TEAMS: readonly RoomTeam[] = ["RED", "BLUE"];
+
+const FIELD_LABELS: Record<FieldId, string> = {
+    regular: "Regular Field",
+};
 
 type RuleName = "length" | "goals";
 
@@ -86,7 +95,8 @@ export class RoomLobbyUI {
     private returnTimeout: number | null = null;
     private readonly onMatchStarting: (
         state: RoomSessionState,
-        matchId: string
+        matchId: string,
+        fieldId?: FieldId
     ) => void;
     private readonly onLeaveMatch: () => void;
     private readonly onSignOut: () => void;
@@ -95,6 +105,7 @@ export class RoomLobbyUI {
     private waiting = false;
     /** The rules whose Other field is open. */
     private readonly other = new Set<RuleName>();
+    private readonly fieldSelection: LobbyFieldSelectionController;
     private copyTimeout: number | null = null;
     private unsubRoomState: (() => void) | null = null;
     private unsubMatchStarting: (() => void) | null = null;
@@ -106,7 +117,11 @@ export class RoomLobbyUI {
         socketClient: SocketClient,
         initialState: RoomSessionState,
         callbacks: {
-            onMatchStarting: (state: RoomSessionState, matchId: string) => void;
+            onMatchStarting: (
+                state: RoomSessionState,
+                matchId: string,
+                fieldId?: FieldId
+            ) => void;
             onLeaveMatch: () => void;
             onSignOut: () => void;
         }
@@ -115,6 +130,9 @@ export class RoomLobbyUI {
         this.user = user;
         this.socketClient = socketClient;
         this.state = initialState;
+        this.fieldSelection = new LobbyFieldSelectionController(
+            initialState.settings?.fieldId
+        );
         this.onMatchStarting = callbacks.onMatchStarting;
         this.onLeaveMatch = callbacks.onLeaveMatch;
         this.onSignOut = callbacks.onSignOut;
@@ -127,17 +145,29 @@ export class RoomLobbyUI {
             }
             this.state = nextState;
             this.offline = null;
+            this.fieldSelection.syncFromAuthoritativeRoom(
+                nextState.settings?.fieldId,
+                this.fieldEditContext()
+            );
             this.update();
         });
         this.unsubConnection = this.watchConnection();
 
         this.unsubMatchStarting = this.socketClient.onMatchStarting(
-            ({ room, matchId }) => {
+            ({ room, matchId, fieldId }) => {
                 if (room.roomId !== this.state.roomId) {
                     return;
                 }
                 this.state = room;
-                this.onMatchStarting(room, matchId);
+                this.fieldSelection.syncFromAuthoritativeRoom(
+                    room.settings?.fieldId,
+                    this.fieldEditContext()
+                );
+                this.onMatchStarting(
+                    room,
+                    matchId,
+                    pickFirstValidFieldId([fieldId, room.settings?.fieldId])
+                );
             }
         );
 
@@ -303,6 +333,23 @@ export class RoomLobbyUI {
             right: team("BLUE"),
             lowLeft: rule("length"),
             low: `
+                <div class="tbg-page-field" role="group" aria-label="Playing field">
+                    <span class="tbg-page-rule" id="tbg-field-label">Field</span>
+                    <div class="tbg-page-options" id="tbg-field-options">
+                        ${SUPPORTED_FIELD_IDS.map(
+                            (id) => `
+                                <button
+                                    type="button"
+                                    class="tbg-page-pick"
+                                    data-field-id="${id}"
+                                    data-bold="${FIELD_LABELS[id]}"
+                                    aria-pressed="false"
+                                >${FIELD_LABELS[id]}</button>
+                            `
+                        ).join("")}
+                    </div>
+                    <span class="tbg-page-rule tbg-page-field-display" id="tbg-field-display" hidden></span>
+                </div>
                 <div class="tbg-page-bots" role="group" aria-label="Bot filling">
                     <button
                         type="button"
@@ -358,8 +405,30 @@ export class RoomLobbyUI {
         for (const name of RULE_NAMES) this.updateRule(name);
 
         const ready = this.find("#tbg-toggle-ready-btn");
+        const canEditSettings = isHost && this.state.status === "LOBBY";
+        const selectedFieldId = this.fieldSelection.getDisplayedFieldId();
+        const fieldLabel = this.find("#tbg-field-label");
+        const fieldOptions = this.find("#tbg-field-options");
+        const fieldDisplay = this.find("#tbg-field-display");
+        if (fieldLabel && fieldOptions && fieldDisplay) {
+            fieldLabel.hidden = !canEditSettings;
+            fieldOptions.hidden = !canEditSettings;
+            fieldDisplay.hidden = canEditSettings;
+            fieldDisplay.textContent = `Field: ${FIELD_LABELS[selectedFieldId]}`;
+            for (const btn of fieldOptions.querySelectorAll<HTMLButtonElement>(
+                "[data-field-id]"
+            )) {
+                if (!canEditSettings && btn === document.activeElement) {
+                    ready?.focus({ preventScroll: true });
+                }
+                btn.setAttribute(
+                    "aria-pressed",
+                    String(btn.dataset.fieldId === selectedFieldId)
+                );
+            }
+        }
         const fillWithBots = this.state.settings.fillWithBots === true;
-        const canEditBots = isHost && this.state.status === "LOBBY";
+        const canEditBots = canEditSettings;
         const botsToggle = this.find("#tbg-fill-bots-toggle");
         const botsState = this.find("#tbg-fill-bots-state");
         const botsDisplay = this.find("#tbg-fill-bots-display");
@@ -479,6 +548,11 @@ export class RoomLobbyUI {
                 "You couldn’t switch teams. Please try again."
             );
         });
+        on("[data-field-id]", (button) => {
+            const raw = button.dataset.fieldId;
+            if (!isValidFieldId(raw)) return;
+            void this.sendFieldId(raw);
+        });
         on("#tbg-fill-bots-toggle", () => {
             const next = this.state.settings.fillWithBots !== true;
             void this.sendFillWithBots(next);
@@ -553,6 +627,53 @@ export class RoomLobbyUI {
                 }
             },
             `The ${rule.label.toLowerCase()} couldn’t be changed. Please try again.`,
+            true
+        );
+    }
+
+    private fieldEditContext() {
+        return {
+            canEdit: this.isHost && this.state.status === "LOBBY",
+            isLeaving: this.isLeaving,
+        };
+    }
+
+    private sendFieldId(value: FieldId): Promise<void> {
+        const request = this.fieldSelection.beginRequest(
+            value,
+            this.fieldEditContext()
+        );
+        if (!request) {
+            return Promise.resolve();
+        }
+        this.update();
+
+        return this.send(
+            async () => {
+                try {
+                    // Partial update: send only fieldId so unrelated room settings
+                    // (durationSeconds, goalLimit, fillWithBots) cannot be overwritten.
+                    const room = await this.socketClient.updateRoomSettings({
+                        fieldId: request.fieldId,
+                    });
+                    const outcome = this.fieldSelection.completeSuccess(
+                        request.seq,
+                        room.settings?.fieldId
+                    );
+                    return outcome.applied ? room : undefined;
+                } catch (err) {
+                    const outcome = this.fieldSelection.completeFailure(
+                        request.seq
+                    );
+                    if (outcome.isLatest) {
+                        throw err;
+                    }
+                    // Stale/superseded request failed after a newer selection or
+                    // authoritative room update already took precedence.
+                    return undefined;
+                }
+            },
+            "The playing field couldn’t be changed. Please try again.",
             true
         );
     }
@@ -633,6 +754,7 @@ export class RoomLobbyUI {
     private async leave(button: HTMLButtonElement): Promise<void> {
         if (this.isLeaving) return;
         this.isLeaving = true;
+        this.fieldSelection.cancelPending();
         this.setError(null);
         button.textContent = "Leaving...";
         try {
@@ -651,6 +773,7 @@ export class RoomLobbyUI {
     private async signOut(button: HTMLButtonElement): Promise<void> {
         if (this.isLeaving) return;
         this.isLeaving = true;
+        this.fieldSelection.cancelPending();
         button.textContent = "Signing out...";
         try {
             await this.socketClient.leaveRoom(3_000).catch(() => {});

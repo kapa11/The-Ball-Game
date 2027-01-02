@@ -18,6 +18,7 @@ import type {
     UpdateRoomSettingsRequest,
 } from "../../../shared/protocol.ts";
 import { getSessionToken } from "../auth/auth";
+import { MatchSessionCache } from "./MatchSessionCache";
 
 const SERVER_URL = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
 const ACK_TIMEOUT_MS = 10_000;
@@ -25,8 +26,7 @@ const ACK_TIMEOUT_MS = 10_000;
 export class SocketClient {
     private socket: Socket | null = null;
     private playerId: string | null = null;
-    private lastMatchJoined: MatchJoinedPayload | null = null;
-    private lastRoom: RoomStatePayload | null = null;
+    private readonly sessionCache = new MatchSessionCache();
 
     public connect(): Socket {
         if (this.socket) {
@@ -52,8 +52,7 @@ export class SocketClient {
         });
 
         socket.on("disconnect", () => {
-            this.lastMatchJoined = null;
-            this.lastRoom = null;
+            this.sessionCache.onDisconnect();
         });
 
         socket.on("connect_error", (error) => {
@@ -67,19 +66,19 @@ export class SocketClient {
         });
 
         socket.on("matchJoined", (data: MatchJoinedPayload) => {
-            this.lastMatchJoined = data;
+            this.sessionCache.onMatchJoined(data);
         });
 
         socket.on("room:state", (room: RoomStatePayload) => {
-            this.lastRoom = room;
+            this.sessionCache.onRoomState(room);
         });
 
-        socket.on("matchCompleted", () => {
-            this.lastMatchJoined = null;
+        socket.on("matchCompleted", (data?: MatchSummaryPayload) => {
+            this.sessionCache.onMatchCompleted(data?.matchId);
         });
 
-        socket.on("matchAbandoned", () => {
-            this.lastMatchJoined = null;
+        socket.on("matchAbandoned", (data?: MatchAbandonedPayload) => {
+            this.sessionCache.onMatchAbandoned(data?.matchId);
         });
 
         this.socket = socket;
@@ -93,8 +92,7 @@ export class SocketClient {
             this.socket = null;
         }
         this.playerId = null;
-        this.lastMatchJoined = null;
-        this.lastRoom = null;
+        this.sessionCache.onDisconnect();
     }
 
     public getSocket(): Socket {
@@ -111,17 +109,11 @@ export class SocketClient {
 
     /** The room as the server last sent it, or null when the player isn't in one or isn't connected. */
     public getRoom(): RoomStatePayload | null {
-        return this.lastRoom;
+        return this.sessionCache.getRoom();
     }
 
     public getLastMatchJoined(matchId?: string): MatchJoinedPayload | null {
-        if (!this.lastMatchJoined) {
-            return null;
-        }
-        if (matchId && this.lastMatchJoined.matchId !== matchId) {
-            return null;
-        }
-        return this.lastMatchJoined;
+        return this.sessionCache.getLastMatchJoined(matchId);
     }
 
     public async createRoom(input: CreateRoomRequest): Promise<RoomStatePayload> {
@@ -129,6 +121,7 @@ export class SocketClient {
         if (!res.ok) {
             throw new Error(res.error);
         }
+        this.sessionCache.onRoomCreated(res.room);
         return res.room;
     }
 
@@ -137,6 +130,7 @@ export class SocketClient {
         if (!res.ok) {
             throw new Error(res.error);
         }
+        this.sessionCache.onRoomJoined(res.room);
         return res.room;
     }
 
@@ -149,7 +143,7 @@ export class SocketClient {
         if (!res.ok) {
             throw new Error(res.error);
         }
-        this.lastRoom = null;
+        this.sessionCache.onRoomLeft();
     }
 
     public async setReady(isReady: boolean): Promise<RoomStatePayload> {

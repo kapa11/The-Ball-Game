@@ -58,6 +58,7 @@ describe("Room Lobby Match Settings (Host-Only & Synchronized)", () => {
             durationSeconds: DEFAULT_MATCH_DURATION_SECONDS,
             goalLimit: DEFAULT_GOAL_LIMIT,
             fillWithBots: false,
+            fieldId: "regular",
         });
 
         await rm.joinRoom(guest, { roomName: "Champions Pitch", password: "secret" });
@@ -70,6 +71,7 @@ describe("Room Lobby Match Settings (Host-Only & Synchronized)", () => {
             durationSeconds: 180,
             goalLimit: 3,
             fillWithBots: false,
+            fieldId: "regular",
         });
 
         // Broadcast was emitted with the updated settings for all room members
@@ -78,6 +80,7 @@ describe("Room Lobby Match Settings (Host-Only & Synchronized)", () => {
             durationSeconds: 180,
             goalLimit: 3,
             fillWithBots: false,
+            fieldId: "regular",
         });
 
         // Reconnecting player receives the current room settings
@@ -88,6 +91,7 @@ describe("Room Lobby Match Settings (Host-Only & Synchronized)", () => {
             durationSeconds: 180,
             goalLimit: 3,
             fillWithBots: false,
+            fieldId: "regular",
         });
 
         rm.shutdown();
@@ -160,6 +164,7 @@ describe("Room Lobby Match Settings (Host-Only & Synchronized)", () => {
             durationSeconds: 240,
             goalLimit: 7,
             fillWithBots: false,
+            fieldId: "regular",
         });
 
         rm.markMatchStarted(prepared.roomId, "match-uuid-1");

@@ -1,6 +1,10 @@
 import { randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
 import type { Team } from "../../../shared/game/game/PlayerData.ts";
 import {
+    DEFAULT_FIELD_ID,
+    isValidFieldId,
+} from "../../../shared/game/objects/createField.ts";
+import {
     DEFAULT_FILL_WITH_BOTS,
     DEFAULT_GOAL_LIMIT,
     DEFAULT_MATCH_DURATION_SECONDS,
@@ -8,6 +12,7 @@ import {
     MAX_MATCH_DURATION_SECONDS,
     MIN_GOAL_LIMIT,
     MIN_MATCH_DURATION_SECONDS,
+    type FieldId,
     type MatchSettings,
     type MaxPlayersOption,
     type RoomPlayerPayload,
@@ -198,6 +203,7 @@ export class RoomManager {
             roomName: string;
             password: string;
             maxPlayers: number;
+            fieldId?: unknown;
         },
         options?: RoomCommitOptions
     ): Promise<RoomStatePayload> {
@@ -208,6 +214,10 @@ export class RoomManager {
         const roomName = this.validateRoomName(input.roomName);
         const password = this.validatePassword(input.password);
         const maxPlayers = this.validateMaxPlayers(input.maxPlayers);
+        const fieldId =
+            input.fieldId !== undefined
+                ? this.validateFieldId(input.fieldId)
+                : DEFAULT_FIELD_ID;
         const normalizedName = normalizeRoomName(roomName);
 
         if (this.roomNameToId.has(normalizedName)) {
@@ -264,6 +274,7 @@ export class RoomManager {
                 durationSeconds: DEFAULT_MATCH_DURATION_SECONDS,
                 goalLimit: DEFAULT_GOAL_LIMIT,
                 fillWithBots: DEFAULT_FILL_WITH_BOTS,
+                fieldId,
             },
             members: new Map([[host.playerId, hostMember]]),
             createdAt: new Date(),
@@ -484,6 +495,7 @@ export class RoomManager {
             durationSeconds?: unknown;
             goalLimit?: unknown;
             fillWithBots?: unknown;
+            fieldId?: unknown;
         }
     ): RoomStatePayload {
         const room = this.requirePlayerRoom(requesterPlayerId);
@@ -513,10 +525,16 @@ export class RoomManager {
                 ? this.validateFillWithBots(input.fillWithBots)
                 : room.settings.fillWithBots;
 
+        const nextFieldId =
+            input.fieldId !== undefined
+                ? this.validateFieldId(input.fieldId)
+                : room.settings.fieldId;
+
         room.settings = {
             durationSeconds: nextDuration,
             goalLimit: nextGoalLimit,
             fillWithBots: nextFillWithBots,
+            fieldId: nextFieldId,
         };
 
         const state = this.toPayload(room);
@@ -1077,6 +1095,13 @@ export class RoomManager {
     private validateFillWithBots(rawValue: unknown): boolean {
         if (typeof rawValue !== "boolean") {
             throw new Error("fillWithBots must be a boolean");
+        }
+        return rawValue;
+    }
+
+    private validateFieldId(rawValue: unknown): FieldId {
+        if (!isValidFieldId(rawValue)) {
+            throw new Error("Unsupported field");
         }
         return rawValue;
     }

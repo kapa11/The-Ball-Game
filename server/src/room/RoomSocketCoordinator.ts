@@ -208,6 +208,7 @@ export class RoomSocketCoordinator {
                         typeof data.maxPlayers === "number"
                             ? data.maxPlayers
                             : Number(data.maxPlayers),
+                    fieldId: data.fieldId,
                 },
                 {
                     ownerSocketId: socket.id,
