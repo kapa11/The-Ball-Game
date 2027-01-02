@@ -1,32 +1,33 @@
 import { Graphics } from "pixi.js";
-import { Field } from "../../../shared/game/objects/Field.ts";
+import { DEFAULT_FIELD_VISUAL } from "./field/createFieldVisualDefinition";
+import type { FieldVisualDefinition } from "./field/FieldVisualDefinition";
 
 export class FieldRenderer extends Graphics {
 
     static readonly GRASS_COLOR = 0x4c8527;
     static readonly LINE_COLOR = 0xffffff;
     static readonly LINE_WIDTH = 3;
-    constructor() {
+
+    private readonly visual: FieldVisualDefinition;
+
+    constructor(visual: FieldVisualDefinition = DEFAULT_FIELD_VISUAL) {
         super();
+        this.visual = visual;
 
         this.drawGrass();
         this.drawPitchMarkings();
     }
 
-    // rendering methods go here
     private tracePitch(): this {
-
-        const left = Field.WORLD_MARGIN_X;
-        const right = left + Field.PITCH_WIDTH;
-
-        const top = Field.WORLD_MARGIN_Y;
-        const bottom = top + Field.PITCH_HEIGHT;
-
-        const goalTop = top + (Field.PITCH_HEIGHT - Field.GOAL_WIDTH) / 2;
-        const goalBottom = goalTop + Field.GOAL_WIDTH;
-
-        const depth = Field.GOAL_DEPTH;
-        const r = Field.CORNER_RADIUS;
+        const { pitch, goals } = this.visual;
+        const left = pitch.left;
+        const right = pitch.right;
+        const top = pitch.top;
+        const bottom = pitch.bottom;
+        const goalTop = goals.topY;
+        const goalBottom = goals.bottomY;
+        const depth = goals.depth;
+        const r = pitch.cornerRadius;
 
         this
             .moveTo(left + r, top)
@@ -59,20 +60,24 @@ export class FieldRenderer extends Graphics {
     }
 
     private drawGrass() {
+        const { pitch, markings } = this.visual;
         this
             .tracePitch()
             .fill({ color: FieldRenderer.GRASS_COLOR });
 
-        // Alternate mowing stripes
-        const stripeWidth = 5 * Field.SCALE;
+        // Alternate mowing stripes (skip safely when stripes are disabled or invalid)
+        const stripeWidth = markings.mowingStripeWidth;
+        if (!Number.isFinite(stripeWidth) || stripeWidth <= 0) {
+            return;
+        }
 
         for (
-            let x = Field.WORLD_MARGIN_X;
-            x < Field.WORLD_MARGIN_X + Field.PITCH_WIDTH;
+            let x = pitch.left;
+            x < pitch.right;
             x += stripeWidth * 2
         ) {
             this
-                .traceStripe(x, x + stripeWidth)
+                .traceStripe(x, Math.min(pitch.right, x + stripeWidth))
                 .fill({
                     color: 0x5b9434,
                     alpha: 1
@@ -82,12 +87,13 @@ export class FieldRenderer extends Graphics {
 
     /** A stripe from top to bottom, with its ends following the rounded corners. */
     private traceStripe(fromX: number, toX: number): this {
-        const top = Field.WORLD_MARGIN_Y;
-        const bottom = top + Field.PITCH_HEIGHT;
+        const { pitch } = this.visual;
+        const top = pitch.top;
+        const bottom = pitch.bottom;
         const upper: { x: number; y: number }[] = [];
         const lower: { x: number; y: number }[] = [];
         for (let x = fromX; x <= toX; x++) {
-            const inset = Field.cornerInset(x);
+            const inset = pitch.cornerInsetAtX(x);
             upper.push({ x, y: top + inset });
             lower.push({ x, y: bottom - inset });
         }
@@ -114,18 +120,11 @@ export class FieldRenderer extends Graphics {
     }
 
     private drawHalfwayLine() {
-
-        const centreX = Field.WORLD_MARGIN_X + Field.PITCH_WIDTH / 2;
+        const { pitch } = this.visual;
 
         this
-            .moveTo(
-                centreX,
-                Field.WORLD_MARGIN_Y
-            )
-            .lineTo(
-                centreX,
-                Field.WORLD_MARGIN_Y + Field.PITCH_HEIGHT
-            )
+            .moveTo(pitch.centerX, pitch.top)
+            .lineTo(pitch.centerX, pitch.bottom)
             .stroke({
                 color: FieldRenderer.LINE_COLOR,
                 width: FieldRenderer.LINE_WIDTH
@@ -133,16 +132,14 @@ export class FieldRenderer extends Graphics {
     }
 
     private drawCentreCircle() {
-
-        const centreX = Field.WORLD_MARGIN_X + Field.PITCH_WIDTH / 2;
-        const centreY = Field.WORLD_MARGIN_Y + Field.PITCH_HEIGHT / 2;
+        const { pitch, markings } = this.visual;
 
         // Centre Circle
         this
             .circle(
-                centreX,
-                centreY,
-                Field.CENTRE_CIRCLE_RADIUS
+                pitch.centerX,
+                pitch.centerY,
+                markings.centreCircleRadius
             )
             .stroke({
                 color: FieldRenderer.LINE_COLOR,
@@ -151,27 +148,23 @@ export class FieldRenderer extends Graphics {
 
         // Centre Spot
         this
-            .circle(
-                centreX,
-                centreY,
-                3
-            )
+            .circle(pitch.centerX, pitch.centerY, 3)
             .fill({
                 color: FieldRenderer.LINE_COLOR
             });
     }
 
     private drawPenaltyAreas() {
-
-        const top = Field.WORLD_MARGIN_Y + (Field.PITCH_HEIGHT - Field.PENALTY_AREA_WIDTH) / 2;
+        const { pitch, markings } = this.visual;
+        const top = pitch.top + (pitch.height - markings.penaltyAreaWidth) / 2;
 
         // Left Penalty Area
         this
             .rect(
-                Field.WORLD_MARGIN_X,
+                pitch.left,
                 top,
-                Field.PENALTY_AREA_DEPTH,
-                Field.PENALTY_AREA_WIDTH
+                markings.penaltyAreaDepth,
+                markings.penaltyAreaWidth
             )
             .stroke({
                 color: FieldRenderer.LINE_COLOR,
@@ -181,10 +174,10 @@ export class FieldRenderer extends Graphics {
         // Right Penalty Area
         this
             .rect(
-                Field.WORLD_MARGIN_X + Field.PITCH_WIDTH - Field.PENALTY_AREA_DEPTH,
+                pitch.right - markings.penaltyAreaDepth,
                 top,
-                Field.PENALTY_AREA_DEPTH,
-                Field.PENALTY_AREA_WIDTH
+                markings.penaltyAreaDepth,
+                markings.penaltyAreaWidth
             )
             .stroke({
                 color: FieldRenderer.LINE_COLOR,
@@ -193,16 +186,16 @@ export class FieldRenderer extends Graphics {
     }
 
     private drawGoalAreas() {
-
-        const top = Field.WORLD_MARGIN_Y + (Field.PITCH_HEIGHT - Field.GOAL_AREA_WIDTH) / 2;
+        const { pitch, markings } = this.visual;
+        const top = pitch.top + (pitch.height - markings.goalAreaWidth) / 2;
 
         // Left Goal Area
         this
             .rect(
-                Field.WORLD_MARGIN_X,
+                pitch.left,
                 top,
-                Field.GOAL_AREA_DEPTH,
-                Field.GOAL_AREA_WIDTH
+                markings.goalAreaDepth,
+                markings.goalAreaWidth
             )
             .stroke({
                 color: FieldRenderer.LINE_COLOR,
@@ -212,75 +205,73 @@ export class FieldRenderer extends Graphics {
         // Right Goal Area
         this
             .rect(
-                Field.WORLD_MARGIN_X + Field.PITCH_WIDTH - Field.GOAL_AREA_DEPTH,
+                pitch.right - markings.goalAreaDepth,
                 top,
-                Field.GOAL_AREA_DEPTH,
-                Field.GOAL_AREA_WIDTH
+                markings.goalAreaDepth,
+                markings.goalAreaWidth
             )
             .stroke({
                 color: FieldRenderer.LINE_COLOR,
                 width: FieldRenderer.LINE_WIDTH
             });
 
-        const centreY = Field.WORLD_MARGIN_Y + Field.PITCH_HEIGHT / 2;
+        const centreY = pitch.centerY;
+        const arcRadius = markings.penaltyArcRadius;
+        const halfAngle = markings.penaltyArcHalfAngleRad;
 
         // Left D
-        const leftPenaltyCentreX = Field.WORLD_MARGIN_X + Field.PENALTY_SPOT_DISTANCE;
-
-        const startAngle = -0.92;
-        const endAngle = 0.92;
+        const leftPenaltyCentreX = pitch.left + markings.penaltySpotDistance;
+        const startAngle = -halfAngle;
+        const endAngle = halfAngle;
 
         this
             .moveTo(
-                leftPenaltyCentreX + Math.cos(startAngle) * Field.PENALTY_ARC_RADIUS,
-                centreY + Math.sin(startAngle) * Field.PENALTY_ARC_RADIUS
+                leftPenaltyCentreX + Math.cos(startAngle) * arcRadius,
+                centreY + Math.sin(startAngle) * arcRadius
             )
             .arc(
                 leftPenaltyCentreX,
                 centreY,
-                Field.PENALTY_ARC_RADIUS,
+                arcRadius,
                 startAngle,
                 endAngle
             )
             .stroke({
                 color: FieldRenderer.LINE_COLOR,
                 width: FieldRenderer.LINE_WIDTH
-        });
+            });
 
         // Right D
-        const rightPenaltyCentreX = Field.WORLD_MARGIN_X + Field.PITCH_WIDTH - Field.PENALTY_SPOT_DISTANCE;
-
-        const rightStart = Math.PI - 0.92;
-        const rightEnd = Math.PI + 0.92;
+        const rightPenaltyCentreX = pitch.right - markings.penaltySpotDistance;
+        const rightStart = Math.PI - halfAngle;
+        const rightEnd = Math.PI + halfAngle;
 
         this
             .moveTo(
-                rightPenaltyCentreX +
-                    Math.cos(rightStart) * Field.PENALTY_ARC_RADIUS,
-                centreY +
-                    Math.sin(rightStart) * Field.PENALTY_ARC_RADIUS
+                rightPenaltyCentreX + Math.cos(rightStart) * arcRadius,
+                centreY + Math.sin(rightStart) * arcRadius
             )
             .arc(
                 rightPenaltyCentreX,
                 centreY,
-                Field.PENALTY_ARC_RADIUS,
+                arcRadius,
                 rightStart,
                 rightEnd
             )
             .stroke({
                 color: FieldRenderer.LINE_COLOR,
                 width: FieldRenderer.LINE_WIDTH
-        });
+            });
     }
 
     private drawPenaltySpots() {
-
-        const centreY = Field.WORLD_MARGIN_Y + Field.PITCH_HEIGHT / 2;
+        const { pitch, markings } = this.visual;
+        const centreY = pitch.centerY;
 
         // Left Spot
         this
             .circle(
-                Field.WORLD_MARGIN_X + Field.PENALTY_SPOT_DISTANCE,
+                pitch.left + markings.penaltySpotDistance,
                 centreY,
                 3
             )
@@ -291,7 +282,7 @@ export class FieldRenderer extends Graphics {
         // Right Spot
         this
             .circle(
-                Field.WORLD_MARGIN_X + Field.PITCH_WIDTH - Field.PENALTY_SPOT_DISTANCE,
+                pitch.right - markings.penaltySpotDistance,
                 centreY,
                 3
             )
@@ -301,33 +292,31 @@ export class FieldRenderer extends Graphics {
     }
 
     private drawGoalPosts() {
+        const { goals } = this.visual;
+        const left = goals.leftLineX;
+        const right = goals.rightLineX;
+        const topPostY = goals.topY;
+        const bottomPostY = goals.bottomY;
+        const postRadius = goals.postRadius;
 
-    const left = Field.WORLD_MARGIN_X;
-    const right = left + Field.PITCH_WIDTH;
+        // Left Top
+        this
+            .circle(left, topPostY, postRadius)
+            .fill({ color: FieldRenderer.LINE_COLOR });
 
-    const centreY = Field.WORLD_MARGIN_Y + Field.PITCH_HEIGHT / 2;
+        // Left Bottom
+        this
+            .circle(left, bottomPostY, postRadius)
+            .fill({ color: FieldRenderer.LINE_COLOR });
 
-    const topPostY = centreY - Field.GOAL_WIDTH / 2;
-    const bottomPostY = centreY + Field.GOAL_WIDTH / 2;
+        // Right Top
+        this
+            .circle(right, topPostY, postRadius)
+            .fill({ color: FieldRenderer.LINE_COLOR });
 
-    // Left Top
-    this
-        .circle(left, topPostY, Field.GOAL_POST_RADIUS)
-        .fill({ color: FieldRenderer.LINE_COLOR });
-
-    // Left Bottom
-    this
-        .circle(left, bottomPostY, Field.GOAL_POST_RADIUS)
-        .fill({ color: FieldRenderer.LINE_COLOR });
-
-    // Right Top
-    this
-        .circle(right, topPostY, Field.GOAL_POST_RADIUS)
-        .fill({ color: FieldRenderer.LINE_COLOR });
-
-    // Right Bottom
-    this
-        .circle(right, bottomPostY, Field.GOAL_POST_RADIUS)
-        .fill({ color: FieldRenderer.LINE_COLOR });
+        // Right Bottom
+        this
+            .circle(right, bottomPostY, postRadius)
+            .fill({ color: FieldRenderer.LINE_COLOR });
     }
 }

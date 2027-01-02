@@ -1,4 +1,6 @@
-import { CROWD, ROWS, SEATS, SEAT_SPACING as SP, SECOND_END_ROW } from "./crowdSettings.ts";
+import { DEFAULT_FIELD_VISUAL } from "../field/createFieldVisualDefinition.ts";
+import type { FieldVisualDefinition } from "../field/FieldVisualDefinition.ts";
+import { CROWD, ROWS, SEATS, SECOND_END_ROW } from "./crowdSettings.ts";
 
 /*
   The crowd: Conway's Game of Life, wrapped once round the ground, one cell for each seat.
@@ -15,10 +17,15 @@ export interface CrowdBall {
     vy: number;
 }
 
-const HX = 525;
-const COUNT = SEATS * ROWS;
-/** A quarter of the way round the ground. */
-const QL = 922.9115;
+interface SeatPlace {
+    readonly x: number;
+    readonly y: number;
+    readonly round: number;
+    readonly behind: number;
+    readonly signX: number;
+    readonly colOffset: number;
+}
+
 const INV_BALL_REACH_SQ = 1 / (CROWD.ballReach * CROWD.ballReach);
 
 const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
@@ -27,35 +34,59 @@ const smooth = (v: number): number => {
     return c * c * (3 - 2 * c);
 };
 
-/** Where each column of seats meets the pitch, and how far round it is from the middle of the right-hand end. */
-const PLACES = Array.from({ length: SEATS }, (_, i) => {
-    const t = (i + 0.5) * SP;
-    const quarter = Math.floor(t / QL);
-    const s = quarter % 2 ? QL - (t % QL) : t % QL;
-    let x: number;
-    let y: number;
-    if (s < 238) {
-        x = 605;
-        y = s;
-    } else if (s < 238 + 219.911) {
-        const a = (s - 238) / 140;
-        x = 465 + Math.cos(a) * 140;
-        y = 238 + Math.sin(a) * 140;
-    } else {
-        x = 465 - (s - 457.911);
-        y = 378;
-    }
-    const px = quarter === 0 || quarter === 3 ? x : -x;
-    const py = quarter < 2 ? y : -y;
-    return {
-        x: px,
-        y: py,
-        round: Math.min(t, 4 * QL - t),
-        behind: clamp01((Math.abs(px) - 380) / 180),
-        signX: Math.sign(px),
-        colOffset: (i + 0.5) * SP,
-    };
-});
+function resolveSeatCount(rawSeats: number): number {
+    return Number.isSafeInteger(rawSeats) && rawSeats > 0 ? rawSeats : SEATS;
+}
+
+/** Where each column of seats meets the pitch, derived from the field's bowl geometry. */
+function buildSeatPlaces(
+    visual: FieldVisualDefinition,
+    seats: number
+): SeatPlace[] {
+    const {
+        bowlHalfX,
+        bowlHalfY,
+        bowlCornerRadius,
+        bowlCornerArcLength,
+        quarterLength: ql,
+        seatSpacing: sp,
+        behindGoalStartX,
+        behindGoalSpanX,
+    } = visual.crowd;
+    const arcEnd = bowlHalfY + bowlCornerArcLength;
+    const outerX = bowlHalfX + bowlCornerRadius;
+    const outerY = bowlHalfY + bowlCornerRadius;
+    const safeSpan = Math.max(1, behindGoalSpanX);
+
+    return Array.from({ length: seats }, (_, i) => {
+        const colOffset = (i + 0.5) * sp;
+        const quarter = Math.floor(colOffset / ql);
+        const s = quarter % 2 ? ql - (colOffset % ql) : colOffset % ql;
+        let x: number;
+        let y: number;
+        if (s < bowlHalfY) {
+            x = outerX;
+            y = s;
+        } else if (s < arcEnd && bowlCornerRadius > 0) {
+            const a = (s - bowlHalfY) / bowlCornerRadius;
+            x = bowlHalfX + Math.cos(a) * bowlCornerRadius;
+            y = bowlHalfY + Math.sin(a) * bowlCornerRadius;
+        } else {
+            x = bowlHalfX - (s - arcEnd);
+            y = outerY;
+        }
+        const px = quarter === 0 || quarter === 3 ? x : -x;
+        const py = quarter < 2 ? y : -y;
+        return {
+            x: px,
+            y: py,
+            round: Math.min(colOffset, 4 * ql - colOffset),
+            behind: clamp01((Math.abs(px) - behindGoalStartX) / safeSpan),
+            signX: Math.sign(px),
+            colOffset,
+        };
+    });
+}
 
 /** How lively each row is. The third tier is calmer the further back it goes, then still. */
 const LIVELY = Float32Array.from({ length: ROWS }, (_, r) => {
@@ -71,23 +102,35 @@ const ACTIVE_ROWS = (() => {
 })();
 
 export class Crowd {
+    /** Seat columns once round the ground (crowd texture width). */
+    readonly seats: number;
+    /** Seat rows from front to back (crowd texture height). */
+    readonly rows = ROWS;
+    /** Total number of seats (`seats * rows`). */
+    readonly count: number;
     /** For the texture: light, side (0 orange, 1 blue), how far leaning in, and joy. */
-    readonly bytes = new Uint8Array(COUNT * 4);
+    readonly bytes: Uint8Array;
     /** True whenever `bytes` has changed since the last GPU upload. */
     dirty = true;
 
     private readonly rng: () => number;
-    private alive = new Uint8Array(COUNT);
-    private next = new Uint8Array(COUNT);
-    private readonly owner = new Uint8Array(COUNT);
-    private readonly life = new Float32Array(COUNT);
-    private readonly side = new Float32Array(COUNT);
-    private readonly rise = new Float32Array(COUNT);
-    private readonly joys = new Float32Array(COUNT);
+    private readonly hx: number;
+    private readonly ql: number;
+    private readonly initTeamSplitScaleX: number;
+    private readonly genTeamSplitScaleX: number;
+    private readonly shotAimHalfWidth: number;
+    private readonly places: SeatPlace[];
+    private alive: Uint8Array;
+    private next: Uint8Array;
+    private readonly owner: Uint8Array;
+    private readonly life: Float32Array;
+    private readonly side: Float32Array;
+    private readonly rise: Float32Array;
+    private readonly joys: Float32Array;
     private readonly random: Float32Array;
-    private readonly bobPhase = new Float32Array(COUNT);
-    private readonly moodRand = new Float32Array(COUNT);
-    private readonly colourRand = new Float32Array(COUNT);
+    private readonly bobPhase: Float32Array;
+    private readonly moodRand: Float32Array;
+    private readonly colourRand: Float32Array;
 
     private time = 0;
     private clock = 0;
@@ -106,20 +149,46 @@ export class Crowd {
     /** The end of the match. No winner is a draw. */
     private readonly end = { on: false, t: 0, winner: null as 0 | 1 | null, byGoal: false, party: 0 };
 
-    constructor(rng: () => number = Math.random) {
+    constructor(
+        rng: () => number = Math.random,
+        visual: FieldVisualDefinition = DEFAULT_FIELD_VISUAL
+    ) {
         this.rng = rng;
-        this.random = Float32Array.from({ length: COUNT }, () => rng());
-        for (let i = 0; i < COUNT; i++) {
+        this.seats = resolveSeatCount(visual.crowd.seats);
+        this.count = this.seats * ROWS;
+        this.bytes = new Uint8Array(this.count * 4);
+        this.alive = new Uint8Array(this.count);
+        this.next = new Uint8Array(this.count);
+        this.owner = new Uint8Array(this.count);
+        this.life = new Float32Array(this.count);
+        this.side = new Float32Array(this.count);
+        this.rise = new Float32Array(this.count);
+        this.joys = new Float32Array(this.count);
+        this.bobPhase = new Float32Array(this.count);
+        this.moodRand = new Float32Array(this.count);
+        this.colourRand = new Float32Array(this.count);
+
+        this.hx = visual.pitch.halfWidth;
+        this.ql = visual.crowd.quarterLength;
+        this.initTeamSplitScaleX = Math.max(1, visual.crowd.initTeamSplitScaleX);
+        this.genTeamSplitScaleX = Math.max(1, visual.crowd.genTeamSplitScaleX);
+        this.shotAimHalfWidth = visual.crowd.shotAimHalfWidth;
+        this.places = buildSeatPlaces(visual, this.seats);
+        this.random = Float32Array.from({ length: this.count }, () => rng());
+        for (let i = 0; i < this.count; i++) {
             this.alive[i] = rng() < 0.3 ? 1 : 0;
-            const col = i % SEATS;
+            const col = i % this.seats;
             // Blue on the right, orange on the left, mixed along the sides.
-            const blue = PLACES[col].x / 420 + (this.random[i] - 0.5) * 1.5 > 0;
+            const blue =
+                this.places[col].x / this.initTeamSplitScaleX +
+                    (this.random[i] - 0.5) * 1.5 >
+                0;
             this.owner[i] = this.side[i] = blue ? 1 : 0;
             // What the still rows at the back stay as.
-            this.life[i] = this.random[(i * 7) % COUNT] * 0.75;
+            this.life[i] = this.random[(i * 7) % this.count] * 0.75;
             this.bobPhase[i] = this.random[i] * 6.3 + col * 0.12;
-            this.moodRand[i] = this.random[(i * 5) % COUNT];
-            this.colourRand[i] = this.random[(i * 13) % COUNT];
+            this.moodRand[i] = this.random[(i * 5) % this.count];
+            this.colourRand[i] = this.random[(i * 13) % this.count];
         }
         // Populate static back rows once, then settle so the match doesn't open on noise.
         this.writeAll();
@@ -164,16 +233,16 @@ export class Crowd {
             this.generation(ball);
         }
         // After a goal the ball lies in the net, but nobody is attacking.
-        this.push += ((playing ? -ball.x / HX : 0) * 0.62 - this.push) * (1 - Math.exp(-dt * 0.35));
+        this.push += ((playing ? -ball.x / this.hx : 0) * 0.62 - this.push) * (1 - Math.exp(-dt * 0.35));
         if (cheer.on && (cheer.t += dt) > CROWD.goalSeconds + CROWD.bigGoalSeconds * cheer.size) cheer.on = false;
 
         // A shot on its way in lifts the stand behind that goal, and a slow Mexican wave goes round when play is quiet.
-        const end = Math.sign(ball.vx) * HX;
+        const end = Math.sign(ball.vx) * this.hx;
         const shot =
             playing &&
             Math.abs(ball.vx) > CROWD.shotSpeed &&
             Math.abs(end - ball.x) < CROWD.shotRange &&
-            Math.abs(ball.y + (ball.vy * (end - ball.x)) / ball.vx) < 130;
+            Math.abs(ball.y + (ball.vy * (end - ball.x)) / ball.vx) < this.shotAimHalfWidth;
         this.tense +=
             ((shot ? Math.sign(ball.vx) : 0) - this.tense) * (1 - Math.exp(-dt * (shot ? 5 : 1.1)));
         this.wave += dt;
@@ -189,10 +258,12 @@ export class Crowd {
         const goalSeconds = CROWD.goalSeconds + CROWD.bigGoalSeconds * cheer.size;
         const timePhase = this.time * 3.6;
         const waveActive = this.wave < 8;
-        const waveHead = (this.wave / 7.5) * 4 * QL;
+        const ql = this.ql;
+        const waveHead = (this.wave / 7.5) * 4 * ql;
         const waveEnv = waveActive ? Math.min(1, this.wave * 2) * Math.min(1, (8 - this.wave) * 2) : 0;
         const moodUpScaled = CROWD.moodUp * mood;
         const {
+            seats,
             alive,
             owner,
             life,
@@ -203,10 +274,11 @@ export class Crowd {
             bobPhase,
             moodRand,
             colourRand,
+            places,
         } = this;
 
-        for (let c = 0; c < SEATS; c++) {
-            const place = PLACES[c];
+        for (let c = 0; c < seats; c++) {
+            const place = places[c];
             const dx = place.x - ball.x;
             const dy = place.y - ball.y;
             const close = Math.exp(-(dx * dx + dy * dy) * INV_BALL_REACH_SQ);
@@ -221,10 +293,10 @@ export class Crowd {
             let roll = 0;
             if (cheer.on) {
                 // Round the ground from the net that was hit.
-                const far = cheer.team === 0 ? place.round : 2 * QL - place.round;
+                const far = cheer.team === 0 ? place.round : 2 * ql - place.round;
                 joy = clamp01((cheer.t - far / 1150) * 2.2) * clamp01((goalSeconds - 1.3 - cheer.t) / 2.2);
                 // After a bigger goal the cheer keeps going round, in both directions from that net.
-                const beat = 0.5 + 0.5 * Math.cos(((far - cheer.t * 620) / (2 * QL)) * Math.PI * 4);
+                const beat = 0.5 + 0.5 * Math.cos(((far - cheer.t * 620) / (2 * ql)) * Math.PI * 4);
                 roll = joy * cheer.size * CROWD.bigGoalRoll * beat * beat;
             }
             const passingLean = passing * 0.85;
@@ -235,7 +307,7 @@ export class Crowd {
 
             for (let r = 0; r < ACTIVE_ROWS; r++) {
                 const lively = LIVELY[r];
-                const k = r * SEATS + c;
+                const k = r * seats + c;
                 const bob = 0.5 + 0.5 * Math.sin(timePhase + bobPhase[k]);
                 // The more it matters, the more fans are on their feet.
                 const up_ = mood * clamp01((moodUpScaled - moodRand[k]) * 8 + 1);
@@ -290,7 +362,7 @@ export class Crowd {
             return;
         }
         const end = Math.sign(ball.vx);
-        const left = end * HX - ball.x;
+        const left = end * this.hx - ball.x;
         const wide = Math.abs(ball.y + (ball.vy * left) / (ball.vx || 1));
         if (Math.abs(ball.vx) > CROWD.shotSpeed && wide < CROWD.closeWide && Math.abs(left) < CROWD.shotRange) {
             shot.end = end;
@@ -298,7 +370,7 @@ export class Crowd {
         } else if (
             shot.ago < 0.3 &&
             Math.abs(ball.y) < CROWD.closeWide &&
-            shot.end * ball.x > HX - CROWD.closeStop &&
+            shot.end * ball.x > this.hx - CROWD.closeStop &&
             shot.end * ball.vx < CROWD.shotSpeed / 2
         ) {
             shot.ago = 9;
@@ -310,27 +382,27 @@ export class Crowd {
 
     /** The end of the match. Still is for reduced motion: only the colours change, once. */
     celebrate(dt: number, still: boolean): void {
-        const { end, owner, random, life, side, rise, joys, bytes } = this;
+        const { seats, count, end, owner, random, life, side, rise, joys, bytes, places, ql } = this;
         if (!end.on) return;
         end.t += dt;
         const { winner, byGoal, t } = end;
         end.party = still ? 0 : smooth(t / 1.5) * (winner === null ? 0.35 : 1);
         const turn = 1 - Math.exp(-dt * 3.5);
         const riseRate = 1 - Math.exp(-dt * 9);
-        for (let c = 0; c < SEATS; c++) {
-            const far = (winner === 0 ? PLACES[c].round : 2 * QL - PLACES[c].round) / (2 * QL);
-            const angle = ((c + 0.5) / SEATS) * CROWD.winWaves - t * CROWD.winWaveSpeed;
+        for (let c = 0; c < seats; c++) {
+            const far = (winner === 0 ? places[c].round : 2 * ql - places[c].round) / (2 * ql);
+            const angle = ((c + 0.5) / seats) * CROWD.winWaves - t * CROWD.winWaveSpeed;
             const beat = 0.5 + 0.5 * Math.sin(angle * Math.PI * 2);
             const beatPow = beat ** 1.5;
             for (let r = 0; r < ROWS; r++) {
-                const k = r * SEATS + c;
+                const k = r * seats + c;
                 const lively = still ? 0 : LIVELY[r];
                 // The colour reaches the back rows too, where nothing else moves.
                 const change = Math.max(still ? 1 : 0.35, lively);
                 const wait = still ? 0 : (byGoal ? far : random[k]) * CROWD.winSpread;
                 const here = smooth((t - wait) / 0.7);
                 const lost = winner !== null && owner[k] !== winner;
-                const stays = lost && random[(k * 11) % COUNT] < CROWD.winStay;
+                const stays = lost && random[(k * 11) % count] < CROWD.winStay;
                 const bob = still ? 0.5 : beatPow * (0.75 + 0.25 * random[k]);
                 const joining = stays ? 0 : here * (winner === null ? 0.6 : 1);
                 const want = Math.max(joining * (CROWD.winLight + 0.35 * bob), lost ? 0.04 : 0.35);
@@ -357,15 +429,15 @@ export class Crowd {
     }
 
     private gap(c: number, ball: CrowdBall): number {
-        return Math.hypot(PLACES[c].x - ball.x, PLACES[c].y - ball.y);
+        return Math.hypot(this.places[c].x - ball.x, this.places[c].y - ball.y);
     }
 
     private generation(ball: CrowdBall): void {
-        const { alive, next, owner, random } = this;
+        const { seats, alive, next, owner, random, places, hx, genTeamSplitScaleX } = this;
         // Louder when the ball is close to a goal.
-        const near = Math.max(0, 1 - (HX - Math.abs(ball.x)) / 260);
+        const near = Math.max(0, 1 - (hx - Math.abs(ball.x)) / 260);
         for (let r = 0; r < ROWS; r++) {
-            for (let c = 0; c < SEATS; c++) {
+            for (let c = 0; c < seats; c++) {
                 let n = 0;
                 let blue = 0;
                 for (let y = -1; y <= 1; y++) {
@@ -373,19 +445,19 @@ export class Crowd {
                     if (row < 0 || row >= ROWS) continue;
                     for (let x = -1; x <= 1; x++) {
                         if (!x && !y) continue;
-                        const k = row * SEATS + ((c + x + SEATS) % SEATS);
+                        const k = row * seats + ((c + x + seats) % seats);
                         if (alive[k]) {
                             n++;
                             blue += owner[k];
                         }
                     }
                 }
-                const k = r * SEATS + c;
+                const k = r * seats + c;
                 next[k] = n === 3 || (n === 2 && alive[k]) ? 1 : 0;
                 // Newborns join their parents' side, and the front line follows the attack.
                 if (next[k] && !alive[k]) owner[k] = blue >= 2 ? 1 : 0;
                 if (this.rng() < 0.16) {
-                    owner[k] = PLACES[c].x / 620 + this.push + (random[k] - 0.5) * 0.34 > 0 ? 1 : 0;
+                    owner[k] = places[c].x / genTeamSplitScaleX + this.push + (random[k] - 0.5) * 0.34 > 0 ? 1 : 0;
                 }
             }
         }
@@ -395,25 +467,25 @@ export class Crowd {
         // Life settles into still shapes, so a few fans always start something new, mostly near the ball.
         const starts = CROWD.starts + near * CROWD.startsNearGoal + this.mood * CROWD.moodStarts;
         for (let j = 0; j < starts; j++) {
-            let c = Math.floor(this.rng() * SEATS);
+            let c = Math.floor(this.rng() * seats);
             if (this.rng() < 0.35 + near * 0.3) {
                 for (let q = 0; q < 6; q++) {
-                    const d = Math.floor(this.rng() * SEATS);
+                    const d = Math.floor(this.rng() * seats);
                     if (this.gap(d, ball) < this.gap(c, ball)) c = d;
                 }
             }
             const r = Math.floor(this.rng() ** 1.5 * (ROWS - 3));
             for (let y = 0; y < 3; y++) {
                 for (let x = 0; x < 4; x++) {
-                    if (this.rng() < 0.5) this.alive[(r + y) * SEATS + ((c + x) % SEATS)] = 1;
+                    if (this.rng() < 0.5) this.alive[(r + y) * seats + ((c + x) % seats)] = 1;
                 }
             }
         }
     }
 
     private writeAll(): void {
-        const { bytes, life, side, rise, joys } = this;
-        for (let i = 0; i < COUNT; i++) {
+        const { count, bytes, life, side, rise, joys } = this;
+        for (let i = 0; i < count; i++) {
             bytes[i * 4] = life[i] * 255;
             bytes[i * 4 + 1] = side[i] * 255;
             bytes[i * 4 + 2] = rise[i] * 255;

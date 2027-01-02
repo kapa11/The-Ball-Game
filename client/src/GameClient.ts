@@ -38,6 +38,8 @@ import { Input } from "./input/Input";
 import { InputTransmitter } from "./input/InputTransmitter";
 import { PlayerInputReader } from "./input/PlayerInputReader";
 
+import { createFieldVisualDefinition } from "./render/field/createFieldVisualDefinition";
+import type { FieldVisualDefinition } from "./render/field/FieldVisualDefinition";
 import { MatchScene } from "./render/match/MatchScene";
 import { PlayerNames } from "./render/match/PlayerNames";
 import type { PixiMatch } from "./render/PixiMatch";
@@ -127,6 +129,9 @@ export class GameClient {
         }
     };
     readonly field: PlayField = createField();
+    readonly fieldVisual: FieldVisualDefinition = createFieldVisualDefinition(
+        this.field
+    );
     readonly localPlayerPredictor = new LocalPlayerPredictor({
         field: this.field,
     });
@@ -139,7 +144,7 @@ export class GameClient {
     private readonly controlSwitcher: ClientControlSwitcher;
 
     /** What happens in the match, for the crowd and for sound later on. */
-    readonly events = new StadiumEventBus();
+    readonly events: StadiumEventBus = new StadiumEventBus(this.fieldVisual);
     private readonly scene: MatchScene;
     private readonly names: PlayerNames;
     /** Only while the scene can't draw. */
@@ -396,8 +401,8 @@ export class GameClient {
             })
         );
 
-        this.scene = new MatchScene(viewport);
-        this.names = new PlayerNames(viewport);
+        this.scene = new MatchScene(viewport, this.fieldVisual);
+        this.names = new PlayerNames(viewport, this.fieldVisual);
         if (cachedJoin) this.names.setPlayers(cachedJoin.players);
         this.events.subscribe((event) => {
             const snap = this.displaySnapshot ?? this.latestSnapshot;
@@ -531,7 +536,11 @@ export class GameClient {
         try {
             const { PixiMatch } = await import("./render/PixiMatch");
             if (this.destroyed) return;
-            const fallback = await PixiMatch.create(this.viewport, this.events);
+            const fallback = await PixiMatch.create(
+                this.viewport,
+                this.events,
+                this.fieldVisual
+            );
             // The match can end, or the scene come back, while this loads.
             if (this.destroyed || this.scene.ok) {
                 fallback.destroy();

@@ -1,7 +1,6 @@
 // ---- The stands. Rows follow a rounded bowl; a seat is found by how far round (t) and how far back (row) it is.
 // The names in capitals that aren't here come from crowdSettings.ts.
 uniform vec2 uMood;           // how excited the crowd is, and how far the end-of-match party has got. Both 0 to 1.
-const vec2 BOWL = vec2(465, 238); const float BR0 = 140., QL = 922.9115, SP = 12.99875;   // corner centre, corner radius, quarter of the way round, seat spacing
 // Two sides, orange and cyan. About one fan in six wears something else from the Tron palette, kept close in brightness.
 vec3 seatColour(float who, vec2 seat, float joy) {
   float a = hash(seat + 3.7), b = hash(seat + 51.3);
@@ -16,6 +15,8 @@ float thirdLight(float deep, vec2 p) {
   return (1. - smoothstep(THIRD_LIT, THIRD_LIT + THIRD_FADE, deep)) * smoothstep(0., WINDOW_FADE, min(room.x, room.y));
 }
 vec3 stands(vec2 p) {
+  vec2 BOWL = uBowl.xy;
+  float BR0 = uBowl.z, QL = uCrowdGeom.x, SP = uCrowdGeom.y;
   vec2 q = abs(p), e = q - BOWL; bool corner = e.x > 0. && e.y > 0.;
   float d = (corner ? length(e) : max(e.x, e.y)) - BR0;
   if (d < -14.) return vec3(0);
@@ -30,7 +31,7 @@ vec3 stands(vec2 p) {
   float back = d - 7., tier = step(FIRST_END, back); back -= tier * WALK;
   if (back < 0. || (tier > .5 && back < FIRST_END)) return c;
   float upper = step(SECOND_END, back); back -= upper * WALK; if (upper > .5 && back < SECOND_END) return c;   // walkways between the three tiers
-  float col = floor(t / SP), qi = floor(s / SP), aisle = step(abs(qi - 18.) * abs(qi - 35.) * abs(qi - 53.), .1);
+  float col = floor(t / SP), qi = floor(s / SP), aisle = step(abs(qi - uCrowdAisles.x) * abs(qi - uCrowdAisles.y) * abs(qi - uCrowdAisles.z), .1);
   float row = floor(back / ROW), v = back - (row + .5) * ROW;
   float k = corner ? (BR0 + 7. + (tier + upper) * WALK + (row + .5) * ROW) / BR0 : 1., many = max(1., floor(k + .45));   // far corner rows are longer, so they get more seats
   float u = (fract(t / SP * many) - .5) * SP * k / many, aa = unit * .7;

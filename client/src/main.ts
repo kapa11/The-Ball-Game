@@ -3,7 +3,6 @@ import "@fontsource/chakra-petch/500.css";
 import "@fontsource/chakra-petch/700.css";
 import "@fontsource/orbitron/400.css";
 import "./style.css";
-import { Field } from "../../shared/game/objects/Field.ts";
 import { GameClient } from "./GameClient";
 import { runEveryFrame } from "./frameLoop";
 import { auth } from "./auth/auth";
@@ -314,7 +313,9 @@ function startGame(
         },
         onSnapshot: (snapshot) => {
             if (tornDown) return;
-            ballHigh = snapshot.ball.y < Field.WORLD_MARGIN_Y + Field.PITCH_HEIGHT / 2;
+            ballHigh =
+                snapshot.ball.y <
+                (gameClient?.fieldVisual.pitch.centerY ?? 0);
 
             if (snapshot.score.left !== lastRenderedRed) {
                 lastRenderedRed = snapshot.score.left;

@@ -1,10 +1,15 @@
 import type { SimulationSnapshot } from "../../../../shared/game/game/SimulationSnapshot.ts";
 import { Ball } from "../../../../shared/game/objects/Ball.ts";
-import { Field } from "../../../../shared/game/objects/Field.ts";
-import { Player } from "../../../../shared/game/objects/Player.ts";
+import { DEFAULT_FIELD_VISUAL } from "../field/createFieldVisualDefinition.ts";
+import type { FieldVisualDefinition } from "../field/FieldVisualDefinition.ts";
 import { Crowd } from "./Crowd";
+import {
+    buildMatchSceneShaderUniforms,
+    isValidVisualDefinition,
+    type MatchSceneShaderUniforms,
+} from "./matchSceneConfig";
 import { goalSize, matchMood } from "./crowdMood";
-import { CROWD, crowdDefines, ROWS, SEATS } from "./crowdSettings";
+import { buildCrowdDefines, CROWD } from "./crowdSettings";
 import {
     isSoftwareWebGLRenderer,
     RenderQualityController,
@@ -50,22 +55,11 @@ interface Man extends Mover {
     face: Point;
 }
 
-const HX = Field.PITCH_WIDTH / 2;
-const HY = Field.PITCH_HEIGHT / 2;
-const MIDDLE_X = Field.WORLD_MARGIN_X + HX;
-const MIDDLE_Y = Field.WORLD_MARGIN_Y + HY;
-
-/** The sizes that are written into the shaders. If the game's ever change, the shaders must too. */
-const SIZES_MATCH =
-    Field.PITCH_WIDTH === 1050 &&
-    Field.PITCH_HEIGHT === 680 &&
-    Field.CORNER_RADIUS === 50 &&
-    Field.GOAL_OPENING === 120 &&
-    Field.GOAL_DEPTH === 50 &&
-    Field.PENALTY_AREA_DEPTH === 165 &&
-    Field.GOAL_AREA_DEPTH === 55 &&
-    Player.PLAYER_RADIUS === 15 &&
-    Ball.BALL_RADIUS === 10;
+export {
+    buildMatchSceneShaderUniforms,
+    isValidVisualDefinition,
+    type MatchSceneShaderUniforms,
+};
 
 /** The shader always draws six players. Spare ones wait far away. */
 const MEN = 6;
@@ -73,10 +67,6 @@ const FAR_AWAY = 100_000;
 
 /** Further than this in one frame isn't running: it is a kick-off, or a gap in the connection. */
 const JUMP = 60;
-
-/** How much of the ground is in view at least, in pitch units. */
-const VIEW_WIDTH = 1560;
-const VIEW_HEIGHT = 980;
 
 /** Without its graphics for this long, in seconds, the scene says it isn't ok. */
 const LOST_FOR = 1;
@@ -112,7 +102,6 @@ function readWebGLRenderer(gl: WebGL2RenderingContext | null): string | null {
 
 const VERTEX =
     "#version 300 es\nout vec2 uv;void main(){vec2 p=vec2(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.);uv=p*.5+.5;gl_Position=vec4(p,0,1);}";
-const FRAME = headShader + floorShader + crowdDefines + crowdShader + mainShader;
 
 interface Program {
     id: WebGLProgram;
@@ -137,6 +126,8 @@ function multiply(a: number[], b: number[]): number[] {
 }
 
 export class MatchScene {
+    readonly visual: FieldVisualDefinition;
+    private readonly shaderUniforms: MatchSceneShaderUniforms;
     private readonly canvas = document.createElement("canvas");
     private readonly gl: WebGL2RenderingContext | null;
     private readonly still = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -144,7 +135,7 @@ export class MatchScene {
     private broken = false;
     private lostSince = 0;
 
-    private readonly crowd = new Crowd();
+    private readonly crowd: Crowd;
     private forceCrowdUpload = true;
     private readonly men = new Map<string, Man>();
     private readonly activeIds = new Set<string>();
@@ -159,7 +150,7 @@ export class MatchScene {
     private finished = false;
     private readonly wave = { x: 0, r: 0, s: 0, team: 0 };
 
-    private readonly trailBuffer = new TrailBuffer();
+    private readonly trailBuffer: TrailBuffer;
     private readonly menData = new Float32Array(MEN * 4);
     private readonly faceData = new Float32Array(MEN * 2);
 
@@ -177,11 +168,22 @@ export class MatchScene {
         this.cssHeight = this.canvas.clientHeight;
     };
 
-    constructor(viewport: HTMLElement) {
+    constructor(
+        viewport: HTMLElement,
+        visual: FieldVisualDefinition = DEFAULT_FIELD_VISUAL
+    ) {
+        this.visual = visual;
+        this.shaderUniforms = buildMatchSceneShaderUniforms(visual);
+        this.crowd = new Crowd(Math.random, visual);
+        this.trailBuffer = new TrailBuffer({
+            width: visual.webgl.textureSpanWidth,
+            height: visual.webgl.textureSpanHeight,
+        });
+        const validVisual = isValidVisualDefinition(visual);
         this.canvas.className = "tbg-match-scene";
         this.canvas.setAttribute("role", "img");
         this.canvas.setAttribute("aria-label", "The football pitch, from above");
-        this.gl = SIZES_MATCH
+        this.gl = validVisual
             ? this.canvas.getContext("webgl2", {
                   antialias: false,
                   alpha: false,
@@ -196,8 +198,8 @@ export class MatchScene {
                 `[MatchScene] Software WebGL renderer detected (${this.glRenderer}). Enable browser graphics/hardware acceleration for smooth performance.`
             );
         }
-        if (!SIZES_MATCH) {
-            console.error("MatchScene: the sizes in Field.ts have changed and its shaders haven't.");
+        if (!validVisual) {
+            console.error("MatchScene: invalid FieldVisualDefinition geometry.");
         }
         this.setup();
         if (!this.ok) {
@@ -253,7 +255,7 @@ export class MatchScene {
     get zoom(): number {
         const w = this.cssWidth || this.canvas.clientWidth;
         const h = this.cssHeight || this.canvas.clientHeight;
-        return Math.min(w / VIEW_WIDTH, h / VIEW_HEIGHT);
+        return Math.min(w / this.visual.webgl.viewWidth, h / this.visual.webgl.viewHeight);
     }
 
     /** Hidden while something else draws the match. */
@@ -265,8 +267,9 @@ export class MatchScene {
     goal(team: "RED" | "BLUE", snapshot: SimulationSnapshot): void {
         if (this.still.matches) return;
         const scorers = team === "RED" ? 0 : 1;
+        const hx = this.visual.pitch.halfWidth;
         this.crowd.goal(scorers, goalSize(team, snapshot));
-        Object.assign(this.wave, { x: scorers ? -HX : HX, r: 0, s: 1, team: scorers });
+        Object.assign(this.wave, { x: scorers ? -hx : hx, r: 0, s: 1, team: scorers });
     }
 
     finish(winner: "RED" | "BLUE" | null, byGoal: boolean): void {
@@ -322,9 +325,11 @@ export class MatchScene {
         this.hasSynced = true;
         this.isPlaying = snapshot.phase === "PLAYING";
         this.crowd.excitement = matchMood(snapshot);
+        const middleX = this.visual.pitch.centerX;
+        const middleY = this.visual.pitch.centerY;
 
-        const nextBallX = snapshot.ball.x - MIDDLE_X;
-        const nextBallY = MIDDLE_Y - snapshot.ball.y;
+        const nextBallX = snapshot.ball.x - middleX;
+        const nextBallY = middleY - snapshot.ball.y;
         let jumped =
             first ||
             Math.hypot(nextBallX - this.ball.x, nextBallY - this.ball.y) > JUMP;
@@ -338,8 +343,8 @@ export class MatchScene {
         here.clear();
         for (const player of snapshot.players) {
             here.add(player.id);
-            const nextX = player.x - MIDDLE_X;
-            const nextY = MIDDLE_Y - player.y;
+            const nextX = player.x - middleX;
+            const nextY = middleY - player.y;
             let man = this.men.get(player.id);
             if (!man) {
                 const team = player.team === "RED" ? 0 : 1;
@@ -473,7 +478,9 @@ export class MatchScene {
     /** Draws the pitch markings and their glow into a texture, once. */
     private bake(): WebGLTexture {
         const gl = this.gl!;
-        const [w, h] = [2560, 1706];
+        const w = this.visual.webgl.bakeTextureWidth;
+        const h = this.visual.webgl.bakeTextureHeight;
+        const u = this.shaderUniforms.bake;
         const program = this.program(bakeShader);
         const texture = this.texture(w, h, true);
         const buffer = gl.createFramebuffer();
@@ -481,6 +488,14 @@ export class MatchScene {
         gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
         gl.viewport(0, 0, w, h);
         gl.useProgram(program.id);
+        gl.uniform2f(program.at("uPitchHalf"), u.uPitchHalf[0], u.uPitchHalf[1]);
+        gl.uniform1f(program.at("uCornerRadius"), u.uCornerRadius);
+        gl.uniform2f(program.at("uGoal"), u.uGoal[0], u.uGoal[1]);
+        gl.uniform1f(program.at("uCenterCircleRadius"), u.uCenterCircleRadius);
+        gl.uniform2f(program.at("uPenaltyArea"), u.uPenaltyArea[0], u.uPenaltyArea[1]);
+        gl.uniform2f(program.at("uGoalArea"), u.uGoalArea[0], u.uGoalArea[1]);
+        gl.uniform2f(program.at("uPenaltySpot"), u.uPenaltySpot[0], u.uPenaltySpot[1]);
+        gl.uniform2f(program.at("uTexHalfSpan"), u.uTexHalfSpan[0], u.uTexHalfSpan[1]);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         gl.deleteFramebuffer(buffer);
@@ -490,14 +505,50 @@ export class MatchScene {
         return texture;
     }
 
+    private uploadStaticFrameUniforms(frame: Program): void {
+        const gl = this.gl!;
+        const u = this.shaderUniforms.frame;
+        gl.useProgram(frame.id);
+        gl.uniform2f(frame.at("uPitchHalf"), u.uPitchHalf[0], u.uPitchHalf[1]);
+        gl.uniform1f(frame.at("uCornerRadius"), u.uCornerRadius);
+        gl.uniform2f(frame.at("uGoal"), u.uGoal[0], u.uGoal[1]);
+        gl.uniform2f(frame.at("uTexSpan"), u.uTexSpan[0], u.uTexSpan[1]);
+        gl.uniform2f(frame.at("uTexClip"), u.uTexClip[0], u.uTexClip[1]);
+        gl.uniform2f(frame.at("uFloorTile"), u.uFloorTile[0], u.uFloorTile[1]);
+        gl.uniform4f(
+            frame.at("uApronFade"),
+            u.uApronFade[0],
+            u.uApronFade[1],
+            u.uApronFade[2],
+            u.uApronFade[3]
+        );
+        gl.uniform2f(frame.at("uDuskHalf"), u.uDuskHalf[0], u.uDuskHalf[1]);
+        gl.uniform3f(frame.at("uBowl"), u.uBowl[0], u.uBowl[1], u.uBowl[2]);
+        gl.uniform2f(frame.at("uCrowdGeom"), u.uCrowdGeom[0], u.uCrowdGeom[1]);
+        gl.uniform3f(
+            frame.at("uCrowdAisles"),
+            u.uCrowdAisles[0],
+            u.uCrowdAisles[1],
+            u.uCrowdAisles[2]
+        );
+        gl.uniform2f(frame.at("uEntityRadii"), u.uEntityRadii[0], u.uEntityRadii[1]);
+    }
+
     private setup(): void {
         const { gl } = this;
         if (!gl) return;
         try {
-            const frame = this.program(FRAME);
+            const frameSource =
+                headShader +
+                floorShader +
+                buildCrowdDefines(this.crowd.seats) +
+                crowdShader +
+                mainShader;
+            const frame = this.program(frameSource);
+            this.uploadStaticFrameUniforms(frame);
             const lines = this.bake();
             const trail = this.texture(TRAIL_WIDTH, TRAIL_HEIGHT, false);
-            const crowd = this.texture(SEATS, ROWS, false);
+            const crowd = this.texture(this.crowd.seats, this.crowd.rows, false);
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
             this.graphics = { frame, lines, trail, crowd };
@@ -590,7 +641,17 @@ export class MatchScene {
         gl.activeTexture(gl.TEXTURE2);
         gl.bindTexture(gl.TEXTURE_2D, graphics.crowd);
         if (this.crowd.dirty || this.forceCrowdUpload) {
-            gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, SEATS, ROWS, gl.RGBA, gl.UNSIGNED_BYTE, this.crowd.bytes);
+            gl.texSubImage2D(
+                gl.TEXTURE_2D,
+                0,
+                0,
+                0,
+                this.crowd.seats,
+                this.crowd.rows,
+                gl.RGBA,
+                gl.UNSIGNED_BYTE,
+                this.crowd.bytes
+            );
             this.crowd.dirty = false;
             this.forceCrowdUpload = false;
         }
@@ -623,7 +684,10 @@ export class MatchScene {
             faceData[fOffset + 1] = 0;
         }
         gl.uniform2f(at("uMid"), width / 2, height / 2);
-        gl.uniform1f(at("uZoom"), Math.min(width / VIEW_WIDTH, height / VIEW_HEIGHT));
+        gl.uniform1f(
+            at("uZoom"),
+            Math.min(width / this.visual.webgl.viewWidth, height / this.visual.webgl.viewHeight)
+        );
         gl.uniform1f(at("uTime"), this.time);
         gl.uniform3fv(at("uGlow"), CYAN);
         gl.uniform3fv(at("uEdge"), WHITE);

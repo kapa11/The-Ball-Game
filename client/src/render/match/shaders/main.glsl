@@ -1,12 +1,12 @@
 // A net of thin cords that bulges where the ball sits in it.
 vec3 net(vec2 p) {
-  float s = sign(p.x); vec2 q = vec2(abs(p.x) - 525., p.y);
-  if (q.x < 0. || q.x > 50. || abs(q.y) > 60.) return vec3(0);
-  vec2 b = p - uBall.xy; float in_ = smoothstep(530., 545., abs(uBall.x)); q += b * vec2(s, 1.) * -.35 * in_ * exp(-dot(b, b) / 420.);
+  float s = sign(p.x); vec2 q = vec2(abs(p.x) - uPitchHalf.x, p.y);
+  if (q.x < 0. || q.x > uGoal.y || abs(q.y) > uGoal.x) return vec3(0);
+  vec2 b = p - uBall.xy; float in_ = smoothstep(uPitchHalf.x + 5., uPitchHalf.x + 20., abs(uBall.x)); q += b * vec2(s, 1.) * -.35 * in_ * exp(-dot(b, b) / 420.);
   vec2 g = abs(fract(q / 7.) - .5) * 7.; float cord = smoothstep(.55 + unit * .6, .1, 3.5 - max(g.x, g.y)) * smoothstep(3.4, 1.4, unit);
   float hit = uWave.z * step(.5, abs(sign(uWave.x) - s) < .5 ? 1. : 0.);
   vec3 k = mix(team(step(0., p.x)), team(uWave.w), clamp(hit * 2., 0., 1.));
-  return (vec3(.10, .12, .13) + k * .16) * cord * (.55 + .45 * q.x / 50.) + k * (.018 + .10 * hit);
+  return (vec3(.10, .12, .13) + k * .16) * cord * (.55 + .45 * q.x / max(uGoal.y, 1.)) + k * (.018 + .10 * hit);
 }
 
 const float ICO = .5257, ICP = .8507;
@@ -17,30 +17,34 @@ vec3 football(vec3 n) {
 }
 uniform float uDusk;
 void main() {
-  vec2 p = (gl_FragCoord.xy - uMid) / uZoom, uv = p / vec2(1280, 853.333) + .5; unit = 1. / uZoom;
-  vec4 a = texture(uA, uv) * step(abs(p.x), 640.) * step(abs(p.y), 426.); vec3 tr = texture(uTrail, uv).rgb * step(abs(p.x), 640.) * step(abs(p.y), 426.);
+  vec2 p = (gl_FragCoord.xy - uMid) / uZoom, uv = p / uTexSpan + .5; unit = 1. / uZoom;
+  float inTex = step(abs(p.x), uTexClip.x) * step(abs(p.y), uTexClip.y);
+  vec4 a = texture(uA, uv) * inTex; vec3 tr = texture(uTrail, uv).rgb * inTex;
   float near = a.y * a.y, wide = a.z * a.z;
-  vec2 k = abs(p) - (vec2(525, 340) - 50.); float wall = length(max(k, 0.)) + min(max(k.x, k.y), 0.) - 50.;   // rounded corners: Field.CORNER_RADIUS
+  vec2 k = abs(p) - (uPitchHalf - uCornerRadius); float wall = length(max(k, 0.)) + min(max(k.x, k.y), 0.) - uCornerRadius;
   float on = smoothstep(unit, -unit, wall);
   vec2 bd = uBall.xy - p; float bl = length(bd);
   // line colour: boundary, markings, or a team's colour round its goal
   float edge = smoothstep(14., 5., abs(wall));
-  float gw = exp(-length(max(abs(vec2(abs(p.x) - 550., p.y)) - vec2(25., 60.), 0.)) / 14.);
-  vec3 L = mix(uGlow, uEdge, edge); L = mix(L, team(step(0., p.x)), smoothstep(.15, .6, gw) * smoothstep(519., 529., abs(p.x)));
+  float goalHalfDepth = uGoal.y * .5;
+  float gw = exp(-length(max(abs(vec2(abs(p.x) - (uPitchHalf.x + goalHalfDepth), p.y)) - vec2(goalHalfDepth, uGoal.x), 0.)) / 14.);
+  vec3 L = mix(uGlow, uEdge, edge); L = mix(L, team(step(0., p.x)), smoothstep(.15, .6, gw) * smoothstep(uPitchHalf.x - 6., uPitchHalf.x + 4., abs(p.x)));
   float w = uWave.z * exp(-pow((length(p - vec2(uWave.x, 0)) - uWave.y) / 90., 2.));   // a goal: one slow wave in the scorers' colour
   L = mix(L, team(uWave.w), clamp(w * 1.3, 0., 1.));
 
   vec3 c = glass(p, bd, bl, near + wide);
-  c *= on; c += (1. - on) * (vec3(.0090, .0115, .0125) * smoothstep(620., 560., abs(p.x)) * smoothstep(392., 372., abs(p.y)) + stands(p)); c += net(p);
+  c *= on; c += (1. - on) * (vec3(.0090, .0115, .0125) * smoothstep(uApronFade.x, uApronFade.y, abs(p.x)) * smoothstep(uApronFade.z, uApronFade.w, abs(p.y)) + stands(p)); c += net(p);
   c += L * (near * .62 + wide * 1.1);                              // radiance
   c += COOL * on * .020 * exp(-bl * bl / 5200.);
   c += ((ORANGE * tr.g + BLUE * 1.3 * tr.b) * .045 + COOL * tr.r * tr.r * .085) * on;      // trails, kept faint
   c = mix(c, mix(L, vec3(1), .16) * 1.02, a.x);
 
-  c *= 1. - uDusk * smoothstep(20., 0., max(abs(p.x) - 580., abs(p.y) - 350.));           // the match is over
+  c *= 1. - uDusk * smoothstep(20., 0., max(abs(p.x) - uDuskHalf.x, abs(p.y) - uDuskHalf.y)); // the match is over
+  float R = uEntityRadii.x;
+  float BR = uEntityRadii.y;
   for (int i = 0; i < 6; i++) {                                                          // players
     vec4 m = uMen[i]; vec2 h = p - m.xy; float r = length(h); if (r > 70.) continue;
-    vec3 t = team(m.z); const float R = 15.; float s = smoothstep(R + unit * .7, R - unit * .7, r), out_ = max(r - R, 0.);
+    vec3 t = team(m.z); float s = smoothstep(R + unit * .7, R - unit * .7, r), out_ = max(r - R, 0.);
     c *= 1. - .6 * exp(-max(length(h - vec2(1.5, -2.5)) - R, 0.) / 4.);
     c += t * (.17 * exp(-out_ / 7.) + .035 * exp(-out_ / 24.)) * (1. - s);
     float ang = atan(h.y, h.x), brushed = pow(.5 + .5 * cos(2. * ang - 1.5), 5.);

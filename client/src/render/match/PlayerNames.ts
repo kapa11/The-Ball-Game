@@ -1,12 +1,10 @@
 import type { MatchParticipantPayload } from "../../../../shared/protocol.ts";
 import type { SimulationSnapshot } from "../../../../shared/game/game/SimulationSnapshot.ts";
 import { Ball } from "../../../../shared/game/objects/Ball.ts";
-import { Field } from "../../../../shared/game/objects/Field.ts";
 import { Player } from "../../../../shared/game/objects/Player.ts";
 import { playerLabel } from "../../rooms/roomTypes.ts";
-
-const MIDDLE_X = Field.WORLD_MARGIN_X + Field.PITCH_WIDTH / 2;
-const MIDDLE_Y = Field.WORLD_MARGIN_Y + Field.PITCH_HEIGHT / 2;
+import { DEFAULT_FIELD_VISUAL } from "../field/createFieldVisualDefinition.ts";
+import type { FieldVisualDefinition } from "../field/FieldVisualDefinition.ts";
 
 /** From the middle of a player to the top of the name, in pitch units. The own player's ring is at 21. */
 const BELOW = 25;
@@ -52,6 +50,8 @@ const covers = (box: Box, x: number, y: number, radius: number): boolean =>
  */
 export class PlayerNames {
     private readonly viewport: HTMLElement;
+    private readonly middleX: number;
+    private readonly middleY: number;
     private readonly layer = document.createElement("div");
     private readonly names = new Map<string, string>();
     private readonly labels = new Map<string, Label>();
@@ -68,8 +68,13 @@ export class PlayerNames {
         this.viewportHeight = this.viewport.clientHeight;
     };
 
-    constructor(viewport: HTMLElement) {
+    constructor(
+        viewport: HTMLElement,
+        visual: FieldVisualDefinition = DEFAULT_FIELD_VISUAL
+    ) {
         this.viewport = viewport;
+        this.middleX = visual.pitch.centerX;
+        this.middleY = visual.pitch.centerY;
         this.layer.className = "tbg-match-names";
         this.layer.setAttribute("aria-hidden", "true");
         viewport.appendChild(this.layer);
@@ -128,8 +133,8 @@ export class PlayerNames {
         }
         const middleX = this.viewportWidth / 2;
         const middleY = this.viewportHeight / 2;
-        const ballX = middleX + (snapshot.ball.x - MIDDLE_X) * zoom;
-        const ballY = middleY + (snapshot.ball.y - MIDDLE_Y) * zoom;
+        const ballX = middleX + (snapshot.ball.x - this.middleX) * zoom;
+        const ballY = middleY + (snapshot.ball.y - this.middleY) * zoom;
         const ballAvoidRadius = (Ball.BALL_RADIUS + 4) * zoom;
         const playerAvoidRadius = Player.PLAYER_RADIUS * zoom;
 
@@ -143,8 +148,8 @@ export class PlayerNames {
             men.push({
                 id: player.id,
                 team: player.team,
-                x: middleX + (player.x - MIDDLE_X) * zoom,
-                y: middleY + (player.y - MIDDLE_Y) * zoom,
+                x: middleX + (player.x - this.middleX) * zoom,
+                y: middleY + (player.y - this.middleY) * zoom,
             });
         }
 

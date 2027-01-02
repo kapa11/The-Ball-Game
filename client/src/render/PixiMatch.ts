@@ -1,6 +1,8 @@
 import { Application, Container } from "pixi.js";
 import type { SimulationSnapshot } from "../../../shared/game/game/SimulationSnapshot.ts";
 import { BallRenderer } from "./BallRenderer";
+import { DEFAULT_FIELD_VISUAL } from "./field/createFieldVisualDefinition";
+import type { FieldVisualDefinition } from "./field/FieldVisualDefinition";
 import { FieldRenderer } from "./FieldRenderer";
 import { PlayerRenderer } from "./PlayerRenderer";
 import type { StadiumEventBus } from "./stadium/StadiumEvents";
@@ -11,16 +13,21 @@ import { StadiumRenderer } from "./stadium/StadiumRenderer";
  * Import it only with import(), so PixiJS is downloaded only by the browsers that need it.
  */
 export class PixiMatch {
+    readonly visual: FieldVisualDefinition;
     private readonly app: Application;
     private readonly worldContainer = new Container();
     private readonly entitiesLayer = new Container();
     private readonly stadiumRenderer: StadiumRenderer;
-    private readonly fieldRenderer = new FieldRenderer();
+    private readonly fieldRenderer: FieldRenderer;
     private readonly playerRenderers = new Map<string, PlayerRenderer>();
     private readonly ballRenderer = new BallRenderer();
     private readonly onResize = () => this.layoutWorld();
 
-    static async create(viewport: HTMLElement, events: StadiumEventBus): Promise<PixiMatch> {
+    static async create(
+        viewport: HTMLElement,
+        events: StadiumEventBus,
+        visual: FieldVisualDefinition = DEFAULT_FIELD_VISUAL
+    ): Promise<PixiMatch> {
         const app = new Application();
         await app.init({
             resizeTo: viewport,
@@ -33,12 +40,18 @@ export class PixiMatch {
         });
         // First, so it stays under the words at the end of the match.
         viewport.prepend(app.canvas);
-        return new PixiMatch(app, events);
+        return new PixiMatch(app, events, visual);
     }
 
-    private constructor(app: Application, events: StadiumEventBus) {
+    private constructor(
+        app: Application,
+        events: StadiumEventBus,
+        visual: FieldVisualDefinition
+    ) {
+        this.visual = visual;
         this.app = app;
-        this.stadiumRenderer = new StadiumRenderer(events);
+        this.stadiumRenderer = new StadiumRenderer(events, visual);
+        this.fieldRenderer = new FieldRenderer(visual);
         this.entitiesLayer.addChild(this.ballRenderer);
 
         // Stadium background -> pitch -> entities -> lighting.

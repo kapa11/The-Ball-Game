@@ -1,130 +1,11 @@
 import { Container, Graphics } from "pixi.js";
-import { Field } from "../../../../shared/game/objects/Field.ts";
 import { TEAM_COLOURS } from "../teamColours";
+import {
+    createStadiumMetrics,
+    type StadiumGeometryMetrics,
+} from "./stadiumMetrics";
 
-export interface StadiumGeometryMetrics {
-    pitchLeft: number;
-    pitchRight: number;
-    pitchTop: number;
-    pitchBottom: number;
-    pitchCenterX: number;
-    pitchCenterY: number;
-
-    apronLeft: number;
-    apronRight: number;
-    apronTop: number;
-    apronBottom: number;
-
-    standInnerLeft: number;
-    standInnerRight: number;
-    standInnerTop: number;
-    standInnerBottom: number;
-
-    standMidLeft: number;
-    standMidRight: number;
-    standMidTop: number;
-    standMidBottom: number;
-
-    standOuterLeft: number;
-    standOuterRight: number;
-    standOuterTop: number;
-    standOuterBottom: number;
-
-    worldLeft: number;
-    worldRight: number;
-    worldTop: number;
-    worldBottom: number;
-    worldWidth: number;
-    worldHeight: number;
-
-    floodlightPositions: { x: number; y: number }[];
-}
-
-export function createStadiumMetrics(): StadiumGeometryMetrics {
-    const pitchLeft = Field.WORLD_MARGIN_X;
-    const pitchRight = pitchLeft + Field.PITCH_WIDTH;
-    const pitchTop = Field.WORLD_MARGIN_Y;
-    const pitchBottom = pitchTop + Field.PITCH_HEIGHT;
-    const pitchCenterX = pitchLeft + Field.PITCH_WIDTH / 2;
-    const pitchCenterY = pitchTop + Field.PITCH_HEIGHT / 2;
-
-    // Turf apron surrounds the pitch and goal pockets cleanly.
-    const apronPadX = Field.GOAL_DEPTH + 28;
-    const apronPadY = 40;
-    const apronLeft = pitchLeft - apronPadX;
-    const apronRight = pitchRight + apronPadX;
-    const apronTop = pitchTop - apronPadY;
-    const apronBottom = pitchBottom + apronPadY;
-
-    // Inner seating bowl starts just outside the advertising boards.
-    const standInnerLeft = apronLeft - 14;
-    const standInnerRight = apronRight + 14;
-    const standInnerTop = apronTop - 14;
-    const standInnerBottom = apronBottom + 14;
-
-    // Mid-tier walkway separates lower and upper seating decks.
-    const lowerTierDepthX = 86;
-    const lowerTierDepthY = 74;
-    const standMidLeft = standInnerLeft - lowerTierDepthX;
-    const standMidRight = standInnerRight + lowerTierDepthX;
-    const standMidTop = standInnerTop - lowerTierDepthY;
-    const standMidBottom = standInnerBottom + lowerTierDepthY;
-
-    // Outer stadium rim.
-    const upperTierDepthX = 96;
-    const upperTierDepthY = 80;
-    const standOuterLeft = standMidLeft - upperTierDepthX;
-    const standOuterRight = standMidRight + upperTierDepthX;
-    const standOuterTop = standMidTop - upperTierDepthY;
-    const standOuterBottom = standMidBottom + upperTierDepthY;
-
-    const outerRimPad = 36;
-    const worldLeft = standOuterLeft - outerRimPad;
-    const worldRight = standOuterRight + outerRimPad;
-    const worldTop = standOuterTop - outerRimPad;
-    const worldBottom = standOuterBottom + outerRimPad;
-
-    const towerInsetX = 24;
-    const towerInsetY = 24;
-    const floodlightPositions = [
-        { x: standOuterLeft + towerInsetX, y: standOuterTop + towerInsetY },
-        { x: standOuterRight - towerInsetX, y: standOuterTop + towerInsetY },
-        { x: standOuterLeft + towerInsetX, y: standOuterBottom - towerInsetY },
-        { x: standOuterRight - towerInsetX, y: standOuterBottom - towerInsetY },
-    ];
-
-    return {
-        pitchLeft,
-        pitchRight,
-        pitchTop,
-        pitchBottom,
-        pitchCenterX,
-        pitchCenterY,
-        apronLeft,
-        apronRight,
-        apronTop,
-        apronBottom,
-        standInnerLeft,
-        standInnerRight,
-        standInnerTop,
-        standInnerBottom,
-        standMidLeft,
-        standMidRight,
-        standMidTop,
-        standMidBottom,
-        standOuterLeft,
-        standOuterRight,
-        standOuterTop,
-        standOuterBottom,
-        worldLeft,
-        worldRight,
-        worldTop,
-        worldBottom,
-        worldWidth: worldRight - worldLeft,
-        worldHeight: worldBottom - worldTop,
-        floodlightPositions,
-    };
-}
+export { createStadiumMetrics, type StadiumGeometryMetrics };
 
 /**
  * Renders the static top-down football stadium architecture around the pitch:
@@ -342,8 +223,8 @@ export class StadiumArchitectureRenderer extends Container {
         g.rect(
             m.pitchLeft - 10,
             m.pitchTop - 10,
-            Field.PITCH_WIDTH + 20,
-            Field.PITCH_HEIGHT + 20
+            m.pitchWidth + 20,
+            m.pitchHeight + 20
         ).stroke({ color: 0x274c16, width: 2 });
 
         // Team dugouts / technical benches on the South touchline apron
@@ -410,9 +291,9 @@ export class StadiumArchitectureRenderer extends Container {
         const m = this.metrics;
         const g = this.graphics;
 
-        const goalTop = m.pitchTop + (Field.PITCH_HEIGHT - Field.GOAL_WIDTH) / 2;
-        const depth = Field.GOAL_DEPTH;
-        const width = Field.GOAL_WIDTH;
+        const goalTop = m.goalTop;
+        const depth = m.goalDepth;
+        const width = m.goalWidth;
 
         // Subtle exterior shadow around both goal frames so the pockets read clearly
         g.rect(m.pitchLeft - depth - 3, goalTop - 3, depth + 3, width + 6)

@@ -1,6 +1,16 @@
 export const TRAIL_WIDTH = 320;
 export const TRAIL_HEIGHT = 213;
 
+export interface TrailWorldSpan {
+    readonly width: number;
+    readonly height: number;
+}
+
+const DEFAULT_TRAIL_WORLD_SPAN: TrailWorldSpan = {
+    width: 1280,
+    height: 853.333,
+};
+
 /**
  * Values below this threshold quantize to 0 in Uint8Array (0.001 * 255 = 0.255 -> 0)
  * and, because `dab()` uses Math.max (never accumulation), can never become non-zero
@@ -26,15 +36,35 @@ export interface DirtyRowRange {
 export class TrailBuffer {
     readonly width = TRAIL_WIDTH;
     readonly height = TRAIL_HEIGHT;
+    readonly worldWidth: number;
+    readonly worldHeight: number;
     readonly trail = new Float32Array(TRAIL_WIDTH * TRAIL_HEIGHT * 3);
     readonly bytes = new Uint8Array(TRAIL_WIDTH * TRAIL_HEIGHT * 4);
 
     private readonly rowMinX = new Int16Array(TRAIL_HEIGHT);
     private readonly rowMaxX = new Int16Array(TRAIL_HEIGHT);
+    private readonly scaleX: number;
+    private readonly scaleY: number;
+    private readonly isIsotropic: boolean;
     private dirtyMinRow = 0;
     private dirtyMaxRow = TRAIL_HEIGHT - 1;
 
-    constructor() {
+    constructor(worldSpan: TrailWorldSpan = DEFAULT_TRAIL_WORLD_SPAN) {
+        this.worldWidth =
+            Number.isFinite(worldSpan.width) && worldSpan.width > 0
+                ? worldSpan.width
+                : DEFAULT_TRAIL_WORLD_SPAN.width;
+        this.worldHeight =
+            Number.isFinite(worldSpan.height) && worldSpan.height > 0
+                ? worldSpan.height
+                : DEFAULT_TRAIL_WORLD_SPAN.height;
+        this.scaleX = TRAIL_WIDTH / this.worldWidth;
+        this.scaleY = TRAIL_HEIGHT / this.worldHeight;
+        // Preserve bit-exact isotropic brush math when texels are effectively square
+        // (e.g. RegularField's 320x213 over 1280x853.333 where 213 is floor(320/1.5)).
+        this.isIsotropic =
+            Math.abs(this.scaleX - this.scaleY) <=
+            0.005 * Math.max(this.scaleX, this.scaleY);
         this.rowMinX.fill(TRAIL_WIDTH);
         this.rowMaxX.fill(-1);
     }
@@ -123,31 +153,74 @@ export class TrailBuffer {
 
     /** Stamps a circular trail dab into `channel` (0 = ball, 1 = red, 2 = blue). */
     dab(x: number, y: number, r: number, channel: number, v: number): void {
-        if (v <= 0) return;
-        const cx = (x / 1280 + 0.5) * TRAIL_WIDTH;
-        const cy = (y / 853.333 + 0.5) * TRAIL_HEIGHT;
-        const size = r / 4;
-        const left = Math.max(0, Math.floor(cx - size));
-        const right = Math.min(TRAIL_WIDTH - 1, Math.floor(cx + size));
-        const bottom = Math.max(0, Math.floor(cy - size));
-        const top = Math.min(TRAIL_HEIGHT - 1, Math.floor(cy + size));
+        if (v <= 0 || !Number.isFinite(r) || r <= 0) return;
+        const cx = (x / this.worldWidth + 0.5) * TRAIL_WIDTH;
+        const cy = (y / this.worldHeight + 0.5) * TRAIL_HEIGHT;
+        const sizeX = r * this.scaleX;
+        const sizeY = this.isIsotropic ? sizeX : r * this.scaleY;
+        const left = Math.max(0, Math.floor(cx - sizeX));
+        const right = Math.min(TRAIL_WIDTH - 1, Math.floor(cx + sizeX));
+        const bottom = Math.max(0, Math.floor(cy - sizeY));
+        const top = Math.min(TRAIL_HEIGHT - 1, Math.floor(cy + sizeY));
         if (left > right || bottom > top) return;
 
         const { trail, bytes, rowMinX, rowMaxX } = this;
-        const invSize = 1 / size;
+
+        if (this.isIsotropic) {
+            const sizeSq = sizeX * sizeX;
+            const invSize = 1 / sizeX;
+
+            for (let j = bottom; j <= top; j++) {
+                const dy = j + 0.5 - cy;
+                const dySq = dy * dy;
+                const rowBase = j * TRAIL_WIDTH;
+                let rowTouched = false;
+
+                for (let i = left; i <= right; i++) {
+                    const dx = i + 0.5 - cx;
+                    const distSq = dx * dx + dySq;
+                    if (distSq >= sizeSq) continue;
+
+                    const q = 1 - Math.sqrt(distSq) * invSize;
+                    if (q <= 0) continue;
+
+                    const stamp = v * (q * 1.6 < 1 ? q * 1.6 : 1);
+                    if (stamp < TRAIL_ZERO_EPSILON) continue;
+
+                    const p = rowBase + i;
+                    const k = p * 3 + channel;
+                    if (stamp > trail[k]) {
+                        trail[k] = stamp;
+                        bytes[p * 4 + channel] = stamp * 255;
+                        if (i < rowMinX[j]) rowMinX[j] = i;
+                        if (i > rowMaxX[j]) rowMaxX[j] = i;
+                        rowTouched = true;
+                    }
+                }
+
+                if (rowTouched) {
+                    if (j < this.dirtyMinRow) this.dirtyMinRow = j;
+                    if (j > this.dirtyMaxRow) this.dirtyMaxRow = j;
+                }
+            }
+            return;
+        }
+
+        const invSizeX = 1 / sizeX;
+        const invSizeY = 1 / sizeY;
 
         for (let j = bottom; j <= top; j++) {
-            const dy = j + 0.5 - cy;
-            const dySq = dy * dy;
+            const ny = (j + 0.5 - cy) * invSizeY;
+            const nySq = ny * ny;
             const rowBase = j * TRAIL_WIDTH;
             let rowTouched = false;
 
             for (let i = left; i <= right; i++) {
-                const dx = i + 0.5 - cx;
-                const distSq = dx * dx + dySq;
-                if (distSq >= size * size) continue;
+                const nx = (i + 0.5 - cx) * invSizeX;
+                const normDistSq = nx * nx + nySq;
+                if (normDistSq >= 1) continue;
 
-                const q = 1 - Math.sqrt(distSq) * invSize;
+                const q = 1 - Math.sqrt(normDistSq);
                 if (q <= 0) continue;
 
                 const stamp = v * (q * 1.6 < 1 ? q * 1.6 : 1);

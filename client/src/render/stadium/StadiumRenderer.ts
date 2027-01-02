@@ -1,4 +1,6 @@
 import { Container } from "pixi.js";
+import { DEFAULT_FIELD_VISUAL } from "../field/createFieldVisualDefinition";
+import type { FieldVisualDefinition } from "../field/FieldVisualDefinition";
 import {
     createStadiumMetrics,
     StadiumArchitectureRenderer,
@@ -34,8 +36,11 @@ export class StadiumRenderer {
     private readonly lighting: StadiumLightingRenderer;
     private readonly unsubGoalEvent: () => void;
 
-    constructor(events: StadiumEventBus) {
-        this.metrics = createStadiumMetrics();
+    constructor(
+        events: StadiumEventBus,
+        visual: FieldVisualDefinition = DEFAULT_FIELD_VISUAL
+    ) {
+        this.metrics = createStadiumMetrics(visual);
         this.events = events;
 
         this.backgroundLayer = new Container();

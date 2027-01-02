@@ -1,5 +1,6 @@
 import type { SimulationSnapshot } from "../../../../shared/game/game/SimulationSnapshot.ts";
-import { Field } from "../../../../shared/game/objects/Field.ts";
+import { DEFAULT_FIELD_VISUAL } from "../field/createFieldVisualDefinition.ts";
+import type { FieldVisualDefinition } from "../field/FieldVisualDefinition.ts";
 
 export type StadiumEventType =
     | "MATCH_KICKOFF"
@@ -41,6 +42,7 @@ export type StadiumIntensityListener = (
  * without coupling audio playback to PixiJS rendering.
  */
 export class StadiumEventBus {
+    private readonly visual: FieldVisualDefinition;
     private readonly eventListeners = new Set<StadiumEventListener>();
     private readonly intensityListeners = new Set<StadiumIntensityListener>();
 
@@ -56,6 +58,10 @@ export class StadiumEventBus {
         blueScore: 0,
         phase: "WAITING",
     };
+
+    constructor(visual: FieldVisualDefinition = DEFAULT_FIELD_VISUAL) {
+        this.visual = visual;
+    }
 
     public subscribe(listener: StadiumEventListener): () => void {
         this.eventListeners.add(listener);
@@ -101,9 +107,9 @@ export class StadiumEventBus {
         this.state.phase = phase;
 
         // Compute normalized ball proximity to the nearest goal mouth (0 = midfield, 1 = inside/at goal mouth).
-        const goalCentreY = Field.WORLD_MARGIN_Y + Field.PITCH_HEIGHT / 2;
-        const leftGoalX = Field.WORLD_MARGIN_X;
-        const rightGoalX = Field.WORLD_MARGIN_X + Field.PITCH_WIDTH;
+        const goalCentreY = this.visual.pitch.centerY;
+        const leftGoalX = this.visual.goals.leftLineX;
+        const rightGoalX = this.visual.goals.rightLineX;
 
         const distLeft = Math.hypot(
             snapshot.ball.x - leftGoalX,
@@ -114,7 +120,7 @@ export class StadiumEventBus {
             snapshot.ball.y - goalCentreY
         );
         const minDist = Math.min(distLeft, distRight);
-        const dangerRadius = Field.PENALTY_AREA_DEPTH * 2.1;
+        const dangerRadius = Math.max(1, this.visual.markings.dangerRadius);
         const proximity = Math.max(0, Math.min(1, 1 - minDist / dangerRadius));
         this.state.ballGoalProximity = proximity;
 

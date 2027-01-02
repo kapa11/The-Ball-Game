@@ -1,7 +1,7 @@
 // The floor's surface alone; lines, players and ball come after.
 //   bd, bl: direction and distance to the ball      gl: how much light the lines throw here
 vec3 glass(vec2 p, vec2 bd, float bl, float gl) {
-  vec2 size = vec2(75, 85), q = p + vec2(0, 0), id = floor(q / size), f = (fract(q / size) - .5) * size;
+  vec2 size = uFloorTile, q = p + vec2(0, 0), id = floor(q / size), f = (fract(q / size) - .5) * size;
   float tone = hash(id + 7.), e = min(size.x * .5 - abs(f.x), size.y * .5 - abs(f.y));
   vec3 c = vec3(.030, .038, .042) * (.82 + .36 * tone) + vec3(.010, .013, .015) * dot(f / size, vec2(-.6, .9));   // each slab catches the room a little differently
   c *= .94 + .12 * noise(p * .8);
@@ -14,4 +14,3 @@ vec3 glass(vec2 p, vec2 bd, float bl, float gl) {
   c *= 1. - .75 * smoothstep(1.1 + unit * .5, .3, e); c += vec3(.030, .038, .042) * smoothstep(1. + unit, 0., abs(e - 2.2)) * .55;
   return c;
 }
-

@@ -124,10 +124,7 @@ export const DRAW_SECONDS = 3.5;
 export const SECOND_END_ROW = FIRST_ROWS + SECOND_ROWS;
 export const ROWS = SECOND_END_ROW + CROWD.thirdLitRows + CROWD.thirdFadeRows;
 
-/** The same settings, for the shader. */
-export const crowdDefines = `
-const int SEATS = ${SEATS}, ROWS = ${ROWS};
-${Object.entries({
+const CROWD_FLOAT_DEFINES = Object.entries({
     ROW,
     WALK: WALKWAY,
     FIRST_END: FIRST_ROWS * ROW,
@@ -149,5 +146,14 @@ ${Object.entries({
     LIGHT_REST: CROWD.lightRest,
 })
     .map(([name, value]) => `const float ${name} = ${value.toFixed(4)};`)
-    .join("\n")}
-`;
+    .join("\n");
+
+/** Builds the GLSL crowd configuration defines using the active field's seat count. */
+export function buildCrowdDefines(seats: number = SEATS): string {
+    const resolvedSeats =
+        Number.isSafeInteger(seats) && seats > 0 ? seats : SEATS;
+    return `\nconst int SEATS = ${resolvedSeats}, ROWS = ${ROWS};\n${CROWD_FLOAT_DEFINES}\n`;
+}
+
+/** Default RegularField crowd defines (284 seats). */
+export const crowdDefines = buildCrowdDefines(SEATS);
