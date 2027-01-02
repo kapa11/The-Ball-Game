@@ -4,8 +4,11 @@ import { DEFAULT_FIELD_VISUAL } from "../field/createFieldVisualDefinition.ts";
 import type { FieldVisualDefinition } from "../field/FieldVisualDefinition.ts";
 import { Crowd } from "./Crowd";
 import {
+    buildBakeShaderSource,
+    buildFrameShaderSource,
     buildMatchSceneShaderUniforms,
     isValidVisualDefinition,
+    validateMatchSceneShaderUniforms,
     type MatchSceneShaderUniforms,
 } from "./matchSceneConfig";
 import { goalSize, matchMood } from "./crowdMood";
@@ -56,8 +59,11 @@ interface Man extends Mover {
 }
 
 export {
+    buildBakeShaderSource,
+    buildFrameShaderSource,
     buildMatchSceneShaderUniforms,
     isValidVisualDefinition,
+    validateMatchSceneShaderUniforms,
     type MatchSceneShaderUniforms,
 };
 
@@ -153,6 +159,8 @@ export class MatchScene {
     private readonly trailBuffer: TrailBuffer;
     private readonly menData = new Float32Array(MEN * 4);
     private readonly faceData = new Float32Array(MEN * 2);
+    private readonly glowRgb: Float32Array;
+    private readonly edgeRgb: Float32Array;
 
     /** Adaptive resolution controller that drops on slow GPU frames and recovers cleanly. */
     private readonly qualityController = new RenderQualityController();
@@ -174,12 +182,18 @@ export class MatchScene {
     ) {
         this.visual = visual;
         this.shaderUniforms = buildMatchSceneShaderUniforms(visual);
+        const ellTheme =
+            visual.shape === "ellipse" ? visual.elliptical?.theme : undefined;
+        this.glowRgb = new Float32Array(ellTheme?.markingGlowRgb ?? CYAN);
+        this.edgeRgb = new Float32Array(ellTheme?.boundaryEdgeRgb ?? WHITE);
         this.crowd = new Crowd(Math.random, visual);
         this.trailBuffer = new TrailBuffer({
             width: visual.webgl.textureSpanWidth,
             height: visual.webgl.textureSpanHeight,
         });
-        const validVisual = isValidVisualDefinition(visual);
+        const validVisual =
+            isValidVisualDefinition(visual) &&
+            validateMatchSceneShaderUniforms(this.shaderUniforms);
         this.canvas.className = "tbg-match-scene";
         this.canvas.setAttribute("role", "img");
         this.canvas.setAttribute("aria-label", "The football pitch, from above");
@@ -267,9 +281,11 @@ export class MatchScene {
     goal(team: "RED" | "BLUE", snapshot: SimulationSnapshot): void {
         if (this.still.matches) return;
         const scorers = team === "RED" ? 0 : 1;
-        const hx = this.visual.pitch.halfWidth;
+        const goalOriginX = scorers
+            ? this.visual.goals.leftLineX - this.visual.pitch.centerX
+            : this.visual.goals.rightLineX - this.visual.pitch.centerX;
         this.crowd.goal(scorers, goalSize(team, snapshot));
-        Object.assign(this.wave, { x: scorers ? -hx : hx, r: 0, s: 1, team: scorers });
+        Object.assign(this.wave, { x: goalOriginX, r: 0, s: 1, team: scorers });
     }
 
     finish(winner: "RED" | "BLUE" | null, byGoal: boolean): void {
@@ -481,7 +497,7 @@ export class MatchScene {
         const w = this.visual.webgl.bakeTextureWidth;
         const h = this.visual.webgl.bakeTextureHeight;
         const u = this.shaderUniforms.bake;
-        const program = this.program(bakeShader);
+        const program = this.program(buildBakeShaderSource(bakeShader, this.visual));
         const texture = this.texture(w, h, true);
         const buffer = gl.createFramebuffer();
         gl.bindFramebuffer(gl.FRAMEBUFFER, buffer);
@@ -496,6 +512,17 @@ export class MatchScene {
         gl.uniform2f(program.at("uGoalArea"), u.uGoalArea[0], u.uGoalArea[1]);
         gl.uniform2f(program.at("uPenaltySpot"), u.uPenaltySpot[0], u.uPenaltySpot[1]);
         gl.uniform2f(program.at("uTexHalfSpan"), u.uTexHalfSpan[0], u.uTexHalfSpan[1]);
+        if (this.shaderUniforms.shape === "ellipse" && this.shaderUniforms.elliptical) {
+            const eb = this.shaderUniforms.elliptical.bake;
+            gl.uniform1f(program.at("uEllGoalLineX"), eb.uEllGoalLineX);
+            gl.uniform4f(
+                program.at("uEllMarkings"),
+                eb.uEllMarkings[0],
+                eb.uEllMarkings[1],
+                eb.uEllMarkings[2],
+                eb.uEllMarkings[3]
+            );
+        }
         gl.drawArrays(gl.TRIANGLES, 0, 3);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         gl.deleteFramebuffer(buffer);
@@ -532,18 +559,72 @@ export class MatchScene {
             u.uCrowdAisles[2]
         );
         gl.uniform2f(frame.at("uEntityRadii"), u.uEntityRadii[0], u.uEntityRadii[1]);
+        if (this.shaderUniforms.shape === "ellipse" && this.shaderUniforms.elliptical) {
+            const ef = this.shaderUniforms.elliptical.frame;
+            gl.uniform1f(frame.at("uEllGoalLineX"), ef.uEllGoalLineX);
+            gl.uniform2f(
+                frame.at("uEllApronRadii"),
+                ef.uEllApronRadii[0],
+                ef.uEllApronRadii[1]
+            );
+            gl.uniform2f(
+                frame.at("uEllBowlRadii"),
+                ef.uEllBowlRadii[0],
+                ef.uEllBowlRadii[1]
+            );
+            gl.uniform2f(
+                frame.at("uEllOuterRimRadii"),
+                ef.uEllOuterRimRadii[0],
+                ef.uEllOuterRimRadii[1]
+            );
+            gl.uniform3f(
+                frame.at("uEllBowlArc"),
+                ef.uEllBowlArc[0],
+                ef.uEllBowlArc[1],
+                ef.uEllBowlArc[2]
+            );
+            gl.uniform3f(
+                frame.at("uEllArchitecture"),
+                ef.uEllArchitecture[0],
+                ef.uEllArchitecture[1],
+                ef.uEllArchitecture[2]
+            );
+            gl.uniform4f(
+                frame.at("uEllTiers"),
+                ef.uEllTiers[0],
+                ef.uEllTiers[1],
+                ef.uEllTiers[2],
+                ef.uEllTiers[3]
+            );
+            gl.uniform3f(
+                frame.at("uEllTierUpper"),
+                ef.uEllTierUpper[0],
+                ef.uEllTierUpper[1],
+                ef.uEllTierUpper[2]
+            );
+            gl.uniform3f(
+                frame.at("uEllRimGlow"),
+                ef.uEllRimGlow[0],
+                ef.uEllRimGlow[1],
+                ef.uEllRimGlow[2]
+            );
+        }
     }
 
     private setup(): void {
         const { gl } = this;
         if (!gl) return;
         try {
-            const frameSource =
-                headShader +
-                floorShader +
-                buildCrowdDefines(this.crowd.seats) +
-                crowdShader +
-                mainShader;
+            const frameSource = buildFrameShaderSource(
+                {
+                    head: headShader,
+                    floor: floorShader,
+                    crowd: crowdShader,
+                    main: mainShader,
+                },
+                this.visual,
+                buildCrowdDefines(this.crowd.seats)
+            );
             const frame = this.program(frameSource);
             this.uploadStaticFrameUniforms(frame);
             const lines = this.bake();
@@ -689,8 +770,8 @@ export class MatchScene {
             Math.min(width / this.visual.webgl.viewWidth, height / this.visual.webgl.viewHeight)
         );
         gl.uniform1f(at("uTime"), this.time);
-        gl.uniform3fv(at("uGlow"), CYAN);
-        gl.uniform3fv(at("uEdge"), WHITE);
+        gl.uniform3fv(at("uGlow"), this.glowRgb);
+        gl.uniform3fv(at("uEdge"), this.edgeRgb);
         gl.uniform4fv(at("uMen"), menData);
         gl.uniform2fv(at("uFace"), faceData);
         gl.uniform3f(at("uBall"), this.hasSynced ? ball.x : FAR_AWAY, ball.y, 0);

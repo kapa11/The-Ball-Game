@@ -1,4 +1,5 @@
 import { DEFAULT_FIELD_VISUAL } from "../field/createFieldVisualDefinition.ts";
+import { sampleEllipticalPerimeter } from "../field/ellipsePerimeter.ts";
 import type { FieldVisualDefinition } from "../field/FieldVisualDefinition.ts";
 import { CROWD, ROWS, SEATS, SECOND_END_ROW } from "./crowdSettings.ts";
 
@@ -17,13 +18,25 @@ export interface CrowdBall {
     vy: number;
 }
 
-interface SeatPlace {
+export interface SeatPlace {
     readonly x: number;
     readonly y: number;
+    /** Exact unit outward normal from the inner stadium bowl at this seat column. */
+    readonly nx: number;
+    readonly ny: number;
     readonly round: number;
     readonly behind: number;
     readonly signX: number;
     readonly colOffset: number;
+    /** True when this column lies inside a radial access aisle interruption. */
+    readonly isAisle: boolean;
+}
+
+export interface CrowdTierRowLayout {
+    readonly row: number;
+    readonly tier: "lower" | "middle" | "upper";
+    /** Radial distance outward from the inner stadium bowl ellipse. */
+    readonly radialOffset: number;
 }
 
 const INV_BALL_REACH_SQ = 1 / (CROWD.ballReach * CROWD.ballReach);
@@ -38,11 +51,83 @@ function resolveSeatCount(rawSeats: number): number {
     return Number.isSafeInteger(rawSeats) && rawSeats > 0 ? rawSeats : SEATS;
 }
 
+function buildEllipticalAisleMask(
+    seats: number,
+    aisleCount: number,
+    aisleWidth: number,
+    seatSpacing: number
+): Uint8Array {
+    const mask = new Uint8Array(seats);
+    if (
+        !Number.isSafeInteger(aisleCount) ||
+        aisleCount <= 0 ||
+        !Number.isFinite(aisleWidth) ||
+        aisleWidth <= 0 ||
+        !Number.isFinite(seatSpacing) ||
+        seatSpacing <= 0
+    ) {
+        return mask;
+    }
+
+    const colsPerAisle = Math.max(1, Math.round(aisleWidth / seatSpacing));
+    const halfLeft = Math.floor((colsPerAisle - 1) / 2);
+    const halfRight = colsPerAisle - 1 - halfLeft;
+
+    // Offset aisle centers by half a sector so radial aisles sit cleanly between
+    // the two goal axes and frame the elliptical bowl symmetrically.
+    const sectorCols = seats / aisleCount;
+    for (let a = 0; a < aisleCount; a++) {
+        const centerCol = Math.floor((a + 0.5) * sectorCols) % seats;
+        for (let offset = -halfLeft; offset <= halfRight; offset++) {
+            const col = ((centerCol + offset) % seats + seats) % seats;
+            mask[col] = 1;
+        }
+    }
+    return mask;
+}
+
+function buildEllipticalSeatPlaces(
+    visual: FieldVisualDefinition,
+    seats: number
+): SeatPlace[] {
+    const ell = visual.elliptical;
+    const bowlRx = ell?.bowlRadiusX ?? visual.crowd.bowlHalfX;
+    const bowlRy = ell?.bowlRadiusY ?? visual.crowd.bowlHalfY;
+    const perimeter =
+        ell?.bowlPerimeter ?? Math.max(1, visual.crowd.quarterLength * 4);
+    const safeSpan = Math.max(1, visual.crowd.behindGoalSpanX);
+    const behindGoalStartX = visual.crowd.behindGoalStartX;
+
+    const samples = sampleEllipticalPerimeter(bowlRx, bowlRy, seats, 0.5);
+    const aisleMask = buildEllipticalAisleMask(
+        seats,
+        ell?.radialAisleCount ?? 0,
+        ell?.radialAisleWidth ?? 0,
+        perimeter / seats
+    );
+
+    return samples.map((pt, col) => ({
+        x: pt.x,
+        y: pt.y,
+        nx: pt.nx,
+        ny: pt.ny,
+        round: Math.min(pt.arcLength, Math.max(0, perimeter - pt.arcLength)),
+        behind: clamp01((Math.abs(pt.x) - behindGoalStartX) / safeSpan),
+        signX: Math.sign(pt.x),
+        colOffset: pt.arcLength,
+        isAisle: aisleMask[col] === 1,
+    }));
+}
+
 /** Where each column of seats meets the pitch, derived from the field's bowl geometry. */
 function buildSeatPlaces(
     visual: FieldVisualDefinition,
     seats: number
 ): SeatPlace[] {
+    if (visual.shape === "ellipse") {
+        return buildEllipticalSeatPlaces(visual, seats);
+    }
+
     const {
         bowlHalfX,
         bowlHalfY,
@@ -64,28 +149,78 @@ function buildSeatPlaces(
         const s = quarter % 2 ? ql - (colOffset % ql) : colOffset % ql;
         let x: number;
         let y: number;
+        let nx: number;
+        let ny: number;
         if (s < bowlHalfY) {
             x = outerX;
             y = s;
+            nx = 1;
+            ny = 0;
         } else if (s < arcEnd && bowlCornerRadius > 0) {
             const a = (s - bowlHalfY) / bowlCornerRadius;
-            x = bowlHalfX + Math.cos(a) * bowlCornerRadius;
-            y = bowlHalfY + Math.sin(a) * bowlCornerRadius;
+            nx = Math.cos(a);
+            ny = Math.sin(a);
+            x = bowlHalfX + nx * bowlCornerRadius;
+            y = bowlHalfY + ny * bowlCornerRadius;
         } else {
             x = bowlHalfX - (s - arcEnd);
             y = outerY;
+            nx = 0;
+            ny = 1;
         }
-        const px = quarter === 0 || quarter === 3 ? x : -x;
-        const py = quarter < 2 ? y : -y;
+        const signXMult = quarter === 0 || quarter === 3 ? 1 : -1;
+        const signYMult = quarter < 2 ? 1 : -1;
+        const px = signXMult * x;
+        const py = signYMult * y;
         return {
             x: px,
             y: py,
+            nx: signXMult * nx,
+            ny: signYMult * ny,
             round: Math.min(colOffset, 4 * ql - colOffset),
             behind: clamp01((Math.abs(px) - behindGoalStartX) / safeSpan),
             signX: Math.sign(px),
             colOffset,
+            isAisle: false,
         };
     });
+}
+
+function buildTierRowLayouts(
+    visual: FieldVisualDefinition
+): readonly CrowdTierRowLayout[] {
+    const tiers = visual.elliptical?.tiers;
+    if (!tiers) {
+        // Default 3-tier rhythm matching crowdSettings.ts (ROW = 13, WALK = 12).
+        const out: CrowdTierRowLayout[] = [];
+        for (let r = 0; r < ROWS; r++) {
+            const tier: "lower" | "middle" | "upper" =
+                r < 4 ? "lower" : r < SECOND_END_ROW ? "middle" : "upper";
+            const walkways = tier === "lower" ? 0 : tier === "middle" ? 1 : 2;
+            out.push({
+                row: r,
+                tier,
+                radialOffset: 7 + walkways * 12 + (r + 0.5) * 13,
+            });
+        }
+        return out;
+    }
+
+    const out: CrowdTierRowLayout[] = [];
+    let row = 0;
+    for (const tierDef of tiers) {
+        const span = tierDef.outerOffset - tierDef.innerOffset;
+        const rowStep = tierDef.rowCount > 0 ? span / tierDef.rowCount : 13;
+        for (let i = 0; i < tierDef.rowCount && row < ROWS; i++) {
+            out.push({
+                row,
+                tier: tierDef.name,
+                radialOffset: tierDef.innerOffset + (i + 0.5) * rowStep,
+            });
+            row += 1;
+        }
+    }
+    return out;
 }
 
 /** How lively each row is. The third tier is calmer the further back it goes, then still. */
@@ -120,6 +255,9 @@ export class Crowd {
     private readonly genTeamSplitScaleX: number;
     private readonly shotAimHalfWidth: number;
     private readonly places: SeatPlace[];
+    private readonly tierRows: readonly CrowdTierRowLayout[];
+    private readonly hasAisleColumns: boolean;
+    private readonly isAisleCol: Uint8Array;
     private alive: Uint8Array;
     private next: Uint8Array;
     private readonly owner: Uint8Array;
@@ -168,24 +306,43 @@ export class Crowd {
         this.moodRand = new Float32Array(this.count);
         this.colourRand = new Float32Array(this.count);
 
-        this.hx = visual.pitch.halfWidth;
+        // Use the authoritative chord goal-line X offset (identical to halfWidth
+        // on RegularField, exact chord goal line on EllipticalField).
+        const goalOffsetX = visual.goals.rightLineX - visual.pitch.centerX;
+        this.hx =
+            Number.isFinite(goalOffsetX) && goalOffsetX > 0
+                ? goalOffsetX
+                : visual.pitch.halfWidth;
         this.ql = visual.crowd.quarterLength;
         this.initTeamSplitScaleX = Math.max(1, visual.crowd.initTeamSplitScaleX);
         this.genTeamSplitScaleX = Math.max(1, visual.crowd.genTeamSplitScaleX);
         this.shotAimHalfWidth = visual.crowd.shotAimHalfWidth;
         this.places = buildSeatPlaces(visual, this.seats);
+        this.tierRows = buildTierRowLayouts(visual);
+        this.isAisleCol = new Uint8Array(this.seats);
+        let anyAisles = false;
+        for (let c = 0; c < this.seats; c++) {
+            if (this.places[c].isAisle) {
+                this.isAisleCol[c] = 1;
+                anyAisles = true;
+            }
+        }
+        this.hasAisleColumns = anyAisles;
         this.random = Float32Array.from({ length: this.count }, () => rng());
         for (let i = 0; i < this.count; i++) {
-            this.alive[i] = rng() < 0.3 ? 1 : 0;
             const col = i % this.seats;
+            const initialAlive = rng() < 0.3 ? 1 : 0;
+            this.alive[i] = this.isAisleCol[col] ? 0 : initialAlive;
             // Blue on the right, orange on the left, mixed along the sides.
             const blue =
                 this.places[col].x / this.initTeamSplitScaleX +
                     (this.random[i] - 0.5) * 1.5 >
                 0;
             this.owner[i] = this.side[i] = blue ? 1 : 0;
-            // What the still rows at the back stay as.
-            this.life[i] = this.random[(i * 7) % this.count] * 0.75;
+            // What the still rows at the back stay as (aisle columns stay unlit).
+            this.life[i] = this.isAisleCol[col]
+                ? 0
+                : this.random[(i * 7) % this.count] * 0.75;
             this.bobPhase[i] = this.random[i] * 6.3 + col * 0.12;
             this.moodRand[i] = this.random[(i * 5) % this.count];
             this.colourRand[i] = this.random[(i * 13) % this.count];
@@ -194,6 +351,16 @@ export class Crowd {
         this.writeAll();
         const ball = { x: 0, y: 0, vx: 0, vy: 0 };
         for (let i = 0; i < 120; i++) this.update(0.05, ball, false);
+    }
+
+    /** Read-only per-column inner-bowl seat coordinates, outward normals, and aisle flags. */
+    getSeatColumns(): readonly SeatPlace[] {
+        return this.places;
+    }
+
+    /** Read-only radial offset and tier assignment for each seating row. */
+    getTierRowLayouts(): readonly CrowdTierRowLayout[] {
+        return this.tierRows;
     }
 
     /** How excited the match should make everyone, 0 to 1. */
@@ -278,6 +445,9 @@ export class Crowd {
         } = this;
 
         for (let c = 0; c < seats; c++) {
+            if (this.hasAisleColumns && this.isAisleCol[c] === 1) {
+                continue;
+            }
             const place = places[c];
             const dx = place.x - ball.x;
             const dy = place.y - ball.y;
@@ -390,6 +560,9 @@ export class Crowd {
         const turn = 1 - Math.exp(-dt * 3.5);
         const riseRate = 1 - Math.exp(-dt * 9);
         for (let c = 0; c < seats; c++) {
+            if (this.hasAisleColumns && this.isAisleCol[c] === 1) {
+                continue;
+            }
             const far = (winner === 0 ? places[c].round : 2 * ql - places[c].round) / (2 * ql);
             const angle = ((c + 0.5) / seats) * CROWD.winWaves - t * CROWD.winWaveSpeed;
             const beat = 0.5 + 0.5 * Math.sin(angle * Math.PI * 2);
@@ -453,6 +626,13 @@ export class Crowd {
                     }
                 }
                 const k = r * seats + c;
+                if (this.hasAisleColumns && this.isAisleCol[c] === 1) {
+                    next[k] = 0;
+                    if (this.rng() < 0.16) {
+                        owner[k] = places[c].x / genTeamSplitScaleX + this.push + (random[k] - 0.5) * 0.34 > 0 ? 1 : 0;
+                    }
+                    continue;
+                }
                 next[k] = n === 3 || (n === 2 && alive[k]) ? 1 : 0;
                 // Newborns join their parents' side, and the front line follows the attack.
                 if (next[k] && !alive[k]) owner[k] = blue >= 2 ? 1 : 0;
@@ -477,7 +657,10 @@ export class Crowd {
             const r = Math.floor(this.rng() ** 1.5 * (ROWS - 3));
             for (let y = 0; y < 3; y++) {
                 for (let x = 0; x < 4; x++) {
-                    if (this.rng() < 0.5) this.alive[(r + y) * seats + ((c + x) % seats)] = 1;
+                    const col = (c + x) % seats;
+                    if (this.rng() < 0.5 && !(this.hasAisleColumns && this.isAisleCol[col] === 1)) {
+                        this.alive[(r + y) * seats + col] = 1;
+                    }
                 }
             }
         }

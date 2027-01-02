@@ -225,6 +225,7 @@ export type MatchHistoryParticipant = {
 export type MatchHistoryItem = {
     matchId: string;
     status: MatchStatus;
+    fieldId: FieldId;
     redScore: number;
     blueScore: number;
     playerTeam: "RED" | "BLUE";
@@ -253,6 +254,7 @@ export type MatchDetailResponse = {
     match: {
         matchId: string;
         status: MatchStatus;
+        fieldId: FieldId;
         redScore: number;
         blueScore: number;
         createdAt: string;

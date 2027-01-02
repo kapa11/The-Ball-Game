@@ -1,3 +1,4 @@
+import { EllipticalField } from "./EllipticalField.ts";
 import { RegularField } from "./Field.ts";
 import {
     SUPPORTED_FIELD_IDS,
@@ -66,5 +67,7 @@ export function createField(fieldId?: unknown): PlayField {
     switch (resolved) {
         case "regular":
             return new RegularField();
+        case "elliptical":
+            return new EllipticalField();
     }
 }

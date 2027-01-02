@@ -43,9 +43,8 @@ function assertClose(
 describe("Stage 5C — EllipticalField Geometry & Boundary Construction", () => {
     const field = new EllipticalField();
 
-    it("defines exact Galaxy11 dimensions, Y=80..800 vertical extent, chord goal lines, and keeps SUPPORTED_FIELD_IDS unchanged", () => {
-        // Scope constraint: EllipticalField is NOT registered in SUPPORTED_FIELD_IDS yet
-        assert.deepEqual(SUPPORTED_FIELD_IDS, ["regular"]);
+    it("defines exact Galaxy11 dimensions, Y=80..800 vertical extent, chord goal lines, and registers in SUPPORTED_FIELD_IDS", () => {
+        assert.deepEqual(SUPPORTED_FIELD_IDS, ["regular", "elliptical"]);
         assert.equal(field.id, "elliptical");
         assert.equal(field.hasFlatEndlines, false);
 

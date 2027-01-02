@@ -6,7 +6,10 @@ import type {
     MatchHistoryItem,
     MatchHistoryResponse,
 } from "../../../shared/protocol.ts";
-import type { MatchReadStore } from "../db/matchReadRepository.ts";
+import {
+    DrizzleMatchReadStore,
+    type MatchReadStore,
+} from "../db/matchReadRepository.ts";
 import {
     createMatchesRequestHandler,
     DEFAULT_MATCH_HISTORY_LIMIT,
@@ -93,6 +96,7 @@ class MockMatchReadStore implements MatchReadStore {
             {
                 matchId: MATCH_1_ID,
                 status: "COMPLETED",
+                fieldId: "regular",
                 redScore: 2,
                 blueScore: 1,
                 createdAt: "2026-12-19T10:00:00.000Z",
@@ -123,6 +127,7 @@ class MockMatchReadStore implements MatchReadStore {
             {
                 matchId: MATCH_2_ID,
                 status: "ABANDONED",
+                fieldId: "regular",
                 redScore: 0,
                 blueScore: 0,
                 createdAt: "2026-12-19T11:00:00.000Z",
@@ -153,6 +158,7 @@ class MockMatchReadStore implements MatchReadStore {
             {
                 matchId: MATCH_3_ID,
                 status: "COMPLETED",
+                fieldId: "elliptical",
                 redScore: 4,
                 blueScore: 2,
                 createdAt: "2026-12-19T12:00:00.000Z",
@@ -183,6 +189,7 @@ class MockMatchReadStore implements MatchReadStore {
             {
                 matchId: MATCH_OTHER_ID,
                 status: "COMPLETED",
+                fieldId: "elliptical",
                 redScore: 1,
                 blueScore: 0,
                 createdAt: "2026-12-19T13:00:00.000Z",
@@ -229,6 +236,7 @@ class MockMatchReadStore implements MatchReadStore {
             .map((m) => ({
                 matchId: m.matchId,
                 status: m.status,
+                fieldId: m.fieldId,
                 redScore: m.redScore,
                 blueScore: m.blueScore,
                 playerTeam: m.participants.find((p) => p.playerId === playerId)!
@@ -398,7 +406,9 @@ describe("Match History & Match Detail HTTP APIs", () => {
             [MATCH_3_ID, MATCH_2_ID]
         );
         assert.equal(p1Body.matches[0].playerTeam, "RED");
+        assert.equal(p1Body.matches[0].fieldId, "elliptical");
         assert.equal(p1Body.matches[1].playerTeam, "BLUE");
+        assert.equal(p1Body.matches[1].fieldId, "regular");
 
         // Page 2: limit=2, offset=2 -> MATCH_1 (10:00)
         const page2 = createMockReqRes({
@@ -415,6 +425,7 @@ describe("Match History & Match Detail HTTP APIs", () => {
             p2Body.matches.map((m) => m.matchId),
             [MATCH_1_ID]
         );
+        assert.equal(p2Body.matches[0].fieldId, "regular");
     });
 
     it("validates match UUID, handles 404 nonexistent match, and enforces 403 for non-participants", async () => {
@@ -458,9 +469,21 @@ describe("Match History & Match Detail HTTP APIs", () => {
         const body = r.getResult().json<MatchDetailResponse>();
         assert.equal(body.match.matchId, MATCH_1_ID);
         assert.equal(body.match.status, "COMPLETED");
+        assert.equal(body.match.fieldId, "regular");
         assert.equal(body.match.redScore, 2);
         assert.equal(body.match.blueScore, 1);
         assert.equal(body.match.participants.length, 2);
+
+        // Elliptical match detail also returns fieldId: "elliptical"
+        const rEll = createMockReqRes({
+            url: `/api/matches/${MATCH_3_ID}`,
+            headers: { authorization: "Bearer token-user-1" },
+        });
+        await handler(rEll.req, rEll.res);
+        assert.equal(rEll.getResult().status, 200);
+        const ellBody = rEll.getResult().json<MatchDetailResponse>();
+        assert.equal(ellBody.match.matchId, MATCH_3_ID);
+        assert.equal(ellBody.match.fieldId, "elliptical");
 
         const redPlayer = body.match.participants.find(
             (p) => p.playerId === PLAYER_1_ID
@@ -505,5 +528,133 @@ describe("Match History & Match Detail HTTP APIs", () => {
         });
         await handler(nestedRes.req, nestedRes.res);
         assert.equal(nestedRes.getResult().status, 404);
+    });
+
+    it("DrizzleMatchReadStore selects matches.fieldId and normalizes elliptical, regular, and legacy/unknown DB values", async () => {
+        const now = new Date("2026-12-20T10:00:00.000Z");
+        const queuedResults: unknown[][] = [
+            // getPlayerMatchHistory: 1. count, 2. pageRows, 3. participantRows
+            [{ count: 3 }],
+            [
+                {
+                    matchId: MATCH_3_ID,
+                    status: "COMPLETED",
+                    fieldId: "elliptical",
+                    redScore: 4,
+                    blueScore: 2,
+                    playerTeam: "RED",
+                    createdAt: now,
+                    startedAt: now,
+                    endedAt: now,
+                },
+                {
+                    matchId: MATCH_1_ID,
+                    status: "COMPLETED",
+                    fieldId: "regular",
+                    redScore: 2,
+                    blueScore: 1,
+                    playerTeam: "RED",
+                    createdAt: now,
+                    startedAt: now,
+                    endedAt: now,
+                },
+                {
+                    matchId: MATCH_2_ID,
+                    status: "COMPLETED",
+                    // Legacy / unrecognized value normalizes cleanly to "regular"
+                    fieldId: "legacy_unknown_field",
+                    redScore: 1,
+                    blueScore: 1,
+                    playerTeam: "BLUE",
+                    createdAt: now,
+                    startedAt: now,
+                    endedAt: now,
+                },
+            ],
+            [
+                {
+                    matchId: MATCH_3_ID,
+                    playerId: PLAYER_1_ID,
+                    team: "RED",
+                    username: "tester1",
+                    displayName: "Tester One",
+                },
+            ],
+            // getMatchDetail (elliptical): 4. matchRow, 5. participantRows
+            [
+                {
+                    matchId: MATCH_3_ID,
+                    status: "COMPLETED",
+                    fieldId: "elliptical",
+                    redScore: 4,
+                    blueScore: 2,
+                    createdAt: now,
+                    startedAt: now,
+                    endedAt: now,
+                },
+            ],
+            [
+                {
+                    playerId: PLAYER_1_ID,
+                    username: "tester1",
+                    displayName: "Tester One",
+                    team: "RED",
+                    joinedAt: now,
+                    leftAt: null,
+                },
+            ],
+            // getMatchDetail (legacy/unknown): 6. matchRow, 7. participantRows
+            [
+                {
+                    matchId: MATCH_2_ID,
+                    status: "COMPLETED",
+                    fieldId: "",
+                    redScore: 1,
+                    blueScore: 1,
+                    createdAt: now,
+                    startedAt: now,
+                    endedAt: now,
+                },
+            ],
+            [],
+        ];
+
+        const selectedShapes: Record<string, unknown>[] = [];
+        const makeQuery = () => {
+            const chain: Record<string, unknown> = {};
+            const passthrough = () => chain;
+            chain.from = passthrough;
+            chain.innerJoin = passthrough;
+            chain.where = passthrough;
+            chain.orderBy = passthrough;
+            chain.limit = passthrough;
+            chain.offset = passthrough;
+            chain.then = (resolve: (v: unknown) => void) =>
+                resolve(queuedResults.shift() ?? []);
+            return chain;
+        };
+
+        const fakeDb = {
+            select(shape: Record<string, unknown>) {
+                selectedShapes.push(shape);
+                return makeQuery();
+            },
+        };
+
+        const readStore = new DrizzleMatchReadStore(fakeDb as never);
+
+        const history = await readStore.getPlayerMatchHistory(PLAYER_1_ID, 20, 0);
+        assert.equal(history.matches.length, 3);
+        assert.equal(history.matches[0].fieldId, "elliptical");
+        assert.equal(history.matches[1].fieldId, "regular");
+        assert.equal(history.matches[2].fieldId, "regular");
+        assert.ok("fieldId" in selectedShapes[1], "History query must select matches.fieldId");
+
+        const ellDetail = await readStore.getMatchDetail(MATCH_3_ID);
+        assert.equal(ellDetail?.fieldId, "elliptical");
+        assert.ok("fieldId" in selectedShapes[3], "Detail query must select matches.fieldId");
+
+        const legacyDetail = await readStore.getMatchDetail(MATCH_2_ID);
+        assert.equal(legacyDetail?.fieldId, "regular");
     });
 });

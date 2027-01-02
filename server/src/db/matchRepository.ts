@@ -1,5 +1,9 @@
 import { and, eq, inArray, isNull, lt, sql } from "drizzle-orm";
-import { MAX_MATCH_DURATION_SECONDS } from "../../../shared/protocol.ts";
+import { normalizeFieldId } from "../../../shared/game/objects/createField.ts";
+import {
+    MAX_MATCH_DURATION_SECONDS,
+    type FieldId,
+} from "../../../shared/protocol.ts";
 import type { Team } from "../../../shared/game/game/PlayerData.ts";
 import {
     isBotPlayerId,
@@ -10,6 +14,7 @@ import { matches, matchPlayers } from "./schema.ts";
 
 export interface MatchStartWriteInput {
     matchId: string;
+    fieldId?: FieldId;
     createdAt: Date;
     startedAt: Date;
     redScore: number;
@@ -67,6 +72,7 @@ export class DrizzleMatchPersistenceStore implements MatchPersistenceStore {
     }
 
     public async writeMatchStart(input: MatchStartWriteInput): Promise<void> {
+        const fieldId = normalizeFieldId(input.fieldId);
         const dbClient = await this.getDb();
         await dbClient.transaction(async (tx) => {
             await tx
@@ -74,6 +80,7 @@ export class DrizzleMatchPersistenceStore implements MatchPersistenceStore {
                 .values({
                     id: input.matchId,
                     status: "PLAYING",
+                    fieldId,
                     redScore: Math.max(0, input.redScore),
                     blueScore: Math.max(0, input.blueScore),
                     createdAt: input.createdAt,
@@ -207,6 +214,7 @@ export class DrizzleMatchPersistenceStore implements MatchPersistenceStore {
 
         const redScore = Math.max(0, archive.redScore);
         const blueScore = Math.max(0, archive.blueScore);
+        const fieldId = normalizeFieldId(archive.settings.fieldId);
 
         const dbClient = await this.getDb();
         return dbClient.transaction(async (tx) => {
@@ -217,6 +225,7 @@ export class DrizzleMatchPersistenceStore implements MatchPersistenceStore {
                 .values({
                     id: archive.matchId,
                     status: terminalStatus,
+                    fieldId,
                     redScore,
                     blueScore,
                     createdAt: archive.createdAt,
@@ -227,6 +236,7 @@ export class DrizzleMatchPersistenceStore implements MatchPersistenceStore {
                     target: matches.id,
                     set: {
                         status: terminalStatus,
+                        fieldId,
                         redScore,
                         blueScore,
                         startedAt,

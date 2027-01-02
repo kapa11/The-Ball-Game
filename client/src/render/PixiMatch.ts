@@ -31,7 +31,7 @@ export class PixiMatch {
         const app = new Application();
         await app.init({
             resizeTo: viewport,
-            backgroundColor: 0x070b09,
+            backgroundColor: visual.shape === "ellipse" ? 0x05080d : 0x070b09,
             antialias: true,
             autoDensity: true,
             resolution: Math.min(window.devicePixelRatio || 1, 2),

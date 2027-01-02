@@ -1,21 +1,26 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { normalizeFieldId } from "../../../shared/game/objects/createField.ts";
+import type { FieldId } from "../../../shared/protocol.ts";
 import {
     MatchManager,
     type AuthenticatedPlayerIdentity,
     type MatchArchiveRecord,
 } from "./MatchManager.ts";
 import { MatchPersistenceService } from "./MatchPersistenceService.ts";
-import type {
-    FinalizeMatchWriteResult,
-    MatchPersistenceStore,
-    MatchStartWriteInput,
-    ParticipantRejoinWriteInput,
+import {
+    DrizzleMatchPersistenceStore,
+    type FinalizeMatchWriteResult,
+    type MatchPersistenceStore,
+    type MatchStartWriteInput,
+    type ParticipantRejoinWriteInput,
 } from "../db/matchRepository.ts";
+import { matches, matchPlayers } from "../db/schema.ts";
 
 interface StoredMatchRow {
     id: string;
     status: "WAITING" | "PLAYING" | "COMPLETED" | "ABANDONED";
+    fieldId: FieldId;
     redScore: number;
     blueScore: number;
     createdAt: Date;
@@ -61,6 +66,7 @@ class InMemoryMatchStore implements MatchPersistenceStore {
             this.matches.set(input.matchId, {
                 id: input.matchId,
                 status: "PLAYING",
+                fieldId: normalizeFieldId(input.fieldId),
                 redScore: input.redScore,
                 blueScore: input.blueScore,
                 createdAt: input.createdAt,
@@ -146,6 +152,7 @@ class InMemoryMatchStore implements MatchPersistenceStore {
         this.matches.set(archive.matchId, {
             id: archive.matchId,
             status,
+            fieldId: normalizeFieldId(archive.settings?.fieldId),
             redScore: archive.redScore,
             blueScore: archive.blueScore,
             createdAt: archive.createdAt,
@@ -570,5 +577,197 @@ describe("MatchPersistenceService", () => {
         assert.equal(cycle1, true);
         assert.equal(cycle2, false);
         assert.equal(persistence.getStats().failedFinalizations, 0);
+    });
+
+    it("persists authoritative fieldId for regular and elliptical matches across start, finalization, and start-failure recovery", async () => {
+        const store = new InMemoryMatchStore();
+        const persistence = new MatchPersistenceService({
+            store,
+            maxRetries: 1,
+            sleep: instantSleep,
+            logger: noopLogger,
+        });
+
+        const manager = new MatchManager({
+            minPlayersToStart: 2,
+            matchDurationSeconds: 0.5,
+            autoTick: false,
+        });
+        const p1 = makePlayer(1);
+        const p2 = makePlayer(2);
+
+        // 1. Regular match start + finalization
+        const regCreated = manager.createMatch({ fieldId: "regular" });
+        manager.addPlayer(regCreated.matchId, p1);
+        manager.addPlayer(regCreated.matchId, p2);
+        const regStarted = manager.startMatch(regCreated.matchId);
+        assert.equal(await persistence.recordMatchStart(regStarted), true);
+        assert.equal(store.matches.get(regCreated.matchId)?.fieldId, "regular");
+
+        manager.tickMatch(regCreated.matchId, 0.6);
+        const regArchive = manager.getFinishedMatch(regCreated.matchId)!;
+        assert.equal(await persistence.finalizeMatch(regArchive), true);
+        assert.equal(store.matches.get(regCreated.matchId)?.fieldId, "regular");
+
+        // 2. Elliptical match start + finalization
+        const ellCreated = manager.createMatch({ fieldId: "elliptical" });
+        manager.addPlayer(ellCreated.matchId, p1);
+        manager.addPlayer(ellCreated.matchId, p2);
+        const ellStarted = manager.startMatch(ellCreated.matchId);
+        assert.equal(await persistence.recordMatchStart(ellStarted), true);
+        assert.equal(store.matches.get(ellCreated.matchId)?.fieldId, "elliptical");
+
+        manager.tickMatch(ellCreated.matchId, 0.6);
+        const ellArchive = manager.getFinishedMatch(ellCreated.matchId)!;
+        assert.equal(await persistence.finalizeMatch(ellArchive), true);
+        assert.equal(store.matches.get(ellCreated.matchId)?.fieldId, "elliptical");
+
+        // 3. Finalization recovery after failed start write preserves "elliptical"
+        store.failStartCount = 10;
+        const recCreated = manager.createMatch({ fieldId: "elliptical" });
+        manager.addPlayer(recCreated.matchId, p1);
+        manager.addPlayer(recCreated.matchId, p2);
+        const recStarted = manager.startMatch(recCreated.matchId);
+        assert.equal(await persistence.recordMatchStart(recStarted), false);
+        assert.equal(store.matches.has(recCreated.matchId), false);
+
+        manager.tickMatch(recCreated.matchId, 0.6);
+        const recArchive = manager.getFinishedMatch(recCreated.matchId)!;
+        assert.equal(await persistence.finalizeMatch(recArchive), true);
+        assert.equal(store.matches.get(recCreated.matchId)?.status, "COMPLETED");
+        assert.equal(store.matches.get(recCreated.matchId)?.fieldId, "elliptical");
+    });
+
+    it("writes normalized fieldId into Drizzle insert and onConflictDoUpdate.set while preserving bot filtering", async () => {
+        const matchInsertValues: Array<Record<string, unknown>> = [];
+        const matchConflictUpdates: Array<Record<string, unknown>> = [];
+        const matchPlayerInsertRows: Array<Record<string, unknown>> = [];
+
+        const makeInsertChain = (table: unknown) => ({
+            values(val: unknown) {
+                const rows = Array.isArray(val) ? val : [val];
+                if (table === matches) {
+                    for (const row of rows) {
+                        matchInsertValues.push(row as Record<string, unknown>);
+                    }
+                } else if (table === matchPlayers) {
+                    for (const row of rows) {
+                        matchPlayerInsertRows.push(row as Record<string, unknown>);
+                    }
+                }
+                return {
+                    onConflictDoNothing() {
+                        return Promise.resolve([]);
+                    },
+                    onConflictDoUpdate(config: { set?: Record<string, unknown> }) {
+                        if (table === matches && config.set) {
+                            matchConflictUpdates.push(config.set);
+                        }
+                        return {
+                            returning() {
+                                return Promise.resolve([{ id: "ok" }]);
+                            },
+                            then(resolve: (v: unknown) => void) {
+                                resolve([]);
+                            },
+                        };
+                    },
+                };
+            },
+        });
+
+        const fakeTx = {
+            insert: (table: unknown) => makeInsertChain(table),
+        };
+        const fakeDb = {
+            transaction: async <T>(fn: (tx: typeof fakeTx) => Promise<T>) =>
+                fn(fakeTx),
+        };
+
+        const drizzleStore = new DrizzleMatchPersistenceStore(fakeDb as never);
+        const human = makePlayer(1);
+        const now = new Date();
+
+        // 1. writeMatchStart with elliptical + bot participant
+        await drizzleStore.writeMatchStart({
+            matchId: "00000000-0000-4000-8000-000000000101",
+            fieldId: "elliptical",
+            createdAt: now,
+            startedAt: now,
+            redScore: 0,
+            blueScore: 0,
+            participants: [
+                { playerId: human.playerId, team: "RED", joinedAt: now },
+                { playerId: "bot:blue:1", team: "BLUE", joinedAt: now },
+            ],
+        });
+
+        // 2. writeMatchStart with omitted/invalid fieldId defaults safely to "regular"
+        await drizzleStore.writeMatchStart({
+            matchId: "00000000-0000-4000-8000-000000000102",
+            fieldId: "unsupported-field" as unknown as FieldId,
+            createdAt: now,
+            startedAt: now,
+            redScore: 0,
+            blueScore: 0,
+            participants: [
+                { playerId: human.playerId, team: "RED", joinedAt: now },
+            ],
+        });
+
+        // 3. writeMatchFinalized writes elliptical fieldId in both insert values and conflict-update set
+        const ellArchive: MatchArchiveRecord = {
+            matchId: "00000000-0000-4000-8000-000000000101",
+            status: "COMPLETED",
+            redScore: 3,
+            blueScore: 2,
+            settings: {
+                durationSeconds: 300,
+                goalLimit: 5,
+                fillWithBots: true,
+                fieldId: "elliptical",
+            },
+            createdAt: now,
+            startedAt: now,
+            endedAt: new Date(now.getTime() + 60_000),
+            abandonReason: null,
+            participants: [
+                {
+                    playerId: human.playerId,
+                    username: human.username,
+                    displayName: human.displayName,
+                    team: "RED",
+                    joinedAt: now,
+                    leftAt: null,
+                    connected: true,
+                },
+                {
+                    playerId: "bot:blue:1",
+                    username: "bot_blue_1",
+                    displayName: "Bot Blue 1",
+                    team: "BLUE",
+                    joinedAt: now,
+                    leftAt: null,
+                    connected: true,
+                    isBot: true,
+                },
+            ],
+        };
+        const fin = await drizzleStore.writeMatchFinalized(ellArchive);
+        assert.equal(fin.applied, true);
+
+        assert.equal(matchInsertValues.length, 3);
+        assert.equal(matchInsertValues[0].fieldId, "elliptical");
+        assert.equal(matchInsertValues[1].fieldId, "regular");
+        assert.equal(matchInsertValues[2].fieldId, "elliptical");
+        assert.equal(matchConflictUpdates.length, 1);
+        assert.equal(matchConflictUpdates[0].fieldId, "elliptical");
+
+        // Bot participants remain strictly excluded from match_players inserts
+        assert.equal(matchPlayerInsertRows.length, 3);
+        assert.equal(
+            matchPlayerInsertRows.some((r) => String(r.playerId).startsWith("bot:")),
+            false
+        );
     });
 });

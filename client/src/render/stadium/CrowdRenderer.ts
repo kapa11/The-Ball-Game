@@ -1,5 +1,7 @@
 import { Container, Graphics } from "pixi.js";
+import type { FieldVisualDefinition } from "../field/FieldVisualDefinition";
 import { TEAM_COLOURS } from "../teamColours";
+import { buildEllipticalCrowdLayout } from "./ellipticalPixiGeometry";
 import type { StadiumGeometryMetrics } from "./StadiumArchitectureRenderer";
 
 interface CrowdSection {
@@ -7,7 +9,7 @@ interface CrowdSection {
     angle: number;
     nx: number;
     ny: number;
-    tier: 0 | 1;
+    tier: 0 | 1 | 2;
     phaseOffset: number;
     baseX: number;
     baseY: number;
@@ -80,11 +82,19 @@ export class CrowdRenderer extends Container {
     private waveCooldown = 0;
     private celebrationTimer = 0;
 
-    constructor(metrics: StadiumGeometryMetrics) {
+    constructor(
+        metrics: StadiumGeometryMetrics,
+        visual?: FieldVisualDefinition
+    ) {
         super();
         this.metrics = metrics;
         this.eventMode = "none";
         this.interactiveChildren = false;
+
+        if (metrics.shape === "ellipse" && metrics.elliptical) {
+            this.buildEllipticalStandSections(visual);
+            return;
+        }
 
         this.buildStandSections();
     }
@@ -143,10 +153,11 @@ export class CrowdRenderer extends Container {
                 Math.sin(this.elapsed * 2.2 + section.phaseOffset) *
                 (0.55 + energy * 0.65);
 
-            // Spatial Mexican wave crest calculation (upper tier lags slightly behind lower tier)
+            // Spatial Mexican wave crest calculation (upper tiers lag slightly behind lower tier)
             let waveLift = 0;
             if (this.waveActive) {
-                const tierLag = section.tier === 1 ? 0.16 : 0;
+                const tierLag =
+                    section.tier === 0 ? 0 : section.tier === 1 ? 0.16 : 0.3;
                 let diff = section.angle - (this.waveAngle - tierLag);
                 // Wrap angular distance into [-PI, PI]
                 while (diff > Math.PI) diff -= Math.PI * 2;
@@ -467,5 +478,148 @@ export class CrowdRenderer extends Container {
             return roll < 0.24 ? 0x2563eb : 0x3b82f6;
         }
         return JERSEY_PALETTE[Math.floor(this.rand() * JERSEY_PALETTE.length)];
+    }
+
+    // ---------- EllipticalField (Crowd.ts-aligned 304x24 elliptical amphitheatre) ----------
+
+    private pickEllipticalJerseyColor(isBlueSide: boolean): number {
+        const roll = this.rand();
+        if (roll < 0.17) {
+            // Accent fans (silver-white, amber, electric cyan, deep blue/orange) matching crowd.glsl
+            const pick = this.rand();
+            if (pick < 0.36) return 0xc8dce8;
+            if (pick < 0.64) return 0xe0a629;
+            if (pick < 0.86) return 0x28b8e5;
+            return 0xd95326;
+        }
+        if (isBlueSide) {
+            return roll < 0.55 ? 0x1aa8d8 : 0x2563eb;
+        }
+        return roll < 0.55 ? 0xe86c1c : TEAM_COLOURS.RED;
+    }
+
+    private buildEllipticalStandSections(visual?: FieldVisualDefinition): void {
+        const layout = buildEllipticalCrowdLayout(this.metrics, visual);
+        const sectorCount = layout.sectorCount;
+        const bucketCount = sectorCount * 3;
+
+        // Pre-group visible non-aisle seats into 16 sectors x 3 tiers (48 lightweight sections).
+        const buckets: Array<typeof layout.samples[number][]> = Array.from(
+            { length: bucketCount },
+            () => []
+        );
+
+        for (const sample of layout.samples) {
+            if (sample.isAisle || !sample.insideOuterRim) {
+                continue;
+            }
+            buckets[sample.sector * 3 + sample.tierIndex].push(sample);
+        }
+
+        const tierAlpha = [0.95, 0.88, 0.78] as const;
+
+        for (let sector = 0; sector < sectorCount; sector++) {
+            for (let tierIdx = 0; tierIdx < 3; tierIdx++) {
+                const seats = buckets[sector * 3 + tierIdx];
+                if (seats.length === 0) continue;
+
+                let sumX = 0;
+                let sumY = 0;
+                let sumNx = 0;
+                let sumNy = 0;
+                for (const s of seats) {
+                    sumX += s.x;
+                    sumY += s.y;
+                    sumNx += s.nx;
+                    sumNy += s.ny;
+                }
+                const inv = 1 / seats.length;
+                const baseX = sumX * inv;
+                const baseY = sumY * inv;
+                const nLen = Math.hypot(sumNx, sumNy) || 1;
+                const nx = sumNx / nLen;
+                const ny = sumNy / nLen;
+                const angle = Math.atan2(
+                    baseY - this.metrics.pitchCenterY,
+                    baseX - this.metrics.pitchCenterX
+                );
+
+                const g = new Graphics();
+                g.position.set(baseX, baseY);
+                const alpha = tierAlpha[tierIdx];
+
+                for (const s of seats) {
+                    // Subtle deterministic empty-seat texture (~8% naturally sparse)
+                    if (this.rand() < 0.08) continue;
+
+                    const lx = s.x - baseX + (this.rand() - 0.5) * 2.2;
+                    const ly = s.y - baseY + (this.rand() - 0.5) * 2.2;
+                    const jerseyColor = this.pickEllipticalJerseyColor(s.isBlueSide);
+                    const headColor =
+                        HEAD_PALETTE[Math.floor(this.rand() * HEAD_PALETTE.length)];
+
+                    g.ellipse(lx, ly, 4.1, 3.0).fill({ color: jerseyColor, alpha });
+                    g.circle(lx, ly - 1.0, 1.9).fill({
+                        color: headColor,
+                        alpha: Math.min(1, alpha + 0.04),
+                    });
+                }
+
+                this.addChild(g);
+                this.sections.push({
+                    graphics: g,
+                    angle,
+                    nx,
+                    ny,
+                    tier: tierIdx as 0 | 1 | 2,
+                    phaseOffset: this.rand() * Math.PI * 2,
+                    baseX,
+                    baseY,
+                });
+
+                // Add one lightweight jump cluster on lower/middle tier sectors for liveliness
+                if (tierIdx < 2 && this.rand() < 0.85) {
+                    const anchor = seats[Math.floor(this.rand() * seats.length)];
+                    const clusterG = new Graphics();
+                    const clusterSize = this.rand() < 0.5 ? 1 : 2;
+                    const perpX = -anchor.ny;
+                    const perpY = anchor.nx;
+
+                    for (let k = 0; k < clusterSize; k++) {
+                        const shift = (k - (clusterSize - 1) / 2) * 8.5;
+                        const ox = perpX * shift;
+                        const oy = perpY * shift;
+                        const jerseyColor = this.pickEllipticalJerseyColor(
+                            anchor.isBlueSide
+                        );
+                        const headColor =
+                            HEAD_PALETTE[
+                                Math.floor(this.rand() * HEAD_PALETTE.length)
+                            ];
+                        clusterG
+                            .ellipse(ox, oy, 4.3, 3.2)
+                            .fill({ color: jerseyColor });
+                        clusterG
+                            .circle(ox, oy - 1.1, 2.0)
+                            .fill({ color: headColor });
+                    }
+
+                    clusterG.position.set(anchor.x, anchor.y);
+                    this.addChild(clusterG);
+                    this.jumpClusters.push({
+                        graphics: clusterG,
+                        baseX: anchor.x,
+                        baseY: anchor.y,
+                        nx: anchor.nx,
+                        ny: anchor.ny,
+                        angle: anchor.angle,
+                        jumpProgress: -1,
+                        jumpDuration: 0.46,
+                        jumpHeight: 4.8,
+                        nextJumpDelay: 0.6 + this.rand() * 4.8,
+                    });
+                }
+            }
+        }
     }
 }

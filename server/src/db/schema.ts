@@ -153,6 +153,8 @@ export const matches = pgTable(
 
     status: matchStatusEnum("status").default("WAITING").notNull(),
 
+    fieldId: text("field_id").notNull().default("regular"),
+
     redScore: integer("red_score").default(0).notNull(),
 
     blueScore: integer("blue_score").default(0).notNull(),

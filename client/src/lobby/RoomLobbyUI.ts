@@ -28,7 +28,20 @@ import { frame } from "../ui/page";
 const TEAMS: readonly RoomTeam[] = ["RED", "BLUE"];
 
 const FIELD_LABELS: Record<FieldId, string> = {
-    regular: "Regular Field",
+    regular: "Regular",
+    elliptical: "Elliptical",
+};
+
+const FIELD_TITLES: Record<FieldId, string> = {
+    regular: "Classic rounded-rectangle football pitch",
+    elliptical: "Futuristic enclosed elliptical arena",
+};
+
+const FIELD_ICONS: Record<FieldId, string> = {
+    regular:
+        '<svg class="tbg-field-icon" viewBox="0 0 24 16" aria-hidden="true"><rect x="1.5" y="1.5" width="21" height="13" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.6"/><line x1="12" y1="1.5" x2="12" y2="14.5" stroke="currentColor" stroke-width="1.1"/><circle cx="12" cy="8" r="2.4" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>',
+    elliptical:
+        '<svg class="tbg-field-icon" viewBox="0 0 24 16" aria-hidden="true"><ellipse cx="12" cy="8" rx="10.5" ry="6.5" fill="none" stroke="currentColor" stroke-width="1.6"/><line x1="12" y1="1.5" x2="12" y2="14.5" stroke="currentColor" stroke-width="1.1"/><circle cx="12" cy="8" r="2.4" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>',
 };
 
 type RuleName = "length" | "goals";
@@ -333,18 +346,19 @@ export class RoomLobbyUI {
             right: team("BLUE"),
             lowLeft: rule("length"),
             low: `
-                <div class="tbg-page-field" role="group" aria-label="Playing field">
+                <div class="tbg-page-field tbg-page-field--selector" role="group" aria-label="Playing field">
                     <span class="tbg-page-rule" id="tbg-field-label">Field</span>
-                    <div class="tbg-page-options" id="tbg-field-options">
+                    <div class="tbg-page-options tbg-page-field-options" id="tbg-field-options">
                         ${SUPPORTED_FIELD_IDS.map(
                             (id) => `
                                 <button
                                     type="button"
-                                    class="tbg-page-pick"
+                                    class="tbg-page-pick tbg-page-field-pick tbg-page-field-pick--${id}"
                                     data-field-id="${id}"
                                     data-bold="${FIELD_LABELS[id]}"
+                                    title="${FIELD_TITLES[id]}"
                                     aria-pressed="false"
-                                >${FIELD_LABELS[id]}</button>
+                                >${FIELD_ICONS[id]}<span>${FIELD_LABELS[id]}</span></button>
                             `
                         ).join("")}
                     </div>
@@ -414,7 +428,8 @@ export class RoomLobbyUI {
             fieldLabel.hidden = !canEditSettings;
             fieldOptions.hidden = !canEditSettings;
             fieldDisplay.hidden = canEditSettings;
-            fieldDisplay.textContent = `Field: ${FIELD_LABELS[selectedFieldId]}`;
+            fieldDisplay.dataset.fieldId = selectedFieldId;
+            fieldDisplay.innerHTML = `Field: ${FIELD_ICONS[selectedFieldId]}<strong>${FIELD_LABELS[selectedFieldId]}</strong>`;
             for (const btn of fieldOptions.querySelectorAll<HTMLButtonElement>(
                 "[data-field-id]"
             )) {
@@ -615,12 +630,16 @@ export class RoomLobbyUI {
             this.state = { ...this.state, settings: rule.write(this.state.settings, to) };
             this.update();
         };
-        // Shown at once, so that changing the other rule before the answer comes keeps this one.
+        const patch =
+            name === "length"
+                ? { durationSeconds: value * 60 }
+                : { goalLimit: value };
+        // Shown at once, so that changing another rule before the answer comes keeps this one.
         change(value);
         return this.send(
             async () => {
                 try {
-                    return await this.socketClient.updateRoomSettings(this.state.settings);
+                    return await this.socketClient.updateRoomSettings(patch);
                 } catch (err) {
                     change(before);
                     throw err;
@@ -691,7 +710,9 @@ export class RoomLobbyUI {
         return this.send(
             async () => {
                 try {
-                    return await this.socketClient.updateRoomSettings(this.state.settings);
+                    return await this.socketClient.updateRoomSettings({
+                        fillWithBots: value,
+                    });
                 } catch (err) {
                     change(before);
                     throw err;

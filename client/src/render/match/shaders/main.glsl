@@ -1,8 +1,14 @@
 // A net of thin cords that bulges where the ball sits in it.
 vec3 net(vec2 p) {
-  float s = sign(p.x); vec2 q = vec2(abs(p.x) - uPitchHalf.x, p.y);
+  float s = sign(p.x);
+#ifdef ELLIPTICAL_FIELD
+  float goalAnchorX = uEllGoalLineX;
+#else
+  float goalAnchorX = uPitchHalf.x;
+#endif
+  vec2 q = vec2(abs(p.x) - goalAnchorX, p.y);
   if (q.x < 0. || q.x > uGoal.y || abs(q.y) > uGoal.x) return vec3(0);
-  vec2 b = p - uBall.xy; float in_ = smoothstep(uPitchHalf.x + 5., uPitchHalf.x + 20., abs(uBall.x)); q += b * vec2(s, 1.) * -.35 * in_ * exp(-dot(b, b) / 420.);
+  vec2 b = p - uBall.xy; float in_ = smoothstep(goalAnchorX + 5., goalAnchorX + 20., abs(uBall.x)); q += b * vec2(s, 1.) * -.35 * in_ * exp(-dot(b, b) / 420.);
   vec2 g = abs(fract(q / 7.) - .5) * 7.; float cord = smoothstep(.55 + unit * .6, .1, 3.5 - max(g.x, g.y)) * smoothstep(3.4, 1.4, unit);
   float hit = uWave.z * step(.5, abs(sign(uWave.x) - s) < .5 ? 1. : 0.);
   vec3 k = mix(team(step(0., p.x)), team(uWave.w), clamp(hit * 2., 0., 1.));
@@ -21,25 +27,55 @@ void main() {
   float inTex = step(abs(p.x), uTexClip.x) * step(abs(p.y), uTexClip.y);
   vec4 a = texture(uA, uv) * inTex; vec3 tr = texture(uTrail, uv).rgb * inTex;
   float near = a.y * a.y, wide = a.z * a.z;
+#ifdef ELLIPTICAL_FIELD
+  // Exact elliptical playing boundary clipped by the straight chord goal lines.
+  vec3 pitchEc = ellipseClosestQ(abs(p), uPitchHalf);
+  float wall = max(pitchEc.x, abs(p.x) - uEllGoalLineX);
+  float on = smoothstep(unit, -unit, wall);
+  float goalAnchorX = uEllGoalLineX;
+#else
   vec2 k = abs(p) - (uPitchHalf - uCornerRadius); float wall = length(max(k, 0.)) + min(max(k.x, k.y), 0.) - uCornerRadius;
   float on = smoothstep(unit, -unit, wall);
+  float goalAnchorX = uPitchHalf.x;
+#endif
   vec2 bd = uBall.xy - p; float bl = length(bd);
   // line colour: boundary, markings, or a team's colour round its goal
   float edge = smoothstep(14., 5., abs(wall));
   float goalHalfDepth = uGoal.y * .5;
-  float gw = exp(-length(max(abs(vec2(abs(p.x) - (uPitchHalf.x + goalHalfDepth), p.y)) - vec2(goalHalfDepth, uGoal.x), 0.)) / 14.);
-  vec3 L = mix(uGlow, uEdge, edge); L = mix(L, team(step(0., p.x)), smoothstep(.15, .6, gw) * smoothstep(uPitchHalf.x - 6., uPitchHalf.x + 4., abs(p.x)));
+  float gw = exp(-length(max(abs(vec2(abs(p.x) - (goalAnchorX + goalHalfDepth), p.y)) - vec2(goalHalfDepth, uGoal.x), 0.)) / 14.);
+  vec3 L = mix(uGlow, uEdge, edge); L = mix(L, team(step(0., p.x)), smoothstep(.15, .6, gw) * smoothstep(goalAnchorX - 6., goalAnchorX + 4., abs(p.x)));
   float w = uWave.z * exp(-pow((length(p - vec2(uWave.x, 0)) - uWave.y) / 90., 2.));   // a goal: one slow wave in the scorers' colour
   L = mix(L, team(uWave.w), clamp(w * 1.3, 0., 1.));
 
+#ifdef ELLIPTICAL_FIELD
+  vec3 c = on > 0. ? glass(p, bd, bl, near + wide) * on : vec3(0);
+  if (on < 1.) {
+    // Continuous elliptical titanium apron between pitch boundary and inner bowl wall.
+    float dApron = sdEllipseFast(p, uEllApronRadii);
+    float dBowlFast = sdEllipseFast(p, uEllBowlRadii);
+    float apronMask = smoothstep(6., -8., dApron) * smoothstep(2., -10., dBowlFast);
+    float apronAngle = atan(p.y / uEllApronRadii.y, p.x / uEllApronRadii.x);
+    float seam = smoothstep(.985, 1., abs(cos(apronAngle * uEllArchitecture.x * .5)));
+    vec3 apronCol = vec3(.013, .018, .025) * (.92 + .08 * noise(p * .35)) + vec3(.012, .017, .024) * seam;
+    // Soft cyan wash along the outer apron edge where it meets the stadium bowl wall.
+    apronCol += uEllRimGlow * .014 * smoothstep(-34., 0., dApron);
+    c += (1. - on) * (apronCol * apronMask + stands(p));
+  }
+  c += net(p);
+#else
   vec3 c = glass(p, bd, bl, near + wide);
   c *= on; c += (1. - on) * (vec3(.0090, .0115, .0125) * smoothstep(uApronFade.x, uApronFade.y, abs(p.x)) * smoothstep(uApronFade.z, uApronFade.w, abs(p.y)) + stands(p)); c += net(p);
+#endif
   c += L * (near * .62 + wide * 1.1);                              // radiance
   c += COOL * on * .020 * exp(-bl * bl / 5200.);
   c += ((ORANGE * tr.g + BLUE * 1.3 * tr.b) * .045 + COOL * tr.r * tr.r * .085) * on;      // trails, kept faint
   c = mix(c, mix(L, vec3(1), .16) * 1.02, a.x);
 
+#ifdef ELLIPTICAL_FIELD
+  c *= 1. - uDusk * smoothstep(24., 0., sdEllipseFast(p, uDuskHalf));
+#else
   c *= 1. - uDusk * smoothstep(20., 0., max(abs(p.x) - uDuskHalf.x, abs(p.y) - uDuskHalf.y)); // the match is over
+#endif
   float R = uEntityRadii.x;
   float BR = uEntityRadii.y;
   for (int i = 0; i < 6; i++) {                                                          // players

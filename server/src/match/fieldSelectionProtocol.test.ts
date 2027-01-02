@@ -125,7 +125,7 @@ describe("Stage 4 — Field Selection & Protocol Integration", () => {
             maxPlayers: 2,
         });
         assert.equal(omitted.settings.fieldId, DEFAULT_FIELD_ID);
-        assert.deepEqual(SUPPORTED_FIELD_IDS, ["regular"]);
+        assert.deepEqual(SUPPORTED_FIELD_IDS, ["regular", "elliptical"]);
 
         const explicitValid = await rm.createRoom(host2, {
             roomName: "Explicit Regular Arena",
@@ -136,7 +136,7 @@ describe("Stage 4 — Field Selection & Protocol Integration", () => {
         assert.equal(explicitValid.settings.fieldId, "regular");
 
         const invalidInputs: unknown[] = [
-            "elliptical",
+            "hexagonal",
             "",
             null,
             42,
@@ -200,7 +200,7 @@ describe("Stage 4 — Field Selection & Protocol Integration", () => {
         );
 
         // Unsupported / invalid field IDs rejected without mutating state
-        for (const invalid of ["elliptical", "", null, 123, { id: "regular" }]) {
+        for (const invalid of ["hexagonal", "", null, 123, { id: "regular" }]) {
             assert.throws(
                 () => rm.updateSettings(host.playerId, { fieldId: invalid }),
                 /Unsupported field/i
@@ -264,7 +264,7 @@ describe("Stage 4 — Field Selection & Protocol Integration", () => {
 
         // Also confirm MatchManager safely falls back on unsupported fieldId
         const fallbackMatch = mm.createMatch({
-            fieldId: "elliptical" as unknown as FieldId,
+            fieldId: "hexagonal" as unknown as FieldId,
         });
         assert.equal(fallbackMatch.settings.fieldId, DEFAULT_FIELD_ID);
 

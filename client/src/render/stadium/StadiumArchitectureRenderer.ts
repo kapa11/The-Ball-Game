@@ -1,5 +1,6 @@
 import { Container, Graphics } from "pixi.js";
 import { TEAM_COLOURS } from "../teamColours";
+import { buildEllipticalStructuralRibs } from "./ellipticalPixiGeometry";
 import {
     createStadiumMetrics,
     type StadiumGeometryMetrics,
@@ -23,6 +24,11 @@ export class StadiumArchitectureRenderer extends Container {
         this.metrics = metrics;
         this.graphics = new Graphics();
         this.addChild(this.graphics);
+
+        if (metrics.shape === "ellipse" && metrics.elliptical) {
+            this.drawEllipticalStadium();
+            return;
+        }
 
         this.drawOuterGroundAndBowl();
         this.drawSeatingTiers();
@@ -340,6 +346,228 @@ export class StadiumArchitectureRenderer extends Container {
                 const lx = bankX + perpX * (i * 9);
                 const ly = bankY + perpY * (i * 9);
                 g.circle(lx, ly, 3.2).fill({ color: 0xf8fafc });
+            }
+        }
+    }
+
+    // ---------- EllipticalField (Galaxy11-inspired enclosed oval amphitheatre) ----------
+
+    private drawEllipticalStadium(): void {
+        const m = this.metrics;
+        const ell = m.elliptical!;
+        const g = this.graphics;
+        const cx = m.pitchCenterX;
+        const cy = m.pitchCenterY;
+
+        const apronRx = ell.apronRadiusX;
+        const apronRy = ell.apronRadiusY;
+        const bowlRx = ell.standInnerRadiusX;
+        const bowlRy = ell.standInnerRadiusY;
+        const outerRx = ell.standOuterRadiusX;
+        const outerRy = ell.standOuterRadiusY;
+
+        // 1. Deep night exterior surround.
+        g.rect(
+            m.worldLeft - 80,
+            m.worldTop - 80,
+            m.worldWidth + 160,
+            m.worldHeight + 160
+        ).fill({ color: 0x05080d });
+
+        // 2. Outer futuristic titanium stadium canopy shell.
+        g.ellipse(cx, cy, outerRx + 22, outerRy + 22)
+            .fill({ color: 0x0e1520 })
+            .stroke({ color: 0x3b4d63, width: 3.5 });
+
+        g.ellipse(cx, cy, outerRx, outerRy)
+            .fill({ color: 0x16202e })
+            .stroke({ color: 0x9cb4c9, width: 3 });
+
+        // Inner canopy cyan trim ring.
+        g.ellipse(cx, cy, outerRx - 14, outerRy - 14)
+            .fill({ color: 0x121a26 })
+            .stroke({ color: 0x22d3ee, width: 2.2, alpha: 0.72 });
+
+        // 3. Continuous three-tier elliptical seating bowl + two concourse decks
+        // (drawn outside-in using native Pixi ellipses driven from Stage 5D tiers).
+        const maxRadialX = outerRx - bowlRx - 14;
+        const maxRadialY = outerRy - bowlRy - 14;
+        const maxVisibleOffset = Math.min(maxRadialX, maxRadialY);
+
+        const [lowerTier, middleTier, upperTier] = ell.tiers;
+
+        // Upper tier stepped titanium rows inside canopy lip.
+        const upperOuter = Math.min(upperTier.outerOffset, maxVisibleOffset);
+        const upperSpan = Math.max(0, upperOuter - upperTier.innerOffset);
+        const upperSteps = 5;
+        for (let i = upperSteps - 1; i >= 0; i--) {
+            const offset = upperTier.innerOffset + ((i + 1) / upperSteps) * upperSpan;
+            g.ellipse(cx, cy, bowlRx + offset, bowlRy + offset)
+                .fill({ color: i % 2 === 0 ? 0x141d29 : 0x192433 })
+                .stroke({ color: 0x0c121b, width: 1 });
+        }
+
+        // Concourse 2 walkway + curved electric-cyan LED fascia ribbon.
+        g.ellipse(
+            cx,
+            cy,
+            bowlRx + upperTier.innerOffset,
+            bowlRy + upperTier.innerOffset
+        )
+            .fill({ color: 0x233042 })
+            .stroke({ color: 0x38bdf8, width: 2, alpha: 0.62 });
+
+        // Middle tier stepped rows.
+        const midSteps = middleTier.rowCount;
+        const midSpan = middleTier.outerOffset - middleTier.innerOffset;
+        for (let i = midSteps - 1; i >= 0; i--) {
+            const offset = middleTier.innerOffset + ((i + 1) / midSteps) * midSpan;
+            g.ellipse(cx, cy, bowlRx + offset, bowlRy + offset)
+                .fill({ color: i % 2 === 0 ? 0x182332 : 0x1d2a3c })
+                .stroke({ color: 0x0e1520, width: 1 });
+        }
+
+        // Concourse 1 walkway + curved electric-cyan LED fascia ribbon.
+        g.ellipse(
+            cx,
+            cy,
+            bowlRx + middleTier.innerOffset,
+            bowlRy + middleTier.innerOffset
+        )
+            .fill({ color: 0x263549 })
+            .stroke({ color: 0x28e5ff, width: 2.2, alpha: 0.72 });
+
+        // Lower tier stepped rows.
+        const lowSteps = lowerTier.rowCount;
+        const lowSpan = lowerTier.outerOffset - lowerTier.innerOffset;
+        for (let i = lowSteps - 1; i >= 0; i--) {
+            const offset = lowerTier.innerOffset + ((i + 1) / lowSteps) * lowSpan;
+            g.ellipse(cx, cy, bowlRx + offset, bowlRy + offset)
+                .fill({ color: i % 2 === 0 ? 0x1b2738 : 0x213044 })
+                .stroke({ color: 0x101824, width: 1 });
+        }
+
+        // 4. Sixteen radial access aisles projecting outward along exact elliptical normals.
+        for (const aisle of ell.radialAisles) {
+            // Note: stadiumMetrics uses y-down world coords matching PixiJS.
+            const dirX = aisle.outerX - aisle.innerX;
+            const dirY = aisle.outerY - aisle.innerY;
+            const len = Math.hypot(dirX, dirY) || 1;
+            const ux = dirX / len;
+            const uy = dirY / len;
+            const px = -uy;
+            const py = ux;
+            const usableLen = Math.min(len, maxVisibleOffset);
+            const halfW = Math.max(4, aisle.width * 0.44);
+
+            const x0 = aisle.innerX + ux * lowerTier.innerOffset;
+            const y0 = aisle.innerY + uy * lowerTier.innerOffset;
+            const x1 = aisle.innerX + ux * usableLen;
+            const y1 = aisle.innerY + uy * usableLen;
+
+            // Titanium stair corridor polygon
+            g.poly([
+                x0 - px * halfW,
+                y0 - py * halfW,
+                x0 + px * halfW,
+                y0 + py * halfW,
+                x1 + px * (halfW * 1.15),
+                y1 + py * (halfW * 1.15),
+                x1 - px * (halfW * 1.15),
+                y1 - py * (halfW * 1.15),
+            ]).fill({ color: 0x253345, alpha: 0.94 });
+
+            // Subtle electric-cyan aisle edge handrails
+            g.moveTo(x0 - px * halfW, y0 - py * halfW)
+                .lineTo(x1 - px * (halfW * 1.15), y1 - py * (halfW * 1.15))
+                .stroke({ color: 0x38bdf8, width: 1.1, alpha: 0.45 });
+            g.moveTo(x0 + px * halfW, y0 + py * halfW)
+                .lineTo(x1 + px * (halfW * 1.15), y1 + py * (halfW * 1.15))
+                .stroke({ color: 0x38bdf8, width: 1.1, alpha: 0.45 });
+
+            // Illuminated stair tread marks
+            const stepInterval = 11;
+            for (let s = stepInterval; s < usableLen - lowerTier.innerOffset; s += stepInterval) {
+                const sx = x0 + ux * s;
+                const sy = y0 + uy * s;
+                const tw = halfW * 0.72;
+                g.moveTo(sx - px * tw, sy - py * tw)
+                    .lineTo(sx + px * tw, sy + py * tw)
+                    .stroke({ color: 0x64748b, width: 1, alpha: 0.45 });
+            }
+        }
+
+        // 5. Sixteen futuristic silver-titanium structural canopy ribs.
+        const ribs = buildEllipticalStructuralRibs(m);
+        for (const rib of ribs) {
+            g.moveTo(rib.innerX, rib.innerY)
+                .lineTo(rib.outerX, rib.outerY)
+                .stroke({ color: 0x9fb8cf, width: 3.2, alpha: 0.55 });
+            g.moveTo(rib.innerX, rib.innerY)
+                .lineTo(rib.outerX, rib.outerY)
+                .stroke({ color: 0xd9ecfa, width: 1.2, alpha: 0.75 });
+        }
+
+        // 6. Inner bowl titanium fascia parapet + primary continuous curved electric-cyan LED ribbon.
+        g.ellipse(cx, cy, bowlRx + lowerTier.innerOffset, bowlRy + lowerTier.innerOffset)
+            .stroke({ color: 0x475d75, width: 2.5 });
+        g.ellipse(cx, cy, bowlRx, bowlRy)
+            .fill({ color: 0x131d29 })
+            .stroke({ color: 0x28e5ff, width: 3.4, alpha: 0.92 });
+        g.ellipse(cx, cy, bowlRx - 4, bowlRy - 4)
+            .stroke({ color: 0xbae6fd, width: 1.2, alpha: 0.65 });
+
+        // 7. Independent continuous elliptical pitch apron (clears both recessed goal pockets).
+        g.ellipse(cx, cy, apronRx, apronRy)
+            .fill({ color: 0x0f1a24 })
+            .stroke({ color: 0x1e3547, width: 2 });
+
+        // Subtle architectural radial expansion lines across the titanium apron.
+        for (const aisle of ell.radialAisles) {
+            const cos = Math.cos(aisle.angle);
+            const sin = Math.sin(aisle.angle);
+            const x0 = cx + ell.pitchRadiusX * cos;
+            const y0 = cy + ell.pitchRadiusY * sin;
+            const x1 = cx + apronRx * cos;
+            const y1 = cy + apronRy * sin;
+            g.moveTo(x0, y0)
+                .lineTo(x1, y1)
+                .stroke({ color: 0x223648, width: 1.2, alpha: 0.6 });
+        }
+
+        // Subtle exterior shadow frame behind each chord goal pocket.
+        g.rect(m.goalLeftBackX - 4, m.goalTop - 4, m.goalDepth + 4, m.goalWidth + 8)
+            .fill({ color: 0x070d14, alpha: 0.72 });
+        g.rect(m.goalRightLineX, m.goalTop - 4, m.goalDepth + 4, m.goalWidth + 8)
+            .fill({ color: 0x070d14, alpha: 0.72 });
+
+        // 8. Eight futuristic perimeter stadium lighting nodes mounted on the outer rim.
+        for (const light of ell.perimeterLighting) {
+            const cos = light.aimX;
+            const sin = light.aimY;
+            const perpX = -sin;
+            const perpY = cos;
+
+            // Titanium housing pod
+            g.circle(light.x, light.y, 17)
+                .fill({ color: 0x1a2636 })
+                .stroke({ color: 0x8ca6be, width: 2.5 });
+            g.circle(light.x, light.y, 11)
+                .fill({ color: 0x0c1420 })
+                .stroke({ color: 0x28e5ff, width: 1.6, alpha: 0.85 });
+
+            // Cool-white emitter bar aimed directly toward pitch center
+            const barX = light.x + cos * 9;
+            const barY = light.y + sin * 9;
+            const halfLen = 18;
+            g.moveTo(barX - perpX * halfLen, barY - perpY * halfLen)
+                .lineTo(barX + perpX * halfLen, barY + perpY * halfLen)
+                .stroke({ color: 0xb8d4e8, width: 6 });
+
+            for (let i = -2; i <= 2; i++) {
+                const lx = barX + perpX * (i * 7.5);
+                const ly = barY + perpY * (i * 7.5);
+                g.circle(lx, ly, 2.8).fill({ color: 0xf0f9ff });
             }
         }
     }

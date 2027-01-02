@@ -5,9 +5,8 @@ import type { Ball } from "./Ball.ts";
 
 /**
  * Supported playing field identifiers.
- * Future field shapes (e.g. elliptical) will extend this list in later stages.
  */
-export const SUPPORTED_FIELD_IDS = ["regular"] as const;
+export const SUPPORTED_FIELD_IDS = ["regular", "elliptical"] as const;
 
 export type FieldId = (typeof SUPPORTED_FIELD_IDS)[number];
 

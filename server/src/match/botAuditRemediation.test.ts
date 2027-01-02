@@ -1215,5 +1215,9 @@ describe("Audit Remediation — Coverage Gaps A, B, C, D", () => {
             (entry) => entry.table === matches
         );
         assert.equal(matchInserts.length, 2, "Start + finalize matches inserts");
+        for (const insert of matchInserts) {
+            const rows = insert.rows as Array<{ fieldId?: string }>;
+            assert.equal(rows[0].fieldId, "regular");
+        }
     });
 });

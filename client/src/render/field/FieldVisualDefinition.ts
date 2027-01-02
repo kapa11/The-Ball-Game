@@ -1,11 +1,7 @@
-import type { FieldId } from "../../../../shared/game/objects/PlayField.ts";
-
 /**
  * Geometric outline family used by the client rendering pipeline.
- * Future stages will extend this union (e.g. `"ellipse"`) without modifying
- * the shared physics `PlayField` contract.
  */
-export type FieldVisualShape = "rounded-rectangle";
+export type FieldVisualShape = "rounded-rectangle" | "ellipse";
 
 export interface PitchVisualGeometry {
     readonly left: number;
@@ -117,6 +113,83 @@ export interface PixiStadiumVisualConfig {
     readonly towerInsetY: number;
 }
 
+export interface EllipticalSeatingTierVisual {
+    readonly name: "lower" | "middle" | "upper";
+    /** Radial offset in world units from the inner stadium bowl ellipse. */
+    readonly innerOffset: number;
+    readonly outerOffset: number;
+    readonly rowCount: number;
+    /** Concourse walkway gap immediately behind this tier (0 for outer tier). */
+    readonly walkwayAfter: number;
+}
+
+export interface EllipticalArenaThemeVisual {
+    /** Luminous pitch markings RGB (0..1) for WebGL. */
+    readonly markingGlowRgb: readonly [number, number, number];
+    /** Outer elliptical boundary RGB (0..1) for WebGL. */
+    readonly boundaryEdgeRgb: readonly [number, number, number];
+    /** Illuminated inner stadium bowl rim RGB (0..1) for WebGL. */
+    readonly bowlRimGlowRgb: readonly [number, number, number];
+    /** PixiJS fallback palette accents (hex). */
+    readonly surfaceHex: number;
+    readonly stripeHex: number;
+    readonly apronHex: number;
+    readonly rimAccentHex: number;
+}
+
+/**
+ * Elliptical-specific arena visual configuration (Samsung Galaxy11–inspired
+ * futuristic enclosed oval stadium).
+ *
+ * Playing surface and stadium perimeter ellipses are independently configured
+ * so the stadium bowl, apron, tiers, radial aisles, and lighting geometry do
+ * not assume a uniform scaling of the playing ellipse.
+ */
+export interface EllipticalFieldVisualConfig {
+    /** Authoritative playing ellipse semi-axes (sourced from EllipticalField). */
+    readonly pitchRadiusX: number;
+    readonly pitchRadiusY: number;
+    /** Straight chord goal-line X offset from pitch center (`rx * cos(alpha)`). */
+    readonly goalLineOffsetX: number;
+    /** Goal opening half-angle in radians (`asin(goalHalfWidth / ry)`). */
+    readonly goalOpeningHalfAngle: number;
+    /** Curved penalty-area arc radius centered on each goal center. */
+    readonly curvedPenaltyAreaRadius: number;
+    /** Curved goal-area arc radius centered on each goal center. */
+    readonly curvedGoalAreaRadius: number;
+    /** Penalty spot distance inward from each chord goal line. */
+    readonly penaltySpotOffset: number;
+    /** Penalty arc radius around the penalty spot. */
+    readonly penaltyArcRadius: number;
+    /** Pitch apron ellipse semi-axes (independently configured, clears goal pockets). */
+    readonly apronRadiusX: number;
+    readonly apronRadiusY: number;
+    /** Inner stadium bowl ellipse semi-axes (where row 0 meets the arena rim). */
+    readonly bowlRadiusX: number;
+    readonly bowlRadiusY: number;
+    /** Outer stadium roof/shell ellipse semi-axes. */
+    readonly outerRimRadiusX: number;
+    readonly outerRimRadiusY: number;
+    /** Exact full perimeter of the inner stadium bowl ellipse in world units. */
+    readonly bowlPerimeter: number;
+    /** 2-term Fourier arc-length coefficients `[c2, c4]` for CPU/GPU seat parity. */
+    readonly bowlArcFourier: readonly [number, number];
+    /** Lower, middle, and upper elliptical seating tiers. */
+    readonly tiers: readonly [
+        EllipticalSeatingTierVisual,
+        EllipticalSeatingTierVisual,
+        EllipticalSeatingTierVisual,
+    ];
+    /** Total radial access aisles distributed uniformly around the 360° perimeter. */
+    readonly radialAisleCount: number;
+    /** Width of each radial access aisle in world units along the inner bowl ring. */
+    readonly radialAisleWidth: number;
+    /** Perimeter lighting nodes distributed around the elliptical stadium rim. */
+    readonly perimeterLightCount: number;
+    /** Cool titanium, silver-white, and electric-cyan arena palette. */
+    readonly theme: EllipticalArenaThemeVisual;
+}
+
 /**
  * Client-side visual specification consumed by the WebGL MatchScene, GLSL
  * shaders, TrailBuffer, Crowd simulation, PlayerNames, StadiumEventBus, and
@@ -125,7 +198,7 @@ export interface PixiStadiumVisualConfig {
  * Strictly decoupled from the shared physics `PlayField` contract.
  */
 export interface FieldVisualDefinition {
-    readonly fieldId: FieldId;
+    readonly fieldId: string;
     readonly shape: FieldVisualShape;
     readonly pitch: PitchVisualGeometry;
     readonly goals: GoalVisualGeometry;
@@ -133,4 +206,6 @@ export interface FieldVisualDefinition {
     readonly webgl: WebGLFieldVisualConfig;
     readonly crowd: CrowdBowlVisualConfig;
     readonly pixiStadium: PixiStadiumVisualConfig;
+    /** Present when `shape === "ellipse"`; omitted for `"rounded-rectangle"`. */
+    readonly elliptical?: EllipticalFieldVisualConfig;
 }

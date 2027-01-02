@@ -327,24 +327,28 @@ describe("Stage 2 — PlayField Abstraction & RegularField", () => {
     it("createField factory handles defaults, valid IDs, and invalid IDs safely", () => {
         assert.equal(DEFAULT_FIELD_ID, "regular");
         assert.equal(isValidFieldId("regular"), true);
-        assert.equal(isValidFieldId("elliptical"), false);
+        assert.equal(isValidFieldId("elliptical"), true);
+        assert.equal(isValidFieldId("hexagonal"), false);
         assert.equal(isValidFieldId(""), false);
         assert.equal(isValidFieldId(null), false);
         assert.equal(isValidFieldId(undefined), false);
         assert.equal(isValidFieldId(42), false);
 
         assert.equal(normalizeFieldId("regular"), "regular");
-        assert.equal(normalizeFieldId("elliptical"), "regular");
+        assert.equal(normalizeFieldId("elliptical"), "elliptical");
+        assert.equal(normalizeFieldId("hexagonal"), "regular");
         assert.equal(normalizeFieldId(undefined), "regular");
         assert.equal(normalizeFieldId(null), "regular");
         assert.equal(normalizeFieldId({}), "regular");
 
         const defaultField = createField();
         const regularField = createField("regular");
+        const ellipticalField = createField("elliptical");
         const fallbackField = createField("unknown-arena");
 
         assert.ok(defaultField instanceof RegularField);
         assert.ok(regularField instanceof RegularField);
+        assert.equal(ellipticalField.id, "elliptical");
         assert.ok(fallbackField instanceof RegularField);
         assert.notEqual(defaultField, regularField);
         assert.notEqual(defaultField, DEFAULT_PLAY_FIELD);

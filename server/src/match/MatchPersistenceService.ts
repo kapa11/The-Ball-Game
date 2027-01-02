@@ -1,3 +1,4 @@
+import { normalizeFieldId } from "../../../shared/game/objects/createField.ts";
 import type { MatchSummaryPayload } from "../../../shared/protocol.ts";
 import {
     isBotPlayerId,
@@ -194,6 +195,7 @@ export class MatchPersistenceService {
 
         const input: MatchStartWriteInput = {
             matchId: summary.matchId,
+            fieldId: normalizeFieldId(summary.settings?.fieldId),
             createdAt,
             startedAt,
             redScore: summary.redScore,
@@ -278,9 +280,14 @@ export class MatchPersistenceService {
             return Promise.resolve(true);
         }
 
-        // Explicitly strip runtime bot participants before reaching the DB layer.
+        // Explicitly strip runtime bot participants and normalize authoritative
+        // fieldId before reaching the DB layer.
         const persistableArchive: MatchArchiveRecord = {
             ...archive,
+            settings: {
+                ...archive.settings,
+                fieldId: normalizeFieldId(archive.settings?.fieldId),
+            },
             participants: archive.participants.filter(
                 (p) => !p.isBot && !isBotPlayerId(p.playerId)
             ),

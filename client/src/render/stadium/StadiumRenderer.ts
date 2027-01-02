@@ -48,7 +48,7 @@ export class StadiumRenderer {
         this.backgroundLayer.interactiveChildren = false;
 
         this.architecture = new StadiumArchitectureRenderer(this.metrics);
-        this.crowd = new CrowdRenderer(this.metrics);
+        this.crowd = new CrowdRenderer(this.metrics, visual);
         this.backgroundLayer.addChild(this.architecture);
         this.backgroundLayer.addChild(this.crowd);
 

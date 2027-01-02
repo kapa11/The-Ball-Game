@@ -1,4 +1,5 @@
 import { asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { normalizeFieldId } from "../../../shared/game/objects/createField.ts";
 import type {
     MatchDetailParticipant,
     MatchDetailResponse,
@@ -6,7 +7,7 @@ import type {
     MatchHistoryParticipant,
     MatchHistoryResponse,
 } from "../../../shared/protocol.ts";
-import { db } from "./client.ts";
+import type { db as DefaultDb } from "./client.ts";
 import { matches, matchPlayers, players } from "./schema.ts";
 import { withTransientDbRetry } from "../net/dnsResilience.ts";
 
@@ -21,9 +22,24 @@ export interface MatchReadStore {
 }
 
 export class DrizzleMatchReadStore implements MatchReadStore {
+    private dbClient: typeof DefaultDb | null;
+
+    constructor(dbClient?: typeof DefaultDb) {
+        this.dbClient = dbClient ?? null;
+    }
+
+    private async getDb(): Promise<typeof DefaultDb> {
+        if (!this.dbClient) {
+            const clientModule = await import("./client.ts");
+            this.dbClient = clientModule.db;
+        }
+        return this.dbClient;
+    }
+
     public async findPlayerByUserId(
         userId: string
     ): Promise<{ id: string } | null> {
+        const db = await this.getDb();
         return withTransientDbRetry(async () => {
             const [player] = await db
                 .select({ id: players.id })
@@ -40,6 +56,7 @@ export class DrizzleMatchReadStore implements MatchReadStore {
         limit: number,
         offset: number
     ): Promise<MatchHistoryResponse> {
+        const db = await this.getDb();
         return withTransientDbRetry(async () => {
             const [countRow] = await db
                 .select({ count: sql<number>`count(*)::int` })
@@ -64,6 +81,7 @@ export class DrizzleMatchReadStore implements MatchReadStore {
                 .select({
                     matchId: matches.id,
                     status: matches.status,
+                    fieldId: matches.fieldId,
                     redScore: matches.redScore,
                     blueScore: matches.blueScore,
                     playerTeam: matchPlayers.team,
@@ -113,6 +131,7 @@ export class DrizzleMatchReadStore implements MatchReadStore {
             const items: MatchHistoryItem[] = pageRows.map((row) => ({
                 matchId: row.matchId,
                 status: row.status,
+                fieldId: normalizeFieldId(row.fieldId),
                 redScore: row.redScore,
                 blueScore: row.blueScore,
                 playerTeam: row.playerTeam,
@@ -137,11 +156,13 @@ export class DrizzleMatchReadStore implements MatchReadStore {
     public async getMatchDetail(
         matchId: string
     ): Promise<MatchDetailResponse["match"] | null> {
+        const db = await this.getDb();
         return withTransientDbRetry(async () => {
             const [matchRow] = await db
                 .select({
                     matchId: matches.id,
                     status: matches.status,
+                    fieldId: matches.fieldId,
                     redScore: matches.redScore,
                     blueScore: matches.blueScore,
                     createdAt: matches.createdAt,
@@ -184,6 +205,7 @@ export class DrizzleMatchReadStore implements MatchReadStore {
             return {
                 matchId: matchRow.matchId,
                 status: matchRow.status,
+                fieldId: normalizeFieldId(matchRow.fieldId),
                 redScore: matchRow.redScore,
                 blueScore: matchRow.blueScore,
                 createdAt: matchRow.createdAt.toISOString(),

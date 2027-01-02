@@ -25,8 +25,14 @@ export class StadiumLightingRenderer extends Container {
         this.eventMode = "none";
         this.interactiveChildren = false;
 
-        this.vignetteTexture = this.createVignetteTexture();
-        this.floodlightTexture = this.createFloodlightTexture();
+        this.vignetteTexture =
+            metrics.shape === "ellipse" && metrics.elliptical
+                ? this.createEllipticalVignetteTexture()
+                : this.createVignetteTexture();
+        this.floodlightTexture =
+            metrics.shape === "ellipse" && metrics.elliptical
+                ? this.createEllipticalFloodlightTexture()
+                : this.createFloodlightTexture();
 
         this.vignetteSprite = new Sprite(this.vignetteTexture);
         this.vignetteSprite.position.set(metrics.worldLeft, metrics.worldTop);
@@ -161,6 +167,160 @@ export class StadiumLightingRenderer extends Container {
                 halo.addColorStop(1, "rgba(210, 240, 255, 0)");
                 ctx.fillStyle = halo;
                 ctx.fillRect(tx - 34, ty - 34, 68, 68);
+            }
+        }
+
+        return Texture.from(canvas);
+    }
+
+    // ---------- EllipticalField (Galaxy11 8-node perimeter lighting & cyan accents) ----------
+
+    private createEllipticalVignetteTexture(): Texture {
+        const w = 512;
+        const h = 384;
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+
+        if (ctx) {
+            ctx.save();
+            ctx.translate(w / 2, h / 2);
+            ctx.scale(1.0, h / w);
+
+            const grad = ctx.createRadialGradient(0, 0, w * 0.28, 0, 0, w * 0.6);
+            grad.addColorStop(0.0, "rgba(0, 0, 0, 0)");
+            grad.addColorStop(0.56, "rgba(3, 8, 16, 0.05)");
+            grad.addColorStop(0.84, "rgba(4, 10, 20, 0.36)");
+            grad.addColorStop(1.0, "rgba(3, 7, 14, 0.74)");
+
+            ctx.fillStyle = grad;
+            ctx.fillRect(-w, -w, w * 2, w * 2);
+            ctx.restore();
+        }
+
+        return Texture.from(canvas);
+    }
+
+    private createEllipticalFloodlightTexture(): Texture {
+        const m = this.metrics;
+        const ell = m.elliptical!;
+        const w = 512;
+        const h = 384;
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+
+        if (ctx) {
+            const toCanvasX = (wx: number) =>
+                ((wx - m.worldLeft) / m.worldWidth) * w;
+            const toCanvasY = (wy: number) =>
+                ((wy - m.worldTop) / m.worldHeight) * h;
+
+            const cx = toCanvasX(m.pitchCenterX);
+            const cy = toCanvasY(m.pitchCenterY);
+            const scaleX = w / m.worldWidth;
+            const scaleY = h / m.worldHeight;
+
+            // 1. Cool-white central elliptical stadium illumination pool.
+            ctx.save();
+            ctx.translate(cx, cy);
+            ctx.scale(1.0, (ell.pitchRadiusY * scaleY) / Math.max(1, ell.pitchRadiusX * scaleX));
+            const pitchR = ell.pitchRadiusX * scaleX * 1.15;
+            const pitchGlow = ctx.createRadialGradient(0, 0, 8, 0, 0, pitchR);
+            pitchGlow.addColorStop(0.0, "rgba(225, 246, 255, 0.28)");
+            pitchGlow.addColorStop(0.62, "rgba(185, 232, 255, 0.13)");
+            pitchGlow.addColorStop(1.0, "rgba(185, 232, 255, 0)");
+            ctx.fillStyle = pitchGlow;
+            ctx.fillRect(-pitchR, -pitchR, pitchR * 2, pitchR * 2);
+            ctx.restore();
+
+            // 2. Electric-cyan architectural inner bowl & canopy rim accent halos.
+            ctx.save();
+            ctx.beginPath();
+            ctx.ellipse(
+                cx,
+                cy,
+                ell.standInnerRadiusX * scaleX,
+                ell.standInnerRadiusY * scaleY,
+                0,
+                0,
+                Math.PI * 2
+            );
+            ctx.strokeStyle = "rgba(40, 229, 255, 0.28)";
+            ctx.lineWidth = 7;
+            ctx.stroke();
+
+            ctx.beginPath();
+            ctx.ellipse(
+                cx,
+                cy,
+                ell.standOuterRadiusX * scaleX,
+                ell.standOuterRadiusY * scaleY,
+                0,
+                0,
+                Math.PI * 2
+            );
+            ctx.strokeStyle = "rgba(56, 189, 248, 0.18)";
+            ctx.lineWidth = 5;
+            ctx.stroke();
+            ctx.restore();
+
+            // 3. Goal-end architectural accent illumination around both chord goal mouths.
+            const leftGx = toCanvasX(m.goalLeftLineX);
+            const rightGx = toCanvasX(m.goalRightLineX);
+            for (const [gx, rgb] of [
+                [leftGx, "255, 130, 56"],
+                [rightGx, "56, 155, 255"],
+            ] as const) {
+                const gHalo = ctx.createRadialGradient(gx, cy, 2, gx, cy, 38);
+                gHalo.addColorStop(0.0, `rgba(${rgb}, 0.28)`);
+                gHalo.addColorStop(0.55, `rgba(${rgb}, 0.10)`);
+                gHalo.addColorStop(1.0, `rgba(${rgb}, 0)`);
+                ctx.fillStyle = gHalo;
+                ctx.fillRect(gx - 40, cy - 40, 80, 80);
+            }
+
+            // 4. Eight cool-white perimeter lighting nodes aimed inward toward pitch center.
+            for (const light of ell.perimeterLighting) {
+                const tx = toCanvasX(light.x);
+                const ty = toCanvasY(light.y);
+                const angle = Math.atan2(light.aimY * scaleY, light.aimX * scaleX);
+                const beamLength = Math.hypot(cx - tx, cy - ty) * 0.78;
+                const spread = 0.26;
+
+                const beamGrad = ctx.createLinearGradient(
+                    tx,
+                    ty,
+                    tx + Math.cos(angle) * beamLength,
+                    ty + Math.sin(angle) * beamLength
+                );
+                beamGrad.addColorStop(0.0, "rgba(235, 248, 255, 0.62)");
+                beamGrad.addColorStop(0.32, "rgba(205, 238, 255, 0.20)");
+                beamGrad.addColorStop(1.0, "rgba(205, 238, 255, 0)");
+
+                ctx.beginPath();
+                ctx.moveTo(tx, ty);
+                ctx.lineTo(
+                    tx + Math.cos(angle - spread) * beamLength,
+                    ty + Math.sin(angle - spread) * beamLength
+                );
+                ctx.lineTo(
+                    tx + Math.cos(angle + spread) * beamLength,
+                    ty + Math.sin(angle + spread) * beamLength
+                );
+                ctx.closePath();
+                ctx.fillStyle = beamGrad;
+                ctx.fill();
+
+                // Crisp cool-white perimeter emitter halo
+                const halo = ctx.createRadialGradient(tx, ty, 1.5, tx, ty, 24);
+                halo.addColorStop(0.0, "rgba(248, 253, 255, 0.95)");
+                halo.addColorStop(0.35, "rgba(180, 236, 255, 0.42)");
+                halo.addColorStop(1.0, "rgba(180, 236, 255, 0)");
+                ctx.fillStyle = halo;
+                ctx.fillRect(tx - 26, ty - 26, 52, 52);
             }
         }
 
